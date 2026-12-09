@@ -2288,9 +2288,12 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   under Skipped), or exactly the named docs, each of which must be an
   unblocked candidate of either kind or nothing moves (exit 1): git mv
   into docs/archive/, then move-entry --stdin and deprecate-entry <new>…
-  as child runs. A failed move or move-entry, or INT/TERM before the index
-  is re-keyed, puts every file back and removes the directories the run
-  created; a reverse git mv that fails is printed as the line to run. It
+  as child runs. A failed move, or a move-entry that left the index
+  unchanged, puts every file back and removes the directories the run
+  created; a reverse git mv that fails is printed as the line to run, and
+  an index that cannot be read back is reported with the commands to
+  finish, nothing undone. INT/TERM are held until the batch is consistent,
+  then end the run (130/143). It
   stages only the renames, writes the index, never commits, and refuses
   (exit 1) when GITHUB_ACTIONS or CI is set.
 set-code-refs|cmd_set_code_refs|repo|refs= stdin null
@@ -7255,11 +7258,13 @@ _archive_mentions() {
 
 # --- archive --apply (design: "Apply") ---
 #
-# The moves of a run not yet re-keyed in the index. While _AR_PENDING is 1,
-# however the run ends (a failure's exit, a _die, INT or TERM through
-# _traps), _on_exit calls _archive_undo before cleanup (I1). Each move and
-# each directory is recorded before it is made, so one cut short by a signal
-# is undone too.
+# The moves of a run not yet re-keyed in the index. INT and TERM are held
+# for the whole critical section (moves, re-key, read-back, deprecate), so
+# a signal never interrupts it: the section runs to a consistent end and
+# _archive_finish then exits 130/143. While _AR_PENDING is 1, an exit no
+# one planned (a _die, a crash) still undoes the moves: _on_exit calls
+# _archive_undo before cleanup (I1). Each move and each directory is
+# recorded before it is made.
 _AR_PENDING=0
 _AR_OLD=()
 _AR_NEW=()
@@ -7272,14 +7277,14 @@ _AR_DIRS=()          # the directories this run created, shallowest first (M3)
 _archive_undo() {
   local i="${#_AR_NEW[@]}" o n left=()
   _AR_PENDING=0
-  # A second Ctrl-C must not cut the undo short: it is only recorded (the
-  # run is ending anyway).
-  _signals_defer
+  # On the crash path, too, a Ctrl-C must not cut the undo short (it is
+  # only recorded: the run is ending anyway).
+  [ -n "$_INDEX_SIG" ] || _signals_defer
   while [ "$i" -gt 0 ]; do
     i=$((i - 1))
     o="${_AR_OLD[$i]}" n="${_AR_NEW[$i]}"
     if { [ -e "$n" ] || [ -L "$n" ]; } && [ ! -e "$o" ] && [ ! -L "$o" ]; then
-      if git mv -- "$n" "$o" >/dev/null 2>&1; then
+      if _run_signal_proof git mv -- "$n" "$o" >/dev/null 2>&1; then
         :
       elif ! git --literal-pathspecs ls-files --error-unmatch -- "$n" >/dev/null 2>&1 \
            && mv -- "$n" "$o" 2>/dev/null; then
@@ -7310,20 +7315,39 @@ _run_signal_proof() {
   ( trap '' INT TERM; exec "$@" )
 }
 
-# Where the index stands for a batch: _archive_index_state <n> <old>…
-# <new>… prints "unchanged" (every old key, no new one), "rekeyed" (every
-# new key, no old one) or "mixed" (anything else, an unreadable index too).
-_archive_index_state() {
-  local n="$1"
-  shift
-  # shellcheck disable=SC2016  # jq program, not shell expansion
-  jq -r --argjson n "$n" '(.docs | if type == "object" then . else error("no docs") end) as $d
-    | $ARGS.positional as $a
-    | [$a[0:$n][] | . as $k | $d | has($k)] as $o
-    | [$a[$n:][] | . as $k | $d | has($k)] as $w
-    | if all($o[]; .) and all($w[]; . | not) then "unchanged"
-      elif all($w[]; .) and all($o[]; . | not) then "rekeyed"
-      else "mixed" end' "$INDEX_FILE" --args "$@" 2>/dev/null || echo mixed
+# Where the index stands for a batch, from the index (--args <old>…
+# <new>…, $n pairs): the first line is "unchanged" (every old key, no new
+# one), "rekeyed" (every new key, no old one) or "mixed"; then one line per
+# pair with the keys it holds. Fails on an index with no docs object.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ARCHIVE_INDEX_STATE='(.docs | if type == "object" then . else error("no docs") end) as $d
+  | $ARGS.positional as $a
+  | [range(0; $n) as $i | {o: $a[$i], w: $a[$n + $i], ho: ($d | has($a[$i])), hw: ($d | has($a[$n + $i]))}] as $p
+  | (if all($p[]; .ho and (.hw | not)) then "unchanged"
+     elif all($p[]; .hw and (.ho | not)) then "rekeyed"
+     else "mixed" end),
+    ($p[] | "  \(.o) → \(.w): "
+       + (if .ho and (.hw | not) then "old key only (not re-keyed)"
+          elif .hw and (.ho | not) then "new key only (re-keyed)"
+          elif .ho then "both keys" else "neither key" end))'
+
+# End archive --apply's critical section: undo the moves if they are still
+# pending, put the exiting traps back, and end the run: with the held
+# signal's status (130/143), after one line saying so, when one came; else
+# with <rc> unless it is 0.
+_archive_finish() {
+  local rc="$1" sig="$_INDEX_SIG"
+  if [ "$_AR_PENDING" = 1 ]; then
+    _archive_undo || rc=1
+  fi
+  [ -n "$sig" ] || sig="$_INDEX_SIG"
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [ -n "$sig" ]; then
+    echo "archive: interrupt deferred until the move was consistent" >&2
+    exit "$sig"
+  fi
+  [ "$rc" = 0 ] || exit "$rc"
 }
 
 # The deprecate-entry command line that finishes a batch, on stderr.
@@ -7410,13 +7434,18 @@ _archive_apply() {
     return 0
   fi
 
-  # Step 2: the moves. From the first directory made until move-entry has
-  # re-keyed the index, _on_exit undoes them.
+  # The critical section: INT and TERM are held from here to
+  # _archive_finish, and every child that writes (git mv, move-entry,
+  # deprecate-entry, the read-back) starts with them ignored, so a Ctrl-C
+  # to the process group cuts none of them short.
   local self="$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" err="$_SCRATCH/archive-child.err" \
     pairfile="$_SCRATCH/archive-pairs" i=0 d up rc=0
   local made=()
+  _signals_defer
   _AR_OLD=() _AR_NEW=() _AR_DIRS=()
   _AR_PENDING=1
+
+  # Step 2: the moves.
   while [ "$i" -lt "${#olds[@]}" ]; do
     o="${olds[$i]}" n="${news[$i]}"
     # The directories mkdir -p is about to create, shallowest first.
@@ -7428,41 +7457,46 @@ _archive_apply() {
       d="$up"
     done
     _AR_DIRS+=(${made[@]+"${made[@]}"})
-    mkdir -p -- "${n%/*}" || { echo "archive: cannot create ${n%/*}; undoing the moves." >&2; exit 1; }
+    if ! mkdir -p -- "${n%/*}"; then
+      echo "archive: cannot create ${n%/*}; undoing the moves." >&2
+      _archive_finish 1
+    fi
     _AR_OLD+=("$o")
     _AR_NEW+=("$n")
-    if ! git mv -- "$o" "$n" >/dev/null 2>"$err"; then
+    if ! _run_signal_proof git mv -- "$o" "$n" >/dev/null 2>"$err"; then
       cat "$err" >&2
       echo "archive: git mv $o failed; undoing the moves." >&2
-      exit 1
+      _archive_finish 1
     fi
     i=$((i + 1))
   done
 
-  # Step 3: re-key the index in one batch, all or nothing. The child
-  # starts with INT and TERM ignored (bash cannot trap a signal ignored at
-  # entry), so a Ctrl-C to the process group cannot cut its write short; a
-  # signal to this run is held until the child is done. Whether to undo the
-  # moves is then read from the index itself, never from the child's exit
-  # status: a child killed after installing the index has re-keyed it.
+  # Step 3: re-key the index in one batch, all or nothing. Whether to undo
+  # the moves is read back from the index itself, never from the child's
+  # exit status: a child killed after installing the index has re-keyed it.
   : > "$pairfile"
   i=0
   while [ "$i" -lt "${#olds[@]}" ]; do
     printf '%s\t%s\n' "${olds[$i]}" "${news[$i]}" >> "$pairfile"
     i=$((i + 1))
   done
-  local state
-  _signals_defer
   _run_signal_proof "$BASH" "$self" move-entry --stdin < "$pairfile" > /dev/null 2> "$err" || rc=$?
-  state=$(_archive_index_state "${#olds[@]}" "${olds[@]}" "${news[@]}")
-  if [ "$state" != unchanged ]; then _AR_PENDING=0; fi
-  if [ "$state" = rekeyed ] && [ -n "$_INDEX_SIG" ]; then
-    echo "archive: interrupted after the index keys followed the files; to deprecate them, run:" >&2
-    _archive_deprecate_line "$self" "${news[@]}"
+  # The read-back goes into a file (a $(…) subshell would drop the held
+  # traps); a read that fails or says anything else is "unknown", and is
+  # never guessed at.
+  local state="" statefile="$_SCRATCH/archive-index-state"
+  : > "$statefile"
+  if _run_signal_proof jq -r --argjson n "${#olds[@]}" "$_JQ_ARCHIVE_INDEX_STATE" "$INDEX_FILE" \
+       --args "${olds[@]}" "${news[@]}" > "$statefile" 2>/dev/null; then
+    IFS= read -r state < "$statefile" || state=""
   fi
-  _signals_restore
+  case "$state" in
+    unchanged|rekeyed|mixed) ;;
+    *) state=unknown ;;
+  esac
   case "$state" in
     rekeyed)
+      _AR_PENDING=0
       if [ "$rc" != 0 ]; then
         cat "$err" >&2
         echo "archive: move-entry exited $rc after re-keying the index; the files and keys agree, so the moves stand." >&2
@@ -7471,41 +7505,59 @@ _archive_apply() {
     unchanged)
       cat "$err" >&2
       echo "archive: move-entry failed (exit $rc); undoing the moves. The index is unchanged." >&2
-      exit 1
+      _archive_finish 1
       ;;
     *)
       # move-entry is all or nothing, so this should not happen.
+      _AR_PENDING=0
       cat "$err" >&2
-      echo "archive: move-entry exited $rc and left the index neither as it was nor re-keyed; nothing was undone." >&2
-      echo "The files are at their new paths. Each pair, with the index keys it holds now:" >&2
+      if [ "$state" = mixed ]; then
+        echo "archive: move-entry exited $rc and left the index neither as it was nor re-keyed; nothing was undone." >&2
+        echo "Every file is at its new path. Each pair, with the index keys it holds now:" >&2
+        sed 1d "$statefile" >&2
+        echo "To finish, re-key each pair that holds only its old key, then deprecate the new paths:" >&2
+      else
+        echo "archive: move-entry exited $rc and $INDEX_FILE could not be read afterwards; nothing was undone." >&2
+        echo "Every file is at its new path; what the index holds is unknown. The pairs:" >&2
+        i=0
+        while [ "$i" -lt "${#olds[@]}" ]; do
+          printf '  %s → %s\n' "${olds[$i]}" "${news[$i]}" >&2
+          i=$((i + 1))
+        done
+        echo "Once the index reads again, either keep the moves: re-key each pair that holds only its old key, then deprecate the new paths:" >&2
+      fi
       i=0
       while [ "$i" -lt "${#olds[@]}" ]; do
-        printf '  %s → %s: %s\n' "${olds[$i]}" "${news[$i]}" \
-          "$(_archive_index_state 1 "${olds[$i]}" "${news[$i]}")" >&2
+        printf '  %q move-entry %q %q\n' "$self" "${olds[$i]}" "${news[$i]}" >&2
         i=$((i + 1))
       done
-      echo "To finish, re-key each pair still \"unchanged\" above with:" >&2
-      printf '  %q move-entry <old> <new>\n' "$self" >&2
-      echo "then deprecate the new paths:" >&2
       _archive_deprecate_line "$self" "${news[@]}"
-      exit 1
+      if [ "$state" = unknown ]; then
+        echo "or put the files back (for an index that still holds the old keys):" >&2
+        i="${#olds[@]}"
+        while [ "$i" -gt 0 ]; do
+          i=$((i - 1))
+          printf '  git mv -- %q %q\n' "${news[$i]}" "${olds[$i]}" >&2
+        done
+      fi
+      _archive_finish 1
       ;;
   esac
 
   # Step 4: deprecate the new keys (each keeps its superseded_by). The
   # files and keys already agree, so a failure is not undone.
-  # Its write is not cut short by a Ctrl-C either.
   rc=0
   _run_signal_proof "$BASH" "$self" deprecate-entry "${news[@]}" > /dev/null 2> "$err" || rc=$?
   if [ "$rc" != 0 ]; then
     cat "$err" >&2
     printf 'archive: the files moved and the index keys followed, but deprecate-entry failed (exit %s); run:\n' "$rc" >&2
     _archive_deprecate_line "$self" "${news[@]}"
-    exit 1
+    _archive_finish 1
   fi
 
-  # Step 5: the report.
-  jq -r "$_JQ_ARCHIVE_REPORT" "$sel" || _die "cannot render the archive report"
+  # Step 5: the report, then the end of the section.
+  _run_signal_proof jq -r "$_JQ_ARCHIVE_REPORT" "$sel" || echo "archive: cannot render the archive report" >&2
+  _archive_finish 0
 }
 
 cmd_archive() {

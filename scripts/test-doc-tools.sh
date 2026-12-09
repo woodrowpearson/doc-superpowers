@@ -11215,35 +11215,59 @@ test_archive_apply_rollback_on_move_entry_failure() {
   teardown
 }
 
-# _ar_fake_git <dir> <mode>: a git first on PATH (in <dir>) that delegates
-# to the real one and counts its "mv" calls. mode term: the second mv
-# signals its parent (doc-tools) with TERM, then runs. mode fail: the second
-# mv and every later one fail without running.
+# _ar_fake_git <dir> <mode> [<signal>]: a git first on PATH (in <dir>)
+# that delegates to the real one and counts its "mv" calls. mode signal: the
+# second mv sends <signal> to its parent (doc-tools), then runs. mode fail:
+# the second mv and every later one fail without running.
 _ar_fake_git() {
   local real
   real=$(command -v git)
-  printf '#!/bin/sh\nif [ "$1" = mv ]; then\n  n=$(cat "%s/count" 2>/dev/null || echo 0)\n  n=$((n + 1))\n  echo "$n" > "%s/count"\n  if [ "%s" = term ] && [ "$n" -eq 2 ]; then kill -TERM "$PPID"; fi\n  if [ "%s" = fail ] && [ "$n" -ge 2 ]; then echo "fake git: mv refused" >&2; exit 1; fi\nfi\nexec "%s" "$@"\n' \
-    "$1" "$1" "$2" "$2" "$real" > "$1/git"
+  printf '#!/bin/sh\nif [ "$1" = mv ]; then\n  n=$(cat "%s/count" 2>/dev/null || echo 0)\n  n=$((n + 1))\n  echo "$n" > "%s/count"\n  if [ "%s" = signal ] && [ "$n" -eq 2 ]; then kill -%s "$PPID"; fi\n  if [ "%s" = fail ] && [ "$n" -ge 2 ]; then echo "fake git: mv refused" >&2; exit 1; fi\nfi\nexec "%s" "$@"\n' \
+    "$1" "$1" "$2" "${3:-TERM}" "$2" "$real" > "$1/git"
   chmod +x "$1/git"
 }
 
-test_archive_apply_rollback_on_term() {
-  echo "test: a TERM during the moves undoes the finished moves"
+# _ar_int_sig: INT, and its exit status after a "-", when this run can
+# deliver it; else TERM (a suite started with '&' inherits INT ignored, and
+# a signal ignored at entry can be neither trapped nor delivered).
+_ar_int_sig() {
+  if [ "$("$BASH_BIN" -c 'kill -INT $$; echo ALIVE' 2>/dev/null)" = ALIVE ]; then
+    echo TERM-143
+  else
+    echo INT-130
+  fi
+}
+
+# _ar_assert_archived <label>: both docs of _ar_two_status_fixture moved,
+# re-keyed and deprecated, the renames staged, no index lock left.
+_ar_assert_archived() {
+  assert_file_exists docs/archive/issues/r.md "$1: the issue is moved"
+  assert_file_exists docs/archive/plans/p.md "$1: the plan is moved"
+  assert_file_not_exists docs/issues/r.md "$1: not back at its old path"
+  assert_json_field "$(cat docs/.doc-index.json)" \
+    '[.docs["docs/archive/issues/r.md"].status, .docs["docs/archive/plans/p.md"].status, (.docs | has("docs/issues/r.md"))] | tostring' \
+    '["deprecated","deprecated",false]' "$1: the index holds the new keys, deprecated"
+  assert_contains "$(git status --porcelain)" "R  docs/issues/r.md -> docs/archive/issues/r.md" "$1: the rename is staged"
+  assert_eq "" "$(ls -a docs | grep 'doc-index\.json\.lock' || true)" "$1: no index lock is left behind"
+}
+
+test_archive_apply_signal_during_moves_is_deferred() {
+  echo "test: a signal during the moves is held until the batch is consistent, then ends the run (130/143)"
   setup
   _ar_two_status_fixture
-  cp docs/.doc-index.json "$TEST_DIR/idx.before"
-  local fake
+  local fake s sig code
+  s=$(_ar_int_sig)
+  sig="${s%-*}" code="${s#*-}"
   fake=$(harness_mktemp_d archive-fake-git)
-  _ar_fake_git "$fake" term
+  _ar_fake_git "$fake" signal "$sig"
   AR_RC=0
   AR_OUT=$(PATH="$fake:$PATH" CI='' GITHUB_ACTIONS='' "$DOC_TOOLS" archive --apply 2>&1) || AR_RC=$?
-  assert_eq "143" "$AR_RC" "the run ends on the TERM (143)"
-  assert_eq "4" "$(cat "$fake/count")" "both moves ran and both were reversed (4 git mv calls)"
-  assert_file_exists docs/issues/r.md "the issue is back"
-  assert_file_exists docs/plans/p.md "the plan is back"
-  assert_true "docs/archive/ is gone" test ! -e docs/archive
-  assert_exit_code 0 "index bytes unchanged" cmp -s "$TEST_DIR/idx.before" docs/.doc-index.json
-  assert_eq "" "$(git status --porcelain -- docs/issues docs/plans docs/archive)" "no staged rename is left"
+  assert_eq "$code" "$AR_RC" "$sig during the second git mv: exits $code"
+  assert_eq "2" "$(cat "$fake/count")" "both moves ran and none was reversed (2 git mv calls)"
+  _ar_assert_archived "$sig"
+  assert_contains "$AR_OUT" "Archived 2 doc(s)" "the report is printed"
+  assert_eq "archive: interrupt deferred until the move was consistent" "$(printf '%s\n' "$AR_OUT" | tail -n 1)" \
+    "the last line says the interrupt was held"
   rm -rf "$fake"
   teardown
 }
@@ -11272,43 +11296,76 @@ git mv -- $first_new $first_old" "the message and the restoring line"
   teardown
 }
 
-# _ar_fake_mv <dir> <signal>: an mv first on PATH (in <dir>) that runs the
-# real one, then, the first time its target is the index, sends <signal> to
-# its parent (the doc-tools child that installed the index).
+# _ar_fake_mv <dir> <to> [<signal>]: an mv first on PATH (in <dir>) that
+# runs the real one; then, the first time its target is the index: <to>
+# child sends <signal> to its parent (the doc-tools child that installed the
+# index), parent sends it to that child's parent (archive --apply), garble
+# overwrites the index with text that is not JSON.
 _ar_fake_mv() {
   local real
   real=$(command -v mv)
-  printf '#!/bin/sh\neval "last=\\${$#}"\n"%s" "$@"; rc=$?\ncase "$last" in\n  *.doc-index.json)\n    if [ ! -e "%s/fired" ]; then : > "%s/fired"; kill -%s "$PPID"; fi ;;\nesac\nexit $rc\n' \
-    "$real" "$1" "$1" "$2" > "$1/mv"
+  printf '#!/bin/sh\neval "last=\\${$#}"\n"%s" "$@"; rc=$?\ncase "$last" in\n  *.doc-index.json)\n    if [ ! -e "%s/fired" ]; then\n      : > "%s/fired"\n      case "%s" in\n        child) kill -%s "$PPID" ;;\n        parent) kill -%s "$(ps -o ppid= -p "$PPID" | tr -d " ")" ;;\n        garble) printf "not json\\n" > "$last" ;;\n      esac\n    fi ;;\nesac\nexit $rc\n' \
+    "$real" "$1" "$1" "$2" "${3:-TERM}" "${3:-TERM}" > "$1/mv"
   chmod +x "$1/mv"
 }
 
 test_archive_apply_signal_after_index_write() {
-  echo "test: a signal to the move-entry child right after it installs the index leaves files and index agreeing"
+  echo "test: a signal right after the index write leaves files and index agreeing"
   setup
   _ar_two_status_fixture
-  local fake sig
+  local fake sig s code
   for sig in INT KILL; do
     git reset -q --hard
     git clean -q -f -d -- docs
     fake=$(harness_mktemp_d archive-fake-mv)
-    _ar_fake_mv "$fake" "$sig"
+    _ar_fake_mv "$fake" child "$sig"
     AR_RC=0
     AR_OUT=$(PATH="$fake:$PATH" CI='' GITHUB_ACTIONS='' "$DOC_TOOLS" archive --apply 2>&1) || AR_RC=$?
-    assert_true "$sig: the signal was sent" test -e "$fake/fired"
-    assert_eq "0" "$AR_RC" "$sig: exits 0 (the batch finished)"
-    assert_file_exists docs/archive/issues/r.md "$sig: the issue stays moved"
-    assert_file_exists docs/archive/plans/p.md "$sig: the plan stays moved"
-    assert_file_not_exists docs/issues/r.md "$sig: not back at its old path"
-    assert_json_field "$(cat docs/.doc-index.json)" \
-      '[.docs["docs/archive/issues/r.md"].status, .docs["docs/archive/plans/p.md"].status, (.docs | has("docs/issues/r.md"))] | tostring' \
-      '["deprecated","deprecated",false]' "$sig: the index holds the new keys, deprecated"
-    assert_contains "$(git status --porcelain)" "R  docs/issues/r.md -> docs/archive/issues/r.md" "$sig: the rename is staged"
-    assert_eq "" "$(ls -a docs | grep 'doc-index\.json\.lock' || true)" "$sig: no index lock is left behind"
+    assert_true "$sig to move-entry: the signal was sent" test -e "$fake/fired"
+    assert_eq "0" "$AR_RC" "$sig to move-entry: exits 0 (the batch finished)"
+    _ar_assert_archived "$sig to move-entry"
     rm -rf "$fake"
   done
   assert_contains "$AR_OUT" "move-entry exited 137 after re-keying the index; the files and keys agree, so the moves stand." \
     "KILL: the run says the moves stand"
+  # The same moment, the signal to archive --apply itself.
+  s=$(_ar_int_sig)
+  sig="${s%-*}" code="${s#*-}"
+  git reset -q --hard
+  git clean -q -f -d -- docs
+  fake=$(harness_mktemp_d archive-fake-mv)
+  _ar_fake_mv "$fake" parent "$sig"
+  AR_RC=0
+  AR_OUT=$(PATH="$fake:$PATH" CI='' GITHUB_ACTIONS='' "$DOC_TOOLS" archive --apply 2>&1) || AR_RC=$?
+  assert_true "$sig to archive: the signal was sent" test -e "$fake/fired"
+  assert_eq "$code" "$AR_RC" "$sig to archive: exits $code once the batch is consistent"
+  _ar_assert_archived "$sig to archive"
+  assert_eq "archive: interrupt deferred until the move was consistent" "$(printf '%s\n' "$AR_OUT" | tail -n 1)" \
+    "$sig to archive: the last line says the interrupt was held"
+  rm -rf "$fake"
+  teardown
+}
+
+test_archive_apply_read_back_failure() {
+  echo "test: when the index cannot be read back after move-entry, archive --apply guesses nothing"
+  setup
+  _ar_two_status_fixture
+  local fake
+  fake=$(harness_mktemp_d archive-fake-mv)
+  _ar_fake_mv "$fake" garble
+  AR_RC=0
+  AR_OUT=$(PATH="$fake:$PATH" CI='' GITHUB_ACTIONS='' "$DOC_TOOLS" archive --apply 2>&1) || AR_RC=$?
+  assert_eq "1" "$AR_RC" "exits 1"
+  assert_contains "$AR_OUT" "and docs/.doc-index.json could not be read afterwards; nothing was undone." \
+    "says the index could not be read"
+  assert_contains "$AR_OUT" "  docs/issues/r.md → docs/archive/issues/r.md" "lists the pairs"
+  assert_contains "$AR_OUT" " move-entry docs/issues/r.md docs/archive/issues/r.md" "gives the re-key command per pair"
+  assert_contains "$AR_OUT" " deprecate-entry docs/archive/" "and the deprecate command"
+  assert_contains "$AR_OUT" "  git mv -- docs/archive/issues/r.md docs/issues/r.md" "and the restoring git mv lines"
+  assert_file_exists docs/archive/issues/r.md "the files stay at their new paths"
+  assert_file_exists docs/archive/plans/p.md "both of them"
+  assert_not_contains "$AR_OUT" "Archived" "no report"
+  rm -rf "$fake"
   teardown
 }
 
@@ -11638,9 +11695,10 @@ run_tests() {
   test_archive_apply_refuses_in_ci
   test_archive_apply_keeps_superseded_by
   test_archive_apply_rollback_on_move_entry_failure
-  test_archive_apply_rollback_on_term
+  test_archive_apply_signal_during_moves_is_deferred
   test_archive_apply_unrecoverable_prints_lines
   test_archive_apply_signal_after_index_write
+  test_archive_apply_read_back_failure
   test_archive_apply_path_with_space
   test_archive_apply_uncommitted_status_edit
   test_i3_set_code_refs_edits_in_place
