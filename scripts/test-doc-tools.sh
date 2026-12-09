@@ -12648,6 +12648,65 @@ test_archive_apply_keeps_superseded_by() {
   teardown
 }
 
+# P1 x P3: archive --apply moves a doc through move-entry --stdin and
+# deprecate-entry. An attested stamp the archived doc holds travels with its
+# entry (inert there: deprecated, under docs/archive/), and a stamp on another
+# doc whose ref is the archived doc follows the ref to its new path and stays in
+# force once the moves are committed. The archive commit brings no attested
+# or unexplained stamp.
+test_archive_apply_carries_attested_stamps() {
+  echo "test: archive --apply keeps attested stamps consistent: the archived doc's goes inert, a citing doc's follows the ref"
+  setup
+  _ar_doc docs/adr/0003-queue.md "---\nstatus: Superseded by 0007\n---\n# Queue\n"
+  _ar_doc docs/adr/0007-stream.md "---\nstatus: Accepted\n---\n# Stream\n"
+  _ar_doc docs/guides/g.md "# G\n\nSee the queue ADR.\n"
+  git commit -q -m docs
+  printf '%s\n' "docs/adr/0003-queue.md:src/:adr" "docs/adr/0007-stream.md::adr" \
+    "docs/guides/g.md:docs/adr/0003-queue.md,src/:guide" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/adr/0003-queue.md docs/guides/g.md >/dev/null 2>&1
+  jq '.docs["docs/adr/0003-queue.md"] |= (.attested = {reason: "the queue code was reformatted", at: .last_verified,
+        content_hash: .content_hash,
+        refs: {"src/": {from: "1111111111111111111111111111111111111111", to: .code_oids["src/"]}}})
+      | .docs["docs/guides/g.md"] |= (.attested = {reason: "the cited ADR gained a link", at: .last_verified,
+        content_hash: .content_hash,
+        refs: {"docs/adr/0003-queue.md": {from: "2222222222222222222222222222222222222222",
+                                          to: .code_oids["docs/adr/0003-queue.md"]}}})' \
+    docs/.doc-index.json > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  git add docs/.doc-index.json
+  git commit -q -m index
+  local base before_own before_ref json out
+  base=$(git rev-parse HEAD)
+  assert_json_field "$("$DOC_TOOLS" check-freshness)" '.summary.attested' "2" "before: both stamps in force"
+  before_own=$(jq -c '.docs["docs/adr/0003-queue.md"].attested' docs/.doc-index.json)
+  before_ref=$(jq -c '.docs["docs/guides/g.md"].attested.refs["docs/adr/0003-queue.md"]' docs/.doc-index.json)
+  _ar_run --apply docs/adr/0003-queue.md
+  assert_eq "0" "$AR_RC" "exits 0"
+  json=$(cat docs/.doc-index.json)
+  assert_json_field "$json" '.docs["docs/archive/adr/0003-queue.md"].attested | tojson' "$before_own" \
+    "the archived entry carries its attested object unchanged"
+  assert_json_field "$json" '.docs["docs/archive/adr/0003-queue.md"].status' "deprecated" "and is deprecated"
+  assert_json_field "$json" '.docs["docs/guides/g.md"].attested.refs | keys | join(",")' "docs/archive/adr/0003-queue.md" \
+    "the citing doc's attested ref key follows the move"
+  assert_json_field "$json" '.docs["docs/guides/g.md"].attested.refs["docs/archive/adr/0003-queue.md"] | tojson' \
+    "$before_ref" "with the same {from, to}"
+  assert_json_field "$json" '.docs["docs/guides/g.md"] | .code_oids | has("docs/archive/adr/0003-queue.md")' "true" \
+    "its code_oids key moved with it"
+  # check-freshness reads the refs at HEAD: commit the staged moves first.
+  git commit -q -m archive
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/archive/adr/0003-queue.md"] | has("attested")' "false" \
+    "check-freshness shows no stamp on the archived doc"
+  assert_json_field "$out" '.docs["docs/guides/g.md"] | "\(.status) \(.attested.refs | map(.ref) | join(","))"' \
+    "current docs/archive/adr/0003-queue.md" "the citing doc stays current and attested, under the new ref"
+  assert_json_field "$out" '.summary.attested' "1" "summary.attested 1"
+  assert_json_field "$("$DOC_TOOLS" attested)" '[.attested[].doc] | join(",")' "docs/guides/g.md" \
+    "the attested verb lists the citing doc only"
+  out=$("$DOC_TOOLS" attested --range "$base...HEAD")
+  assert_json_field "$out" '"\(.count) \(.unexplained | length)"' "0 0" \
+    "the archive commit brings no attested and no unexplained stamp"
+  teardown
+}
+
 # _ar_two_status_fixture: two committed status candidates, an issue and a
 # plan, so a batch moves into two new directories.
 _ar_two_status_fixture() {
@@ -13245,6 +13304,7 @@ run_tests() {
   test_archive_apply_blocked
   test_archive_apply_refuses_in_ci
   test_archive_apply_keeps_superseded_by
+  test_archive_apply_carries_attested_stamps
   test_archive_apply_rollback_on_move_entry_failure
   test_archive_apply_signal_during_moves_is_deferred
   test_archive_apply_unrecoverable_prints_lines
