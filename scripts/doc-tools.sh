@@ -2255,7 +2255,8 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   wont-fix, not planned. A superseded_by alone is not enough. The
   optional docs/archive/config.json, {"terminal": {"<type>": [phrases]},
   "quiet_days": N}, replaces a listed type's phrases (the shared ones
-  always apply); an invalid one exits 1. A plan or audit entry that is not
+  always apply; a "*" list adds to them, replacing none); an invalid one
+  exits 1. A plan or audit entry that is not
   a status candidate, or any entry with superseded_by and no terminal
   text, is a quiet candidate when it is the same at the base, at HEAD,
   staged and in the working tree, and its last first-parent change on the
@@ -2268,7 +2269,9 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   its items (ledger ls, offline): an item is a candidate only by status,
   exactly when its derived status is superseded, won't fix, closed or
   shipped and it is not archived; when ledger ls fails, the list says so
-  and no issue doc is a status candidate. A candidate is
+  and no issue doc is a status candidate. Reading the ledger builds its
+  cache under the git directory, as every ledger verb does: the one
+  write a list makes, never in the work tree. A candidate is
   listed under Blocked, with its reason, when its destination exists (on
   disk or as an index key), git does not track it, it is a ledger item
   whose destination no items.archive_globs matches, a ledger map (legacy

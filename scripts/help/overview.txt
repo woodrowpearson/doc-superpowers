@@ -5,7 +5,7 @@ Agent: /doc-superpowers <action>      Terminal: doc-superpowers <command>
   review-pr      review the docs a PR leaves stale (read-only)
   update         apply the fixes an audit found
   diagram        redraw the Mermaid diagrams
-  sync           bring the doc index in line with the files
+  sync           bring the doc index in line; archive retires finished docs
   release        draft the next release notes entry          help release
   spec-generate  turn a design doc into formal specs
   spec-inject    put spec tasks into a plan

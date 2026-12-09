@@ -449,6 +449,27 @@ _nci=0
 for _f in "$REPO_ROOT"/scripts/hooks/ci/*.yml; do [ -f "$_f" ] && _nci=$((_nci + 1)); done
 assert_contains "$_sync" "N/$_nci ci" "sync's hook summary counts the CI templates ($_nci)"
 assert_contains "$_sync" "ledger N/3 git, N/2 claude" "sync's hook summary adds the ledger sets"
+
+echo "--- archive: the skill flow names the docs it moves ---"
+# The yes covers exactly the list shown (I2): the flow runs `archive --apply
+# <doc>…`, never a plain `--apply`, and in CI it only lists (C1). sync and
+# update run the same flow as a step.
+test_skill_archive_flow_names_docs() {
+  local sec applies plain
+  sec=$(_section "$SKILLMD" '### `archive`')
+  assert_true "SKILL.md has an ### \`archive\` section" test -n "$sec"
+  assert_contains "$sec" '"$DOC_TOOLS" archive' "archive: the flow lists with \$DOC_TOOLS archive"
+  assert_contains "$sec" 'archive --apply <doc>' "archive: the flow names the docs it moves (archive --apply <doc>…)"
+  applies=$(grep -oE 'archive --apply[^`]*' <<<"$sec" || true)
+  plain=$(grep -vE '^archive --apply <doc>' <<<"$applies" || true)
+  assert_eq "" "$plain" "archive: every archive --apply the section names is followed by <doc>"
+  assert_contains "$sec" 'never a plain `--apply`' "archive: the section says never a plain --apply"
+  assert_line_matches "$sec" 'CI.*only lists' "archive: in CI the flow only lists"
+  assert_line_matches "$(_section "$SKILLMD" '### `sync`')" '`archive`.*(step|flow)' "sync runs the archive flow as a step"
+  assert_line_matches "$(_section "$SKILLMD" '### `update`')" '`archive`.*(step|flow)' "update runs the archive flow as a step"
+  assert_line_matches "$(_section "$SKILLMD" "## Usage")" '^Actions:.* sync \| archive( |$)' "SKILL.md's Usage lists archive"
+}
+test_skill_archive_flow_names_docs
 assert_contains "$(_section "$ACTIONS" '### Plan Phase')" 'set-code-refs' "Task N+1 refines code_refs with set-code-refs"
 assert_contains "$(_section "$ACTIONS" '### Execute Phase')" 'set-code-refs' "execute phase refines code_refs with set-code-refs"
 
