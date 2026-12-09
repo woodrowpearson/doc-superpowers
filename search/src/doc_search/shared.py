@@ -195,20 +195,54 @@ def _lock_free(path: Path) -> bool:
         return True
 
 
+HOLD_ALIVE_TRIES = 8
+
+
+def _is_the_file(handle: IO[str], path: Path) -> bool:
+    """True when `handle` is still the file at `path` (not one removed, or replaced, since it was opened)."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return False
+    mine = os.fstat(handle.fileno())
+    return (mine.st_dev, mine.st_ino) == (st.st_dev, st.st_ino)
+
+
 def hold_alive(place: Place) -> IO[str] | None:
     """The daemon's life lock, held until the returned file is closed (or the process ends), with its pid in it.
-    None when another daemon holds it."""
-    handle = open(place.alive, "a+")
+    None when another daemon holds it.
+
+    A daemon that exits removes the file while it still holds the lock (`release_alive`). A lock taken on a file
+    opened before that removal locks no file anyone else can see, so it is let go and taken again on the file
+    at the path now."""
+    for _ in range(HOLD_ALIVE_TRIES):
+        handle = open(place.alive, "a+")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.close()
+            return None
+        if not _is_the_file(handle, place.alive):
+            handle.close()
+            continue
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"{os.getpid()}\n")
+        handle.flush()
+        return handle
+    return None
+
+
+def release_alive(place: Place, life: IO[str]) -> None:
+    """Let go of the life lock and remove its file. Removed first, while the lock is held, and only when it is
+    still this daemon's file: a daemon starting meanwhile then takes its lock on a new file (`hold_alive`)."""
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        handle.close()
-        return None
-    handle.seek(0)
-    handle.truncate()
-    handle.write(f"{os.getpid()}\n")
-    handle.flush()
-    return handle
+        if not life.closed and _is_the_file(life, place.alive):
+            place.alive.unlink(missing_ok=True)
+    except OSError:
+        pass  # the file stays: the next daemon takes its lock on it
+    finally:
+        life.close()
 
 
 def connect(place: Place, spawn: Callable[[], None], wait_s: float = 60.0) -> socket.socket:

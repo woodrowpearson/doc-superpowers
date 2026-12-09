@@ -103,6 +103,42 @@ def test_an_idle_daemon_exits(git_repo, tiny_model, shared_runtime) -> None:
     while daemons(shared_runtime) and time.monotonic() < deadline:
         time.sleep(0.2)
     assert daemons(shared_runtime) == [] and list(shared_runtime.glob("*.sock")) == []
+    assert list(shared_runtime.glob("*.alive")) == []
+
+
+def test_a_repeated_semble_warning_is_logged_once() -> None:
+    """Every incremental rebuild of a worktree walks it again and semble warns again about the same oversized files."""
+    import logging
+
+    from doc_search.daemon import OnceFilter
+
+    once = OnceFilter()
+
+    def record(msg: str, *args: object) -> logging.LogRecord:
+        return logging.LogRecord("semble.index.create", logging.WARNING, __file__, 1, msg, args, None)
+
+    skipped = "Skipped %d file(s) exceeding the maximum file size of %d bytes: %s"
+    assert once.filter(record(skipped, 4, 1000000, "/w/a/big.md"))
+    assert not once.filter(record(skipped, 4, 1000000, "/w/a/big.md"))
+    assert once.filter(record(skipped, 4, 1000000, "/w/b/big.md"))  # another worktree: its own line
+    assert once.filter(record(skipped, 5, 1000000, "/w/a/big.md"))  # a change: said again
+
+
+@pytest.mark.parametrize("sig",[signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_a_signalled_daemon_removes_its_socket_and_life_lock(git_repo, tiny_model, shared_runtime, sig) -> None:
+    repo = git_repo()
+    seed(repo, tiny_model)
+    p = params(repo.root, DOC_SEARCH_SHARED="1", DOC_SEARCH_DAEMON_IDLE_S="120")  # it must not leave on its own
+    anyio.run(ask, p, ("search", {"query": "refund"}))
+    (pid,) = daemons(shared_runtime)
+    os.kill(pid, sig)
+    deadline = time.monotonic() + 30
+    while daemons(shared_runtime) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert daemons(shared_runtime) == []
+    assert list(shared_runtime.glob("*.sock")) == [] and list(shared_runtime.glob("*.alive")) == []
+    log = next(shared_runtime.glob("*.log")).read_text()
+    assert f"doc-search: {signal.Signals(sig).name}; exiting" in log
 
 
 @pytest.mark.parametrize("env", [{"DOC_SEARCH_SHARED": "0"}, {"DOC_SEARCH_SHARED": "", "CLAUDE_CODE_REMOTE": "true"}])
