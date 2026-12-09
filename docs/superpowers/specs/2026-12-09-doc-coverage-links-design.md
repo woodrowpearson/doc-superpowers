@@ -1,6 +1,6 @@
 # Code coverage and doc links — design
 
-**Status:** draft, waiting for the owner's answers (decisions 1–6 below) · **Scope:** `check-freshness`
+**Status:** approved 2026-12-09 (owner's answers to decisions 1–6, relayed by the coordinator; the coverage calls marked as the builder's were accepted) · **Scope:** `check-freshness`
 and `status` (a doc-source reason), a new read-only `coverage` verb, the PR freshness step and its
 comment, `review-pr`, `audit`, the git and Claude pre-commit messages (new docs left out of the index),
 `init`'s `code_refs` rule, the installer's CI options, their tests, references, help, SKILL.md and
@@ -20,7 +20,7 @@ Two gaps in what makes a doc stale, from the doc-truth handoff (P2):
    by path, so an edit of a source marks the derived doc stale with its own reason.
 
 A third item, a report of diagram PNGs whose Mermaid source changed since they were rendered, is
-decision 6.
+deferred to its own follow-up (decision 6); the PR names it as one.
 
 ## Why
 
@@ -74,12 +74,12 @@ recorded in another doc. Neither shows up anywhere today.
   it has no doc links.
 - A hook that writes the index unasked.
 
-## Decision 1 (owner): how a doc link is stored
+## Decision 1 (owner, decided: A): how a doc link is stored
 
 Both shapes are keyed by path, so `move-entry --stdin` and `archive --apply` repoint them, and both
 feed P1's `attested.refs` unchanged (its keys are paths, "generic by design").
 
-**A. A doc path in `code_refs`, classified at report time (recommended).** A ref that equals an index
+**A. A doc path in `code_refs`, classified at report time (owner: chosen).** A ref that equals an index
 key (a doc the index holds, live or not) is a *doc source*. Everything else stays code. Nothing new is
 stored:
 
@@ -92,7 +92,7 @@ stored:
   mapping lines: unchanged. They already handle these refs.
 - SKILL.md / `doc-spec.md`: `code_refs` is "the paths this doc follows: the code it describes, and the
   indexed docs it is derived from". `init` step 12 may list a source doc it wrote in the same run (the
-  baseline is the working tree for a doc never committed, so it does not read stale at once), still
+  baseline is the working tree for a doc never committed, so it reads current once the run is committed), still
   never `.`, `docs/` or a file steps 8–9 rewrite.
 - A directory ref counts as code even when it holds docs (`.` holds every doc). To derive from all
   ADRs, list them. *(Builder's call, stated here so it can be corrected.)*
@@ -117,12 +117,12 @@ recorded and compared exactly as `code_refs` / `code_oids`:
 Rejected: a link stored only in the doc's text (front matter or a marker): it needs a parser in every
 reader and a link nothing in the index can repoint.
 
-## Decision 2 (owner): what a retired source does
+## Decision 2 (owner, decided: report, keep the verdict): what a retired source does
 
 A doc source that is deprecated, superseded or archived (moved under `docs/archive/`) no longer
 governs. The derived doc is still drawn from it.
 
-- **Report it, keep the verdict (recommended).** A current or stale doc gains
+- **Report it, keep the verdict (owner: chosen).** A current or stale doc gains
   `sources_retired: [<doc path>…]` (sources whose entry is `deprecated`, or under `docs/archive/`),
   and the summary `sources_retired: <n>`. Shown in `review-pr`, `audit` and the PR comment as a list,
   never a failure. The archive move itself never makes the derived doc stale (the content is the same).
@@ -130,9 +130,9 @@ governs. The derived doc is still drawn from it.
   successor or dropped. Stronger, but an archive run then turns a page of docs stale at once with no
   text to fix, which is the bulk-stamp pressure P1 was built against.
 
-## Decision 3 (owner): do coverage and doc links ship together
+## Decision 3 (owner, decided: one PR, links first): do coverage and doc links ship together
 
-- **One PR, two independent series of commits (recommended).** Both change the freshness report, the PR
+- **One PR, two independent series of commits (owner: chosen).** Both change the freshness report, the PR
   comment, `review-pr` and the same docs; one review and one rebase cost less than two, and the program
   ships one release anyway. Under A, links are small and land first in the branch.
 - Alternative: two PRs, links first. Smaller reviews; the second rebases over the first's report and
@@ -143,7 +143,7 @@ governs. The derived doc is still drawn from it.
 ### The `coverage` verb
 
 ```
-coverage [--range <base>...<head>] [--tree <tree-ish>] [--json]
+coverage [--range <base>...<head>] [--tree <tree-ish>]
 ```
 
 Read-only, run from the repository root, judged from git objects only (no working-tree read), like
@@ -167,7 +167,7 @@ Read-only, run from the repository root, judged from git objects only (no workin
   A doc source ref (decision 1A) covers nothing but itself.
 - **Unindexed docs:** the doc paths in scope (added in the range, or all of them without `--range`)
   that the index does not hold, outside `docs/archive/`.
-- **Output** (JSON; `--json` is the only form in this release, kept for a later text form):
+- **Output** (JSON, the only form):
   `{"range": "<base>...<head>" | null, "tree": "<oid>", "changed": <n code paths in scope>,
   "uncovered_count": n, "uncovered": ["<path>"…], "unindexed_count": m, "unindexed": ["<path>"…],
   "excluded": <n>}`, lists sorted, paths as git gives them under `-z` (never quoted).
@@ -200,18 +200,18 @@ directory in the report's coverage section, as candidates for a doc's `code_refs
 `docs/coverage/config.json`'s `exclude`. `doc-freshness-schedule` is left alone in this release.
 
 **`doc-freshness-pr`'s doc-links lines.** The stale table already shows `reason`; a `sources_changed`
-row reads as such. `sources_retired` (decision 2) is a list under the table.
+row reads as such. `sources_retired` is not added to the PR check (builder-check call 2).
 
-### Decision 4 (owner): new docs left out of the index, at commit time
+### Decision 4 (owner, decided: a report-only hook line): new docs left out of the index, at commit time
 
 The handoff notes a consumer whose own pre-commit hook indexes new docs, and a large untracked-doc
 count elsewhere.
 
-- **Report, do not write (recommended).** The git `pre-commit` hook and the Claude `pre-commit-gate`
+- **Report, do not write (owner: chosen).** The git `pre-commit` hook and the Claude `pre-commit-gate`
   print one line per staged added `.md` under `docs/` (not `docs/archive/`) that the staged index does
-  not hold: `not indexed: <doc> — choose its code_refs and run doc-tools.sh add-entry`. One jq over the
-  staged index and the staged paths the hook already lists, no extra git walk, inside the existing
-  budget. Blocks only under `DOC_SUPERPOWERS_STRICT=1`, as the hook's other findings do.
+  not hold (the freshness result's `untracked_docs` met with the staged added paths), with the
+  `add-entry` advice. Inside the existing budget. Never blocks, not even under
+  `DOC_SUPERPOWERS_STRICT=1` (builder-check call 3b).
 - Alternative: the hook runs `add-entry` with no refs and stages the index. That is the consumer's
   pattern, but an entry with no `code_refs` never goes stale and covers nothing, so the doc looks
   tracked while nothing follows it; and a hook that writes and stages the index is new behaviour the
@@ -219,9 +219,9 @@ count elsewhere.
 - Alternative: CI only (the `unindexed` list above), no hook change. Smallest; the reminder comes a
   push later.
 
-### Decision 5 (owner): coverage's strict option
+### Decision 5 (owner, decided: `--coverage-strict`, default off): coverage's strict option
 
-- **A separate installer option (recommended):** `hooks install --ci --coverage-strict[=true|false]`,
+- **A separate installer option (owner: chosen):** `hooks install --ci --coverage-strict[=true|false]`,
   recorded in `installed.json` beside `strict`, rendered into `doc-freshness-pr.yml` as
   `DOC_SUPERPOWERS_COVERAGE_STRICT`. On, the gate fails (after the comment is written) when
   `uncovered` or `unindexed` is non-empty. Default off. Kept apart from `--ci-strict` because projects
@@ -230,12 +230,12 @@ count elsewhere.
   have seen their numbers.
 - Alternative: reuse `--ci-strict` (one switch; the upgrade break above).
 
-## Decision 6 (owner): the diagram PNG-vs-source report
+## Decision 6 (owner, decided: deferred): the diagram PNG-vs-source report
 
 `diagram list` pairs each Mermaid block with its PNG but records nothing about what the PNG was
 rendered from.
 
-- **Defer to its own follow-up (recommended).** It shares nothing with the index or `check-freshness`.
+- **Defer to its own follow-up (owner: chosen).** It shares nothing with the index or `check-freshness`.
   A reliable report needs the renderer to record what it rendered (a source hash in a PNG text chunk or
   a manifest), which means re-rendering every PNG to adopt it, and that needs the pinned browser
   download this host does not have (owner ruling: no download).
@@ -282,6 +282,34 @@ text in the PR body. Not a security release.
 - Whether `coverage` shares `_JQ_FRESH_EXTRACT`'s segment matcher (preferred: one `def`).
 - The `coverage` verb's help text and its place in `--help`'s list.
 
-## Builder check
+## Builder-check calls (2026-12-09)
 
-Not run yet: decision 1 changes most of the build. It runs once the owner has answered, before the plan.
+An independent builder read this spec after the owner's answers. Its questions, settled as the builder's
+calls (none changes an owner decision):
+
+1. **Record docs in the unindexed lists.** An unindexed doc has no `doc_type`, so records cannot be told
+   apart. `docs/coverage/config.json`'s `exclude` applies to doc paths too (a project that keeps
+   design specs or plans out of its index lists `docs/superpowers` or `docs/plans` there). The advice
+   names both forms: `add-entry` with refs, or `<doc>::plan` (a record type, no refs). This repository
+   adds no such config; its new specs and plans are listed, report-only.
+2. **`sources_retired` in the PR check.** The PR step and comment keep reporting only stale and missing
+   docs; `sources_retired` reaches people through `check-freshness`, `review-pr` and `audit`. No new
+   comment trigger.
+3. **Strict edges.** (a) Under `--coverage-strict` a coverage verb that cannot run fails the gate (fail
+   closed, as the templates' rule says). (b) The hooks' not-indexed line never blocks, not even under
+   `DOC_SUPERPOWERS_STRICT=1`: the owner chose a report-only hook line, and a strict project must not
+   start blocking commits on upgrade.
+4. **Installer surfaces.** `--coverage-strict` is recorded as `tiers.ci.coverage_strict` (only when on)
+   and read back everywhere `ci_strict` is: `infer_choice`, the drift check (`status --check` must not
+   report a coverage-strict workflow as drifted), `status --json`'s `choices.coverage_strict`. `setup`
+   gets no item in this release (a later `setup --apply` keeps the recorded value, since `install --ci`
+   respects recorded choices); named as a follow-up.
+5. **`update` order.** `update` re-baselines a stale doc's stale sources before the docs derived from
+   them, and runs `update-index` on a doc and its edited sources in one run (SKILL.md `update` step 3).
+
+Corrections to the text above: the freshness results jq does not hold the index keys; the
+classification is applied where the full snapshot is read (`check-freshness`' final jq, and `status`
+given the snapshot), never inside the scan, so `--code-refs` filtering does not change it. A source
+doc written in the same `init` run reads current only once committed (`check-freshness` judges refs
+in HEAD). The hooks list added docs with `git diff --cached --name-only --no-renames --diff-filter=A
+-z`, so an edit of a doc that was never indexed is not reported.
