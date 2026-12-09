@@ -10022,10 +10022,13 @@ test_diagram_no_renderer_service_is_named() {
 # --- archive: docs whose status is terminal for their type -------------------
 
 # _ar_doc <path> <text>: write a doc with exactly <text> (printf %b, so "\n"
-# and "\r" in <text> are line ends), creating its directory.
+# and "\r" in <text> are line ends), creating its directory. A file git does
+# not track yet is staged (a candidate must be tracked); a tracked one is not.
 _ar_doc() {
   mkdir -p "$(dirname "$1")"
   printf '%b' "$2" > "$1"
+  git --literal-pathspecs ls-files --error-unmatch -- "$1" >/dev/null 2>&1 \
+    || git --literal-pathspecs add -- "$1"
 }
 
 # _ar_filler <n>: n plain lines, each ending in "\n" (as %b text).
@@ -10052,8 +10055,6 @@ test_archive_lists_nothing_by_default_and_writes_nothing() {
   printf '%s\n' "docs/architecture.md::architecture" "docs/plans/live.md::plan" \
     | "$DOC_TOOLS" build-index >/dev/null 2>&1
   cp docs/.doc-index.json docs/.idx.before
-  # A write lands in a new second, so it cannot be byte-identical by chance.
-  sleep 1
   _ar_run --base main
   assert_eq "0" "$AR_RC" "exits 0"
   assert_eq "No archive candidates." "$AR_OUT" "says there is nothing to archive"
@@ -10557,6 +10558,265 @@ test_archive_quiet_old_git() {
   teardown
 }
 
+test_archive_quiet_newest_change_dates_it() {
+  echo "test: archive dates a plan changed twice on the base by its newer change"
+  setup
+  _ar_land 60 docs/plans/p.md plan "# P\n\n**Status**: Draft\n"
+  echo "more" >> docs/plans/p.md
+  git add docs/plans/p.md
+  _ar_commit_ago 35 "edit p"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '.candidates[0].last_change.days' "35" "its age is the newer change's"
+  assert_json_field "$AR_OUT" '.candidates[0].last_change.commit' "$(git rev-parse HEAD | cut -c1-7)" \
+    "its last change is the newer commit"
+  teardown
+}
+
+test_archive_quiet_each_path_its_own_age() {
+  echo "test: archive dates each of two quiet plans by its own last change, in one pass"
+  setup
+  _ar_land 50 docs/plans/p1.md plan "# P1\n\n**Status**: Draft\n"
+  local c1
+  c1=$(git rev-parse HEAD | cut -c1-7)
+  _ar_land 40 docs/plans/p2.md plan "# P2\n\n**Status**: Draft\n"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '[.candidates[] | "\(.doc):\(.last_change.days)"] | sort | join(",")' \
+    "docs/plans/p1.md:50,docs/plans/p2.md:40" "each plan has its own age"
+  assert_json_field "$AR_OUT" '.candidates[] | select(.doc == "docs/plans/p1.md") | .last_change.commit' "$c1" \
+    "p1's last change is its own landing commit"
+  teardown
+}
+
+test_archive_base_empty_is_usage() {
+  echo "test: archive --base= with an empty value is a usage error"
+  setup
+  echo "docs/architecture.md::architecture" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --base=
+  assert_eq "2" "$AR_RC" "--base= exits 2"
+  assert_contains "$AR_OUT" "--base" "and names the option"
+  teardown
+}
+
+test_archive_status_display_trims_trailing_markup() {
+  echo "test: archive shows a status without its closing markup; matching is unchanged"
+  setup
+  _ar_doc docs/plans/a.md "# A\n\n**Status**: \`Cancelled\`\n"
+  _ar_doc docs/plans/b.md "# B\n\n**Status**: **Completed**\n"
+  _ar_doc docs/plans/c.md "# C\n\n**Status**: _Draft_\n"
+  printf '%s\n' "docs/plans/a.md::plan" "docs/plans/b.md::plan" "docs/plans/c.md::plan" \
+    | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json
+  assert_json_field "$AR_OUT" '[.candidates[] | select(.reason == "status") | "\(.doc)=\(.status)"] | sort | join(",")' \
+    "docs/plans/a.md=Cancelled,docs/plans/b.md=Completed" "Cancelled and Completed, trimmed, are terminal"
+  teardown
+}
+
+test_archive_config_shared_phrases_add() {
+  echo "test: docs/archive/config.json's \"*\" list adds to the shared phrases"
+  setup
+  _ar_doc docs/guides/g.md "---\nstatus: Retired\n---\n"
+  _ar_doc docs/guides/h.md "---\nstatus: Deprecated\n---\n"
+  printf '%s\n' "docs/guides/g.md::guide" "docs/guides/h.md::guide" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_doc docs/archive/config.json '{"terminal":{"*":["retired"]}}\n'
+  _ar_run --json
+  assert_json_field "$AR_OUT" '[.candidates[].doc] | sort | join(",")' "docs/guides/g.md,docs/guides/h.md" \
+    "Retired (added) and Deprecated (a shared default) are both candidates"
+  teardown
+}
+
+# --- archive: blocked candidates ---------------------------------------------
+
+test_archive_blocked_destination_exists() {
+  echo "test: archive blocks a candidate whose destination exists on disk or as an index key"
+  setup
+  _ar_doc docs/issues/a.md "---\nstatus: Resolved\n---\n# A\n"
+  _ar_doc docs/issues/b.md "---\nstatus: Resolved\n---\n# B\n"
+  printf '%s\n' "docs/issues/a.md::issue" "docs/issues/b.md::issue" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_doc docs/archive/issues/a.md "# old A\n"
+  _ar_run --json
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$AR_OUT" '.candidates[] | select(.doc == "docs/issues/a.md") | .blocked' "destination exists" \
+    "a destination on disk blocks"
+  assert_json_field "$AR_OUT" '.candidates[] | select(.doc == "docs/issues/b.md") | .blocked' "null" \
+    "a free destination does not"
+  assert_json_field "$AR_OUT" '[.summary.status, .summary.blocked] | tostring' "[2,1]" "summary.blocked counts it"
+  _ar_run
+  assert_contains "$AR_OUT" "By status (1)" "the status section holds the unblocked candidate"
+  assert_contains "$AR_OUT" "Blocked (1)" "a Blocked section holds the other"
+  assert_contains "$AR_OUT" "docs/issues/a.md  issue  destination exists" "with its reason"
+  rm -f docs/archive/issues/a.md
+  jq '.docs["docs/archive/issues/b.md"] = {doc_type: "issue"}' docs/.doc-index.json \
+    > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  _ar_run --json
+  assert_json_field "$AR_OUT" '[.candidates[] | "\(.doc)=\(.blocked)"] | sort | join(",")' \
+    "docs/issues/a.md=null,docs/issues/b.md=destination exists" "an index key at the destination blocks"
+  teardown
+}
+
+test_archive_blocked_untracked_file() {
+  echo "test: archive blocks a candidate git does not track"
+  setup
+  mkdir -p docs/issues
+  printf -- '---\nstatus: Resolved\n---\n# U\n' > docs/issues/u.md
+  echo "docs/issues/u.md::issue" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].blocked' "not tracked by git" "an untracked doc is blocked"
+  _ar_run
+  assert_contains "$AR_OUT" "Blocked (1)" "under Blocked"
+  assert_not_contains "$AR_OUT" "By status" "and not under By status"
+  git add docs/issues/u.md
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].blocked' "null" "staged, it is tracked"
+  teardown
+}
+
+# _ar_ledger <config-json>: turn the work ledger on with that config.
+_ar_ledger() {
+  _ar_doc docs/ledger/config.json "$1\n"
+}
+
+# _ar_item <path> <frontmatter lines…>: a ledger item file, staged.
+_ar_item() {
+  local f="$1" body="---\n"
+  shift
+  while [ $# -gt 0 ]; do body="$body$1\n"; shift; done
+  _ar_doc "$f" "$body---\n# $(basename "$f" .md)\n"
+}
+
+test_archive_ledger_derived_decides() {
+  echo "test: on a ledger host the ledger's derived status decides for its items"
+  setup
+  _ar_ledger '{"items":{"archive_globs":["docs/archive/issues/*.md","docs/old/*.md"]}}'
+  _ar_item docs/issues/a.md "key: app-1" "ledger: app" "status: Fixed" "owed: deploy"
+  _ar_item docs/issues/b.md "key: app-2" "ledger: app" "status: Closed"
+  _ar_item docs/old/c.md "key: app-3" "ledger: app" "status: Closed"
+  printf '%s\n' "docs/issues/a.md::issue" "docs/issues/b.md::issue" "docs/old/c.md::issue" \
+    | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  "$DOC_TOOLS" deprecate-entry docs/issues/a.md >/dev/null 2>&1
+  git commit -q -m items
+  _ar_run --json
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$AR_OUT" '[.candidates[].doc] | join(",")' "docs/issues/b.md" \
+    "only the closed item: merged · owed (Fixed, even deprecated in the index) and archived are not"
+  assert_json_field "$AR_OUT" '.candidates[0] | [.reason, .detail, .blocked] | tostring' \
+    '["status","ledger: closed",null]' "a status candidate with the ledger's words"
+  assert_json_field "$AR_OUT" '[.ledger_available, .ledger_unavailable_reason] | tostring' '[true,null]' \
+    "--json: the ledger answered"
+  teardown
+}
+
+test_archive_ledger_unavailable_no_issue_candidates() {
+  echo "test: when ledger ls fails, no issue doc is a status candidate and the list says why"
+  setup
+  _ar_ledger '[]'
+  _ar_item docs/issues/r.md "key: app-1" "ledger: app" "status: Resolved"
+  _ar_doc docs/plans/p.md "---\nstatus: Completed\n---\n# P\n"
+  printf '%s\n' "docs/issues/r.md::issue" "docs/plans/p.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --base main
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_contains "$AR_OUT" "ledger items: unavailable (" "the list says the ledger did not answer"
+  assert_contains "$AR_OUT" "docs/ledger/config.json" "naming the ledger's error"
+  assert_not_contains "$AR_OUT" "docs/issues/r.md" "the issue is not listed"
+  assert_contains "$AR_OUT" "docs/plans/p.md" "the plan still is"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '.ledger_available' "false" "--json: ledger_available false"
+  assert_json_field "$AR_OUT" '.ledger_unavailable_reason | test("config.json")' "true" "--json: the reason"
+  teardown
+}
+
+test_archive_ledger_archive_globs_block() {
+  echo "test: on a ledger host an item whose destination no archive_glob matches is blocked"
+  setup
+  _ar_ledger '{"items":{"archive_globs":["docs/old/*.md"]}}'
+  _ar_item docs/issues/b.md "key: app-2" "ledger: app" "status: Closed"
+  _ar_doc docs/plans/p.md "---\nstatus: Completed\n---\n# P\n"
+  printf '%s\n' "docs/issues/b.md::issue" "docs/plans/p.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json
+  assert_json_field "$AR_OUT" '[.candidates[] | "\(.doc)=\(.blocked)"] | sort | join(",")' \
+    "docs/issues/b.md=destination not in items.archive_globs,docs/plans/p.md=null" \
+    "the item is blocked; a doc that is no item is not"
+  _ar_run
+  assert_contains "$AR_OUT" "destination not in items.archive_globs" "the list gives the reason"
+  _ar_ledger '{"items":{"archive_globs":["docs/archive/**/*.md"]}}'
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.summary.blocked' "0" "a ** glob that matches the destination does not block"
+  teardown
+}
+
+test_archive_ledger_map_blocks() {
+  echo "test: on a ledger host a candidate named in the legacy or finalized map is blocked"
+  setup
+  _ar_ledger '{}'
+  _ar_item docs/issues/b.md "key: app-2" "ledger: app" "status: Closed"
+  _ar_item docs/issues/c.md "key: app-3" "ledger: app" "status: Closed"
+  _ar_item docs/issues/d.md "key: app-4" "ledger: app" "status: Closed"
+  printf '%s\n' "docs/issues/b.md::issue" "docs/issues/c.md::issue" "docs/issues/d.md::issue" \
+    | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_doc docs/ledger/legacy.json '{"old#3": "docs/issues/b.md", "old#4": {"archived": "docs/archive/x.md#row-4"}}\n'
+  _ar_doc docs/ledger/finalized.json '{"app-~ab12": "docs/issues/c.md"}\n'
+  _ar_run --json
+  assert_json_field "$AR_OUT" '[.candidates[] | "\(.doc)=\(.blocked)"] | sort | join(",")' \
+    "docs/issues/b.md=path named in docs/ledger/legacy.json,docs/issues/c.md=path named in docs/ledger/finalized.json,docs/issues/d.md=null" \
+    "each map names its file"
+  teardown
+}
+
+# _ar_sidecar <file> <doc> <claims-json>: a spec-claims sidecar.
+_ar_sidecar() {
+  _ar_doc "$1" "{\"schema\": 1, \"doc\": \"$2\", \"claims\": $3}\n"
+}
+
+test_archive_claims_doc_sidecar_blocks_until_retired() {
+  echo "test: archive blocks a doc whose sidecar holds a claim that is not retired"
+  setup
+  _ar_doc docs/adr/0001-a.md "# A\n\n**Status**: Superseded\n"
+  echo "docs/adr/0001-a.md::adr" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_sidecar docs/spec-claims/0001-a.json docs/adr/0001-a.md \
+    '[{"id": "0001-a#x", "status": "retired", "tracker": null}, {"id": "0001-a#y", "status": "built", "tracker": null}]'
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].blocked' "spec claims not retired (docs/spec-claims/0001-a.json)" \
+    "one live claim blocks"
+  _ar_sidecar docs/spec-claims/0001-a.json docs/adr/0001-a.md \
+    '[{"id": "0001-a#x", "status": "retired", "tracker": null}, {"id": "0001-a#y", "status": "retired", "tracker": null}]'
+  # Neither config.json nor a file in a subdirectory is a sidecar.
+  _ar_doc docs/spec-claims/config.json '{"doc": "docs/adr/0001-a.md", "claims": [{"id": "c#z", "status": "built"}]}\n'
+  _ar_sidecar docs/spec-claims/sub/0001-a.json docs/adr/0001-a.md '[{"id": "s#z", "status": "built", "tracker": null}]'
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].blocked' "null" "every claim retired: not blocked"
+  teardown
+}
+
+test_archive_claims_tracker_blocks() {
+  echo "test: archive blocks a doc that is the tracker of a claim that is not retired"
+  setup
+  _ar_doc docs/issues/t.md "---\nstatus: Resolved\n---\n# T\n"
+  echo "docs/issues/t.md::issue" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_sidecar docs/spec-claims/s.json docs/specs/s.md \
+    '[{"id": "s#old", "status": "retired", "tracker": "docs/issues/t.md"}, {"id": "s#y", "status": "unbuilt", "tracker": "docs/issues/t.md"}]'
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].blocked' "tracker of unretired claim s#y" "the live claim blocks"
+  _ar_sidecar docs/spec-claims/s.json docs/specs/s.md \
+    '[{"id": "s#old", "status": "retired", "tracker": "docs/issues/t.md"}]'
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].blocked' "null" "a retired claim's tracker does not"
+  teardown
+}
+
+test_archive_claims_open_gate_blocks_plan() {
+  echo "test: archive blocks a plan whose claims gate has a chunk record and no final.json"
+  setup
+  _ar_doc docs/plans/2026-01-01-p.md "---\nstatus: Completed\n---\n# P\n"
+  echo "docs/plans/2026-01-01-p.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_doc docs/spec-claims/gates/2026-01-01-p/chunk-1.json '{"schema": 1}\n'
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].blocked' "claims gate open (docs/spec-claims/gates/2026-01-01-p/)" \
+    "an open gate blocks"
+  _ar_doc docs/spec-claims/gates/2026-01-01-p/final.json '{"schema": 1}\n'
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].blocked' "null" "a final.json closes it"
+  teardown
+}
+
 run_tests() {
   echo "=== doc-tools.sh test suite ==="
   echo ""
@@ -10820,6 +11080,20 @@ run_tests() {
   test_archive_quiet_superseded_by_any_type
   test_archive_quiet_odd_path
   test_archive_quiet_old_git
+  test_archive_quiet_newest_change_dates_it
+  test_archive_quiet_each_path_its_own_age
+  test_archive_base_empty_is_usage
+  test_archive_status_display_trims_trailing_markup
+  test_archive_config_shared_phrases_add
+  test_archive_blocked_destination_exists
+  test_archive_blocked_untracked_file
+  test_archive_ledger_derived_decides
+  test_archive_ledger_unavailable_no_issue_candidates
+  test_archive_ledger_archive_globs_block
+  test_archive_ledger_map_blocks
+  test_archive_claims_doc_sidecar_blocks_until_retired
+  test_archive_claims_tracker_blocks
+  test_archive_claims_open_gate_blocks_plan
   test_i3_set_code_refs_edits_in_place
   test_i3_set_code_refs_on_a_legacy_entry
   test_i3_set_code_refs_added_ref_never_masks_commits_behind
