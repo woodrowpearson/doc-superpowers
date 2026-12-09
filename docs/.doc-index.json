@@ -5,7 +5,7 @@
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
-      "content_hash": "sha256:58dcb62b9c1b98132ced0d35aa669465a22f4a869b5289970af962ee94073069",
+      "content_hash": "sha256:8cc1782a159f3a09aa4225f7c3a4834b2e889e4a2a08679bb433cea77104c91e",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
@@ -14,16 +14,16 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "27db13a76d27c15222757ccf477a0b87c5ebfb8b",
+      "code_commit": "daa8fe56f9f364f2ed0d671b9ed24d0e24020c36",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T16:14:33Z",
+      "last_verified": "2026-12-09T16:33:12Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "b6a14cb6f533c19eddeb1d840167a6db82d7aef9",
-        "scripts/": "bc95e8aa03c0f094e0d7e997231607a7e14fa4af",
-        "references/": "f137eaf557992601c7d279f4b6cff63aa507056d",
+        "skills/doc-superpowers/SKILL.md": "6e243cc9b8810c72af6896290f822543515b0e8d",
+        "scripts/": "ccfff60b0e8e2cfff1ced0d7ade6bb1b81ae3d8d",
+        "references/": "f90ec61c76775b34d396a2e6d0da0e2d0589997c",
         "evals/": "dd9b4491d9e2c66f8c170ed20e749fe3d61d608f",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "2ddab3feb191306ffdff8e64a7ae23ac6bd374c2"
@@ -39,19 +39,38 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "27db13a76d27c15222757ccf477a0b87c5ebfb8b",
+      "code_commit": "daa8fe56f9f364f2ed0d671b9ed24d0e24020c36",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T16:14:33Z",
+      "last_verified": "2026-12-09T16:33:12Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "b6a14cb6f533c19eddeb1d840167a6db82d7aef9",
-        "scripts/": "bc95e8aa03c0f094e0d7e997231607a7e14fa4af",
-        "references/": "f137eaf557992601c7d279f4b6cff63aa507056d",
+        "skills/doc-superpowers/SKILL.md": "6e243cc9b8810c72af6896290f822543515b0e8d",
+        "scripts/": "ccfff60b0e8e2cfff1ced0d7ade6bb1b81ae3d8d",
+        "references/": "f90ec61c76775b34d396a2e6d0da0e2d0589997c",
         "evals/": "dd9b4491d9e2c66f8c170ed20e749fe3d61d608f",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "2ddab3feb191306ffdff8e64a7ae23ac6bd374c2"
+      },
+      "attested": {
+        "reason": "checked against the fix wave: the attested verb, move-entry, the hook wording and the routing rows they describe still read true; unexplained still means a ref moved with no reason",
+        "at": "2026-12-09T16:33:12Z",
+        "content_hash": "sha256:681bd7593d6aab1d8702cbe178fafe9c2d3c3cf7dd4aebe4735d232cf6e2463a",
+        "refs": {
+          "skills/doc-superpowers/SKILL.md": {
+            "from": "b6a14cb6f533c19eddeb1d840167a6db82d7aef9",
+            "to": "6e243cc9b8810c72af6896290f822543515b0e8d"
+          },
+          "scripts/": {
+            "from": "bc95e8aa03c0f094e0d7e997231607a7e14fa4af",
+            "to": "ccfff60b0e8e2cfff1ced0d7ade6bb1b81ae3d8d"
+          },
+          "references/": {
+            "from": "f137eaf557992601c7d279f4b6cff63aa507056d",
+            "to": "f90ec61c76775b34d396a2e6d0da0e2d0589997c"
+          }
+        }
       }
     },
     "docs/conventions.md": {
@@ -63,18 +82,41 @@
         "scripts/doc-tools.sh",
         "scripts/hooks"
       ],
-      "code_commit": "27db13a76d27c15222757ccf477a0b87c5ebfb8b",
+      "code_commit": "daa8fe56f9f364f2ed0d671b9ed24d0e24020c36",
       "doc_type": "conventions",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T16:14:33Z",
+      "last_verified": "2026-12-09T16:33:12Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "b6a14cb6f533c19eddeb1d840167a6db82d7aef9",
+        "skills/doc-superpowers/SKILL.md": "6e243cc9b8810c72af6896290f822543515b0e8d",
         "references/doc-spec.md": "78e08fa0f496f126cf0caea0d04efe7a29aba27d",
-        "references/spec-lifecycle-actions.md": "c522bd3b3e69b10c4786c99a18c983bfa9ccfb46",
-        "scripts/doc-tools.sh": "fcc17254d2f541f0a4a59ecc294fa37e870651da",
-        "scripts/hooks": "e233494a3951f60877310acc3daed10cc9ea7ca5"
+        "references/spec-lifecycle-actions.md": "312a3fa836a9f861486d7b4742366114affa2963",
+        "scripts/doc-tools.sh": "cc7b715a01db975828b7b16c67484dcd2e02ff67",
+        "scripts/hooks": "b9c2a6d76df40b6ed87658cb88649f8c9728040f"
+      },
+      "attested": {
+        "reason": "checked against the fix wave: the attested verb, move-entry, the hook wording and the routing rows they describe still read true; unexplained still means a ref moved with no reason",
+        "at": "2026-12-09T16:33:12Z",
+        "content_hash": "sha256:13d7b3bfc69d4580a422d38624f6f6a7f3ce47d055a7357abcd1ba02473bfcdf",
+        "refs": {
+          "skills/doc-superpowers/SKILL.md": {
+            "from": "b6a14cb6f533c19eddeb1d840167a6db82d7aef9",
+            "to": "6e243cc9b8810c72af6896290f822543515b0e8d"
+          },
+          "references/spec-lifecycle-actions.md": {
+            "from": "c522bd3b3e69b10c4786c99a18c983bfa9ccfb46",
+            "to": "312a3fa836a9f861486d7b4742366114affa2963"
+          },
+          "scripts/doc-tools.sh": {
+            "from": "fcc17254d2f541f0a4a59ecc294fa37e870651da",
+            "to": "cc7b715a01db975828b7b16c67484dcd2e02ff67"
+          },
+          "scripts/hooks": {
+            "from": "e233494a3951f60877310acc3daed10cc9ea7ca5",
+            "to": "b9c2a6d76df40b6ed87658cb88649f8c9728040f"
+          }
+        }
       }
     },
     "docs/guides/getting-started.md": {
@@ -85,36 +127,55 @@
         "scripts/hooks/install.sh",
         "scripts/doc-tools.sh"
       ],
-      "code_commit": "27db13a76d27c15222757ccf477a0b87c5ebfb8b",
+      "code_commit": "daa8fe56f9f364f2ed0d671b9ed24d0e24020c36",
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T16:14:33Z",
+      "last_verified": "2026-12-09T16:33:12Z",
       "implementation": [],
       "code_oids": {
-        "README.md": "b460ea090d51fd5209bd8bbdd102903835720704",
-        "skills/doc-superpowers/SKILL.md": "b6a14cb6f533c19eddeb1d840167a6db82d7aef9",
+        "README.md": "ea50410206915e06221bc30a438c7a2562347bdf",
+        "skills/doc-superpowers/SKILL.md": "6e243cc9b8810c72af6896290f822543515b0e8d",
         "scripts/hooks/install.sh": "e07f68396deec71f9174bca79f2abde3bcfd643e",
-        "scripts/doc-tools.sh": "fcc17254d2f541f0a4a59ecc294fa37e870651da"
+        "scripts/doc-tools.sh": "cc7b715a01db975828b7b16c67484dcd2e02ff67"
+      },
+      "attested": {
+        "reason": "checked against the fix wave: the attested verb, move-entry, the hook wording and the routing rows they describe still read true; unexplained still means a ref moved with no reason",
+        "at": "2026-12-09T16:33:12Z",
+        "content_hash": "sha256:b77ad7ae23d37fa5a7e406ee1e3e61d68d0e82de7f8644696b6f641aff8e6236",
+        "refs": {
+          "README.md": {
+            "from": "b460ea090d51fd5209bd8bbdd102903835720704",
+            "to": "ea50410206915e06221bc30a438c7a2562347bdf"
+          },
+          "skills/doc-superpowers/SKILL.md": {
+            "from": "b6a14cb6f533c19eddeb1d840167a6db82d7aef9",
+            "to": "6e243cc9b8810c72af6896290f822543515b0e8d"
+          },
+          "scripts/doc-tools.sh": {
+            "from": "fcc17254d2f541f0a4a59ecc294fa37e870651da",
+            "to": "cc7b715a01db975828b7b16c67484dcd2e02ff67"
+          }
+        }
       }
     },
     "docs/workflows/doc-superpowers.md": {
-      "content_hash": "sha256:9502c34aa2035c76352e132f0aa748c84f0855e44eacaaa13757f1c86fb3abb9",
+      "content_hash": "sha256:ec3d688737d14a07d21b956cc3b6deb815e9d213413429fb3e2f985226c4d569",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
         "references/"
       ],
-      "code_commit": "27db13a76d27c15222757ccf477a0b87c5ebfb8b",
+      "code_commit": "daa8fe56f9f364f2ed0d671b9ed24d0e24020c36",
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T16:14:33Z",
+      "last_verified": "2026-12-09T16:33:12Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "b6a14cb6f533c19eddeb1d840167a6db82d7aef9",
-        "scripts/": "bc95e8aa03c0f094e0d7e997231607a7e14fa4af",
-        "references/": "f137eaf557992601c7d279f4b6cff63aa507056d"
+        "skills/doc-superpowers/SKILL.md": "6e243cc9b8810c72af6896290f822543515b0e8d",
+        "scripts/": "ccfff60b0e8e2cfff1ced0d7ade6bb1b81ae3d8d",
+        "references/": "f90ec61c76775b34d396a2e6d0da0e2d0589997c"
       }
     },
     "docs/plans/2026-03-26-audit-report.md": {
