@@ -4602,10 +4602,21 @@ test_index_single_write_path_static() {
   # which records the signal and is always followed by _signals_restore —
   # itself required to re-arm the exiting traps and exit with the recorded
   # status.
+  # The one other form is _run_signal_proof's: a subshell that ignores INT
+  # and TERM only to exec a child (archive --apply's index writers), so no
+  # trap of this run ever resumes.
   hits=$(grep -nE '(^|[[:space:]])trap[[:space:]].*(INT|TERM)' "$scrubbed" \
     | grep -vE "trap 'exit 1(30|43)' (INT|TERM)" \
-    | grep -vE "trap '_INDEX_SIG=1(30|43)' (INT|TERM)" || true)
-  assert_eq "" "$hits" "every INT/TERM trap terminates (exit 130 / 143) or is the deferral pair"
+    | grep -vE "trap '_INDEX_SIG=1(30|43)' (INT|TERM)" \
+    | grep -vxE "[0-9]+:  \( trap '' INT TERM; exec \"[$]@\" \)" || true)
+  assert_eq "" "$hits" "every INT/TERM trap terminates (exit 130 / 143), is the deferral pair, or execs a child"
+  local proof
+  proof=$(sed -n '/^_run_signal_proof() {/,/^}/p' "$scrubbed")
+  assert_eq "_run_signal_proof() {
+  ( trap '' INT TERM; exec \"\$@\" )
+}" "$proof" "_run_signal_proof ignores INT/TERM only in a subshell that execs its child"
+  hits=$(grep -cF "( trap '' INT TERM; exec \"\$@\" )" "$scrubbed" || true)
+  assert_eq "1" "$hits" "and that line appears once"
   local restore
   restore=$(sed -n '/^_signals_restore() {/,/^}/p' "$scrubbed")
   assert_contains "$restore" "trap 'exit 130' INT" "_signals_restore re-arms the INT exit trap"
@@ -11261,6 +11272,46 @@ git mv -- $first_new $first_old" "the message and the restoring line"
   teardown
 }
 
+# _ar_fake_mv <dir> <signal>: an mv first on PATH (in <dir>) that runs the
+# real one, then, the first time its target is the index, sends <signal> to
+# its parent (the doc-tools child that installed the index).
+_ar_fake_mv() {
+  local real
+  real=$(command -v mv)
+  printf '#!/bin/sh\neval "last=\\${$#}"\n"%s" "$@"; rc=$?\ncase "$last" in\n  *.doc-index.json)\n    if [ ! -e "%s/fired" ]; then : > "%s/fired"; kill -%s "$PPID"; fi ;;\nesac\nexit $rc\n' \
+    "$real" "$1" "$1" "$2" > "$1/mv"
+  chmod +x "$1/mv"
+}
+
+test_archive_apply_signal_after_index_write() {
+  echo "test: a signal to the move-entry child right after it installs the index leaves files and index agreeing"
+  setup
+  _ar_two_status_fixture
+  local fake sig
+  for sig in INT KILL; do
+    git reset -q --hard
+    git clean -q -f -d -- docs
+    fake=$(harness_mktemp_d archive-fake-mv)
+    _ar_fake_mv "$fake" "$sig"
+    AR_RC=0
+    AR_OUT=$(PATH="$fake:$PATH" CI='' GITHUB_ACTIONS='' "$DOC_TOOLS" archive --apply 2>&1) || AR_RC=$?
+    assert_true "$sig: the signal was sent" test -e "$fake/fired"
+    assert_eq "0" "$AR_RC" "$sig: exits 0 (the batch finished)"
+    assert_file_exists docs/archive/issues/r.md "$sig: the issue stays moved"
+    assert_file_exists docs/archive/plans/p.md "$sig: the plan stays moved"
+    assert_file_not_exists docs/issues/r.md "$sig: not back at its old path"
+    assert_json_field "$(cat docs/.doc-index.json)" \
+      '[.docs["docs/archive/issues/r.md"].status, .docs["docs/archive/plans/p.md"].status, (.docs | has("docs/issues/r.md"))] | tostring' \
+      '["deprecated","deprecated",false]' "$sig: the index holds the new keys, deprecated"
+    assert_contains "$(git status --porcelain)" "R  docs/issues/r.md -> docs/archive/issues/r.md" "$sig: the rename is staged"
+    assert_eq "" "$(ls -a docs | grep 'doc-index\.json\.lock' || true)" "$sig: no index lock is left behind"
+    rm -rf "$fake"
+  done
+  assert_contains "$AR_OUT" "move-entry exited 137 after re-keying the index; the files and keys agree, so the moves stand." \
+    "KILL: the run says the moves stand"
+  teardown
+}
+
 test_archive_apply_path_with_space() {
   echo "test: archive --apply moves and re-keys a doc whose path holds a space"
   setup
@@ -11589,6 +11640,7 @@ run_tests() {
   test_archive_apply_rollback_on_move_entry_failure
   test_archive_apply_rollback_on_term
   test_archive_apply_unrecoverable_prints_lines
+  test_archive_apply_signal_after_index_write
   test_archive_apply_path_with_space
   test_archive_apply_uncommitted_status_edit
   test_i3_set_code_refs_edits_in_place

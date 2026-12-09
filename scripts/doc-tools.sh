@@ -7094,11 +7094,10 @@ _archive_ledger_json() {
 
 # What blocks each candidate of the listed object ($1), with the index
 # snapshot ($2) and the ledger's object ($3, _archive_ledger_json): print the
-# --json object with "blocked" filled, the summary,
-# ledger_available and ledger_unavailable_reason. The first reason that
-# applies, in this order: destination exists (on disk or as an index
-# key), not tracked by git, destination not in items.archive_globs (a
-# ledger item), path named in a
+# --json object with "blocked" filled, the summary, ledger_available and
+# ledger_unavailable_reason. The first reason that applies, in this order:
+# destination exists (on disk or as an index key), not tracked by git,
+# destination not in items.archive_globs (a ledger item), path named in a
 # ledger map, spec claims not retired (a sidecar's doc), tracker of an
 # unretired claim, claims gate open (gates/<stem>/ of the doc's file stem,
 # whatever its type, with no final.json).
@@ -7273,11 +7272,22 @@ _AR_DIRS=()          # the directories this run created, shallowest first (M3)
 _archive_undo() {
   local i="${#_AR_NEW[@]}" o n left=()
   _AR_PENDING=0
+  # A second Ctrl-C must not cut the undo short: it is only recorded (the
+  # run is ending anyway).
+  _signals_defer
   while [ "$i" -gt 0 ]; do
     i=$((i - 1))
     o="${_AR_OLD[$i]}" n="${_AR_NEW[$i]}"
     if { [ -e "$n" ] || [ -L "$n" ]; } && [ ! -e "$o" ] && [ ! -L "$o" ]; then
-      git mv -- "$n" "$o" >/dev/null 2>&1 || left+=("$(printf 'git mv -- %q %q' "$n" "$o")")
+      if git mv -- "$n" "$o" >/dev/null 2>&1; then
+        :
+      elif ! git --literal-pathspecs ls-files --error-unmatch -- "$n" >/dev/null 2>&1 \
+           && mv -- "$n" "$o" 2>/dev/null; then
+        # A git mv cut short after its rename, before git recorded it.
+        :
+      else
+        left+=("$(printf 'git mv -- %q %q' "$n" "$o")")
+      fi
     fi
   done
   i="${#_AR_DIRS[@]}"
@@ -7289,6 +7299,40 @@ _archive_undo() {
   echo "archive: could not undo every move; run these to restore:" >&2
   printf '%s\n' "${left[@]}" >&2
   return 1
+}
+
+# Run a command with INT and TERM ignored from its start, in a subshell (this
+# run's own traps are untouched). A bash child cannot trap a signal ignored
+# at entry, so a Ctrl-C to the process group cannot cut its index write
+# short. The one INT/TERM trap besides the exiting ones and the deferral
+# pair (test_index_single_write_path_static pins this line).
+_run_signal_proof() {
+  ( trap '' INT TERM; exec "$@" )
+}
+
+# Where the index stands for a batch: _archive_index_state <n> <old>…
+# <new>… prints "unchanged" (every old key, no new one), "rekeyed" (every
+# new key, no old one) or "mixed" (anything else, an unreadable index too).
+_archive_index_state() {
+  local n="$1"
+  shift
+  # shellcheck disable=SC2016  # jq program, not shell expansion
+  jq -r --argjson n "$n" '(.docs | if type == "object" then . else error("no docs") end) as $d
+    | $ARGS.positional as $a
+    | [$a[0:$n][] | . as $k | $d | has($k)] as $o
+    | [$a[$n:][] | . as $k | $d | has($k)] as $w
+    | if all($o[]; .) and all($w[]; . | not) then "unchanged"
+      elif all($w[]; .) and all($o[]; . | not) then "rekeyed"
+      else "mixed" end' "$INDEX_FILE" --args "$@" 2>/dev/null || echo mixed
+}
+
+# The deprecate-entry command line that finishes a batch, on stderr.
+_archive_deprecate_line() {
+  local self="$1"
+  shift
+  printf '  %q' "$self" >&2
+  printf ' %q' deprecate-entry "$@" >&2
+  printf '\n' >&2
 }
 
 # The batch from the candidate list (the --json object) and the named docs
@@ -7395,41 +7439,68 @@ _archive_apply() {
     i=$((i + 1))
   done
 
-  # Step 3: re-key the index in one batch, all or nothing. A signal while
-  # the child runs is held until its result is recorded, so a re-keyed index
-  # is never paired with undone moves.
+  # Step 3: re-key the index in one batch, all or nothing. The child
+  # starts with INT and TERM ignored (bash cannot trap a signal ignored at
+  # entry), so a Ctrl-C to the process group cannot cut its write short; a
+  # signal to this run is held until the child is done. Whether to undo the
+  # moves is then read from the index itself, never from the child's exit
+  # status: a child killed after installing the index has re-keyed it.
   : > "$pairfile"
   i=0
   while [ "$i" -lt "${#olds[@]}" ]; do
     printf '%s\t%s\n' "${olds[$i]}" "${news[$i]}" >> "$pairfile"
     i=$((i + 1))
   done
+  local state
   _signals_defer
-  "$BASH" "$self" move-entry --stdin < "$pairfile" > /dev/null 2> "$err" || rc=$?
-  if [ "$rc" = 0 ]; then _AR_PENDING=0; fi
-  if [ "$rc" = 0 ] && [ -n "$_INDEX_SIG" ]; then
+  _run_signal_proof "$BASH" "$self" move-entry --stdin < "$pairfile" > /dev/null 2> "$err" || rc=$?
+  state=$(_archive_index_state "${#olds[@]}" "${olds[@]}" "${news[@]}")
+  if [ "$state" != unchanged ]; then _AR_PENDING=0; fi
+  if [ "$state" = rekeyed ] && [ -n "$_INDEX_SIG" ]; then
     echo "archive: interrupted after the index keys followed the files; to deprecate them, run:" >&2
-    printf '%q' "$self" >&2
-    printf ' %q' deprecate-entry "${news[@]}" >&2
-    printf '\n' >&2
+    _archive_deprecate_line "$self" "${news[@]}"
   fi
   _signals_restore
-  if [ "$rc" != 0 ]; then
-    cat "$err" >&2
-    echo "archive: move-entry failed (exit $rc); undoing the moves. The index is unchanged." >&2
-    exit 1
-  fi
+  case "$state" in
+    rekeyed)
+      if [ "$rc" != 0 ]; then
+        cat "$err" >&2
+        echo "archive: move-entry exited $rc after re-keying the index; the files and keys agree, so the moves stand." >&2
+      fi
+      ;;
+    unchanged)
+      cat "$err" >&2
+      echo "archive: move-entry failed (exit $rc); undoing the moves. The index is unchanged." >&2
+      exit 1
+      ;;
+    *)
+      # move-entry is all or nothing, so this should not happen.
+      cat "$err" >&2
+      echo "archive: move-entry exited $rc and left the index neither as it was nor re-keyed; nothing was undone." >&2
+      echo "The files are at their new paths. Each pair, with the index keys it holds now:" >&2
+      i=0
+      while [ "$i" -lt "${#olds[@]}" ]; do
+        printf '  %s → %s: %s\n' "${olds[$i]}" "${news[$i]}" \
+          "$(_archive_index_state 1 "${olds[$i]}" "${news[$i]}")" >&2
+        i=$((i + 1))
+      done
+      echo "To finish, re-key each pair still \"unchanged\" above with:" >&2
+      printf '  %q move-entry <old> <new>\n' "$self" >&2
+      echo "then deprecate the new paths:" >&2
+      _archive_deprecate_line "$self" "${news[@]}"
+      exit 1
+      ;;
+  esac
 
   # Step 4: deprecate the new keys (each keeps its superseded_by). The
   # files and keys already agree, so a failure is not undone.
+  # Its write is not cut short by a Ctrl-C either.
   rc=0
-  "$BASH" "$self" deprecate-entry "${news[@]}" > /dev/null 2> "$err" || rc=$?
+  _run_signal_proof "$BASH" "$self" deprecate-entry "${news[@]}" > /dev/null 2> "$err" || rc=$?
   if [ "$rc" != 0 ]; then
     cat "$err" >&2
     printf 'archive: the files moved and the index keys followed, but deprecate-entry failed (exit %s); run:\n' "$rc" >&2
-    printf '%q' "$self" >&2
-    printf ' %q' deprecate-entry "${news[@]}" >&2
-    printf '\n' >&2
+    _archive_deprecate_line "$self" "${news[@]}"
     exit 1
   fi
 
