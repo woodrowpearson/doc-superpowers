@@ -20,7 +20,9 @@ scheduled freshness report lists what is waiting.
 
 - One read-only command that lists every indexed doc whose status is terminal for its doc type. It also lists
   every plan or audit report that landed on the base branch and has been quiet for N days.
-- One apply flag that moves the listed docs into `docs/archive/` through the existing index verbs, all or nothing.
+- One apply flag that moves docs into `docs/archive/` through the existing index verbs. A plain `--apply` moves the
+  status candidates. `--apply <doc>…` moves exactly the named docs, all or nothing on the move. Later failures are
+  reported with their recovery commands.
 - A skill action, plus a step in `sync` and `update`, that shows the list and moves only on the user's yes.
 - doc-search's default hidden statuses widened to the terminal words that mean "done" in every doc type.
 - A report-only section in the scheduled freshness issue.
