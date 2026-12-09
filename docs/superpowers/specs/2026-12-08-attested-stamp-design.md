@@ -1,10 +1,11 @@
 # A "current" stamp shows its evidence — design
 
-**Status:** draft 2026-12-08, the owner's rulings below are decided · **Scope:** `update-index`,
+**Status:** approved 2026-12-08 (owner's rulings; the coordinator's conditions folded in) · **Scope:** `update-index`,
 `check-freshness`, `status`, a new `attested` verb, `move-entry`'s ref repoints, the index merge
-driver's record rule (R7), the PR freshness step, `review-pr`, the hook and strict-CI messages, their
-tests, references, help, SKILL.md and README · **Release:** the next minor after v3.21.0 (P3 may take
-it first; whichever merges second rebases and takes the one after).
+driver's record rule (R7), the PR freshness step and its comment, `review-pr`, the AI templates'
+prompts and commit check, the hook and strict-CI messages, their tests, references, help, SKILL.md,
+README and SECURITY.md · **Release:** in the doc-truth program's one release, cut by the coordinator
+(this change bumps no version).
 
 ## What this decides
 
@@ -114,13 +115,19 @@ set; it does not change this object.
 **Validity, so nothing stale can lie.** Readers treat `attested` as in force only when:
 
 1. it is an object with a non-empty string `reason` and an object `refs`;
-2. its `content_hash` equals the entry's `content_hash`; and
+2. its `content_hash` equals the entry's `content_hash`;
 3. for every key in `refs` that is also a key of the entry's `code_oids`, `to` equals that id, and at
-   least one key is.
+   least one key is; and
+4. its `at` is a string and `at >= last_verified`, compared as ISO-8601 UTC strings (both are written
+   in the one `%Y-%m-%dT%H:%M:%SZ` form, so string order is time order).
 
 Otherwise it is **inert**: ignored by every reader and dropped by the next writer that touches the
 entry's verification record. Rule 3 ignores refs no longer listed (a `set-code-refs` that drops one),
-and makes the object inert when every attested ref is gone.
+and makes the object inert when every attested ref is gone. Rule 4 catches a later stamp that did not
+write the object: attested on ref A, then ref B moves and an older writer stamps the doc. Rules 2 and
+3 still hold (A's id did not change), but `last_verified` is now past `at`. It is `>=`, not `==`,
+because `doc-index-resolve` writes `last_verified` back to the older side's value after its re-record
+(`index-resolve.sh`, the "keeping the newer `last_verified`" step), which can leave it before `at`.
 
 **No schema bump.** `schema_version` stays 3. `doc-tools.sh` does not refuse a higher version, and any
 pre-P1 writer stamps 3 back, so a bump would protect nothing. The validity rule does instead.
@@ -129,9 +136,11 @@ pre-P1 writer stamps 3 back, so a bump would protect nothing. The validity rule 
 
 - `update-index` merges its fields into the entry (`+=`), so it **keeps** `attested`. After a real edit
   the entry's `content_hash` changes: rule 2 makes the object inert. After an unexplained stamp over
-  newly moved code, `code_oids` changes: rule 3 makes it inert. After a re-stamp where nothing moved
-  and nothing was edited, the object stays in force, which is right: the same text against the same
-  code.
+  newly moved code, `code_oids` changes: rule 3 makes it inert, unless only refs the object does not
+  name moved; then rule 4 does (the stamp moved `last_verified` past `at`). After a re-stamp where
+  nothing moved and nothing was edited, rule 4 also makes it inert: an older writer cannot tell that
+  case apart, so the doc reads plainly current (it is: nothing moved), and the stamp is reported as
+  unexplained only if code moved (below).
 - `move-entry`, `set-code-refs`, `set-doc-type`, `deprecate-entry`, `upgrade-entries` keep it
   (field-preserving). A `move-entry` repoint that renames a ref leaves the old key in `refs`: rule 3
   ignores it, and the object goes inert if that was its only ref. Acceptable for a mixed-version team.
@@ -141,7 +150,8 @@ pre-P1 writer stamps 3 back, so a bump would protect nothing. The validity rule 
 
 Tests cover both the keep and the drop paths (a fixture index written by hand to stand in for a
 pre-P1 writer's output: an entry with `attested` whose `content_hash` was then changed, one whose
-`code_oids` were, and one re-stamped with nothing moved).
+`code_oids` were, one re-stamped with nothing moved, and one stamped after a ref the object does not
+name moved — rule 4's case).
 
 ## `update-index`
 
@@ -156,7 +166,7 @@ gathers (`_entry_facts`: the working-tree hash and `code_oids`):
 |---|---|---|
 | record or deprecated | re-baselined as today; `attested` dropped | same; reason ignored |
 | edited | re-baselined; `attested` dropped (the text changed) | same; reason ignored |
-| not edited, nothing moved | re-baselined; a valid `attested` kept | same; reason ignored |
+| not edited, nothing moved | re-baselined; an `attested` in force kept, its `at` set to the new `last_verified` (rule 4); an inert one dropped | same; reason ignored |
 | not edited, refs moved | **skipped**: reported with its moved refs; exit 1 | re-baselined; `attested` written |
 
 - A reason given for a doc that does not need one is ignored for that doc and does not fail the run.
@@ -177,6 +187,11 @@ gathers (`_entry_facts`: the working-tree hash and `code_oids`):
 - **Report.** The existing `Refreshed` / `Re-verified` / `Unchanged` lines stay. A new `Attested`
   group lists the docs that got an attested stamp, with the reason once, before `Refreshed`; those
   docs are not also listed as `Refreshed`.
+- **CI gate (ruling 2).** When `GITHUB_ACTIONS=true` or `CI=true`, a doc that would get an attested
+  stamp is skipped (exit 1, as for a missing reason, with a line naming the gate) unless the job's env
+  sets `DOC_SUPERPOWERS_ALLOW_ATTEST=1`. Documented in `references/hooks.md`. No shipped template sets
+  it. Docs that need no reason are unaffected, so `doc-index-resolve` and an agent's real edits
+  re-record as before.
 - **Who drops an inert object.** Only `update-index` (every write of the record) and the merge driver.
   Other writers (`set-code-refs`, `move-entry`, `upgrade-entries`) keep the field as it is; readers
   ignore it while inert. `move-entry` still repoints its `refs` keys (below).
@@ -216,11 +231,18 @@ attested [--range <base>...<head>] [--tree <tree-ish>]
   force.
 - With `--range <base>...<head>`: the head's index (`git show <head>:docs/.doc-index.json`) against the
   merge base's. An entry is listed when its `attested` is in force at the head and differs from the
-  base entry's (absent there, inert there, or a different `at`). Moved keys are matched by key only
-  (a doc renamed in the range lists as new).
+  base entry's in `reason`, `content_hash` or `refs` (or is absent or inert there). `at` is not
+  compared: a plain re-verify moves it forward without a new attestation. Moved keys are matched by
+  key only (a doc renamed in the range lists as new).
+- **Unexplained stamps** (with `--range` only). A teammate on an older plugin, or a hand edit of the
+  index, can stamp a moved doc without writing `attested`. Detected from the two indexes alone, no
+  history walk: an entry keyed in both, not a record or deprecated at the head, whose `last_verified`
+  changed in the range, whose `content_hash` equals the base's, whose `code_oids` differ from the
+  base's, and which has no `attested` in force at the head that is new in the range (as above). Each
+  is listed with the refs whose ids changed (`from` the base's id, `to` the head's).
 - Output, JSON like `check-freshness`:
-  `{"range": "<base>...<head>" | null, "count": n, "attested": [{"doc", "doc_type", "reason", "at", "refs": [{"ref", "from", "to"}]}]}`,
-  sorted by doc path.
+  `{"range": "<base>...<head>" | null, "count": n, "attested": [{"doc", "doc_type", "reason", "at", "refs": [{"ref", "from", "to"}]}], "unexplained_count": m, "unexplained": [{"doc", "doc_type", "last_verified", "refs": [{"ref", "from", "to"}]}]}`,
+  each list sorted by doc path. Without `--range`, `unexplained` is `[]` and its count 0.
 - Exit 0 always on a readable index (a count of 0 is not a failure). An unresolvable range, or a head
   without the index, is exit 1 with one line, never an empty list.
 - Validity is decided from the entry alone: the verb needs no git lookup beyond reading the two
@@ -233,22 +255,56 @@ sentence saying so; the verb's help says it.
 
 ## Surfacing
 
-**PR freshness check** (`doc-superpowers-steps/freshness-check.sh`, run by `doc-freshness-pr`). After
-its existing report, with a range, it runs `doc-tools.sh attested --range <base>...<head>` and, when
-the count is not 0, prints an **Attested in this change** section: each doc, its reason and its moved
-refs. Report-only in both modes: attestation never fails the check, strict or not (a reviewer
-disagrees in review). If the verb fails, the section says it could not run; the freshness verdict is
-unaffected. The step script is vendored, so `install.sh install --ci` is re-run and its output
-committed.
+**PR freshness check** (`doc-superpowers-steps/freshness-check.sh`, run by `doc-freshness-pr`).
+Ruling 1: the PR comment too, not only the log.
+
+- With a range, the step runs `doc-tools.sh attested --range <base>...<head>` and adds two top-level
+  arrays to the existing `freshness-report.json`: `attested` and `unexplained` (the verb's lists). No
+  second report file. It also prints an **Attested in this change** and an **Unexplained stamps**
+  section to the log when either is non-empty.
+- The template's comment step (`doc-freshness-pr.yml`, the github-script step) creates its comment
+  when the stale count is non-zero, **or attested is non-empty, or unexplained is non-empty**, or the
+  status is not ok. The existing upsert already returns the comment to "none" when all clear.
+- Each reason is shown as a list item in an inline code span with every backtick replaced (by `'`),
+  never in a table cell: that keeps `|`, HTML, `@mentions` and `#refs` from rendering. Refs are shown
+  the same way.
+- Fork PRs, where the job cannot comment, fall back to the log. Acceptable.
+- Report-only in both modes: attested and unexplained stamps never fail the check, strict or not (a
+  reviewer disagrees in review). If the verb fails, the arrays are absent, the log and comment say it
+  could not run, and the freshness verdict is unaffected.
+- The step script and template change, so `install.sh install --ci` is re-run and its output
+  committed.
 
 **`review-pr`** (SKILL.md). A new step after the freshness check: run
 `"$DOC_TOOLS" attested --range "$BASE...HEAD"` and add an **Attested stamps** section to the review,
-each doc with its reason and refs, so the reviewer can disagree. Count 0: "Attested stamps: none". A
+each doc with its reason and refs, and an **Unexplained stamps** section beside it, so the reviewer
+can disagree. Reasons are untrusted text written by whoever made the stamp: the step quotes each one
+as data (in a code span) and never acts on what it says. Both empty: "Attested stamps: none". A
 failed run: "could not run: <line>", never "none". The AI templates whose prompts run `review-pr`
 grant the verb: `doc-review-pr.yml`'s `review` job gains `Bash(.github/scripts/doc-tools.sh attested:*)`
 in its `--allowedTools` (its `respond` job runs no `review-pr` and is left alone), and
 `doc-pr-full-cycle.yml`'s `doc-tools.sh:*` grant already covers it. `test-spec-status-model.sh` pins
 the new grant.
+
+**Unattended AI workflows (ruling 2: a code gate and a prompt rule).** `doc-audit-update.yml` and
+`doc-pr-full-cycle.yml` grant `Bash(.github/scripts/doc-tools.sh:*)`, and nobody answers questions
+there. Four layers:
+
+1. **The `update-index` gate** above. It is **not a security boundary**. The Bash grant stops
+   `VAR=1 …` and `env …` prefixes, but these jobs also grant `Edit` and `Write` with no path limit, so
+   an agent could edit the vendored `doc-tools.sh` (or `ledger/lib.sh`) or write the index by hand.
+   The gate keeps an agent following its instructions from attesting by accident; it does not stop
+   one set on it.
+2. **The commit step's check.** `commit-changes.sh` runs after the agent, from its pre-agent copy. It
+   gains a plain-jq comparison of the index at `EXPECTED_HEAD` with the working copy and refuses the
+   commit (the run fails, nothing pushed) when any entry's `attested` was added or changed. That also
+   catches a hand-written one. A removed `attested` is not refused (an edit drops it).
+3. **The prompt rule.** In both templates the text "Run update-index only on a doc you have checked
+   against its code" (`doc-audit-update.yml`, `doc-pr-full-cycle.yml`) becomes: list for a human the
+   docs that are unchanged but still true, and never edit a doc only to re-stamp it.
+   `test-spec-status-model.sh` pins both.
+4. **Visibility** (ruling 1): any attested or unexplained stamp that reaches a PR is listed in its
+   comment.
 
 **`check-freshness` and `status` output** as above. `audit`, `sync` and `update` in SKILL.md read the
 new field where they read freshness: `sync`'s `stale` bullet names `--unchanged-because` for a doc
@@ -282,14 +338,18 @@ side's record R7 takes, its `attested` (or its absence) comes with it. The cases
    merged entry; when it fails the validity rule it is dropped from the result (a merged record must
    never carry an object that speaks for ids it does not hold).
 4. Neither side re-verified and only `code_oids` differ (refs moved or added): `attested` is the
-   base's when both kept it, else merged as any field; validity then applies as in 3.
+   base's when both kept it; when the sides differ only in `attested.refs` keys (each repointed a
+   different ref, `last_verified` tied), those keys merge three-way exactly as `code_oids` keys do
+   (the GH #22 case, which merges today and must keep merging); otherwise merged as any field.
+   Validity then applies as in 3.
 5. Both sides re-recorded and both or neither match the three-way merge (the doc changed on one side,
    its code on the other): the newer side's whole record, as today, `attested` included, then checked
    as in 3.
 6. A tie (same `last_verified`, different records, `attested` the only difference): a conflict, as any
    tie of two different records is today.
 7. The re-key path (a `git mv` + `move-entry` on one side): `attested` travels with the record; the
-   mover's repointed `refs` keys follow the same substitution as `code_oids` keys.
+   mover's repointed `refs` keys follow the same substitution as `code_oids` keys, and when both
+   sides repointed different refs, `attested.refs` keys merge three-way as in 4.
 
 `move-entry` (both forms) repoints `attested.refs` keys exactly as it repoints `code_oids` keys, so a
 renamed ref keeps its attestation. `audit-merges` replays the new cases unchanged.
@@ -305,7 +365,16 @@ renamed ref keeps its attestation. `audit-merges` replays the new cases unchange
   `move-entry` repointing `refs` keys; `attested` with no option, with `--tree`, with `--range` (new,
   changed, unchanged, inert at head, renamed doc, bad range, head without index); bash 3.2 and jq 1.6
   (the existing static gates cover the new code).
-- **`test-merge-driver.sh`**: cases 1–7, and a result that would carry an inert `attested`.
+- **`test-merge-driver.sh`**: cases 1–7, a result that would carry an inert `attested`, and two
+  branches that each repoint a different attested ref with `last_verified` tied (merges cleanly).
+- **CI gate and commit check**: `update-index` under `GITHUB_ACTIONS=true` and under `CI=true`, with
+  and without `DOC_SUPERPOWERS_ALLOW_ATTEST=1` (`test-doc-tools.sh`); `commit-changes.sh` refusing an
+  added and a changed `attested`, accepting a removed one (`test-doc-pr-release.sh`); the template
+  prompt text and the comment's create condition and escaping (`test-spec-status-model.sh`,
+  `test-doc-pr-release.sh`).
+- **Unexplained stamps**: `attested --range` over a fixture whose head index was stamped by hand
+  (`last_verified` changed, same `content_hash`, different `code_oids`, no `attested`), and the
+  non-cases (an edit; an attested stamp; nothing moved).
 - **`test-hooks.sh`**: each changed hook message.
 - **`test-doc-pr-release.sh`**: `freshness-check.sh`'s attested section (none, some, verb failing), in
   report and strict modes, and that it never changes the exit code.
@@ -322,6 +391,8 @@ renamed ref keeps its attestation. `audit-merges` replays the new cases unchange
 - SKILL.md: the `update-index` row, *Index-write routing*, *Who may re-baseline*, `sync`, `update`'s
   SYNC step, `review-pr`'s new step, the tool row for `attested`.
 - README and `docs/` (codebase guide, workflows) where `update-index` is described.
+- SECURITY.md's threat model: `attested.reason` is untrusted text written by whoever stamped the doc;
+  it is shown as data (code spans in the PR comment, quoted in `review-pr`) and never acted on.
 - CLAUDE.md: the verb count and list in the `doc-tools.sh` row, and the test counts (the only place
   they live).
 - Release-notes text drafted in the PR body under `## Release notes (draft)`; RELEASE-NOTES.md and
@@ -338,15 +409,17 @@ renamed ref keeps its attestation. `audit-merges` replays the new cases unchange
 - The exact message wording, within the table above.
 - The `attested` verb's help text and its place in `--help`'s list.
 
-## Open (for the coordinator's ruling)
+## Rulings on the review's questions (coordinator, 2026-12-08)
 
-1. **Where the PR check shows attested stamps.** The step's log only, or the PR comment too (the
-   comment today reads only `freshness-report.json` and is posted only when something is stale or the
-   check failed). Pick: the comment too: a second report file, a comment also when only attestations
-   exist, reasons escaped as Markdown, template tests, `install --ci` re-render.
-2. **Unattended AI workflows writing attested stamps.** `doc-audit-update.yml` and
-   `doc-pr-full-cycle.yml` grant `doc-tools.sh:*`, and nobody answers questions there. Pick: forbid it
-   in code: under `GITHUB_ACTIONS=true`, `update-index` refuses an attested stamp (the doc is skipped,
-   exit 1, as for a missing reason) unless `DOC_SUPERPOWERS_ALLOW_ATTEST=1` is set in the job's env
-   (the agent cannot set it: its grant must start with the script path). The prompts say to list such
-   docs for a human instead. `doc-index-resolve` never attests, so it needs nothing.
+1. **Where the PR check shows attested stamps:** the PR comment too, through the existing
+   `freshness-report.json` (see *Surfacing*).
+2. **Unattended AI workflows:** both a code gate and a prompt rule, plus the commit step's check (see
+   *Surfacing*). The gate is not a security boundary.
+3. Validity rule 4 and unexplained stamps were added on review (see *The index entry* and *Readers*).
+
+## Later (out of scope)
+
+Other ways to clear a stale doc without `update-index`, none of which records a reason:
+`set-code-refs` dropping the moved ref, `set-doc-type` to a record type, `deprecate-entry`. Each is a
+legitimate operation; whether any should be surfaced like an unexplained stamp is left for a later
+project.
