@@ -222,8 +222,8 @@ expected=$(g rev-parse --verify --quiet "$EXPECTED_HEAD^{commit}") || expected="
 
 # An unattended agent never attests: an index entry whose attested object is
 # new or changed against HEAD's (written by update-index or by hand) refuses
-# the commit. A removed one is fine (an edit drops it). Plain jq, no validity
-# rule: an inert object added is refused too.
+# the commit. A removed one is fine (an edit drops it). An inert object added
+# is refused (the one exception below needs an object in force).
 INDEX_PATH=docs/.doc-index.json
 if [ -e "$INDEX_PATH" ]; then
   if g cat-file -e "HEAD:$INDEX_PATH" 2>/dev/null; then
@@ -233,9 +233,9 @@ if [ -e "$INDEX_PATH" ]; then
   fi
   # One exception: a plain update-index re-verify of a doc whose attestation
   # is in force and whose code has not moved refreshes only at. So a change
-  # is allowed when HEAD's entry had an attested, the new object's reason,
-  # content_hash and refs equal HEAD's, and it is in force against the new
-  # entry. attested_in_force is inlined, not read from the vendored
+  # is allowed when HEAD's entry had an attested, the new object minus at
+  # equals HEAD's minus at (no field added, changed or removed), and it is
+  # in force against the new entry. attested_in_force is inlined, not read from the vendored
   # doc-tools.sh: the agent can edit that file, never this pre-agent copy.
   # shellcheck disable=SC2016  # jq program
   stamped=$(jq -r -n --slurpfile h "$TMP/head-index.json" --slurpfile w "$INDEX_PATH" '
@@ -261,9 +261,7 @@ if [ -e "$INDEX_PATH" ]; then
     def att($e): if ($e | type) == "object" then $e.attested else null end;
     def refreshed($e; $old):
       ($old | type) == "object" and (att($e) | type) == "object"
-      and att($e).reason == $old.reason
-      and att($e).content_hash == $old.content_hash
-      and att($e).refs == $old.refs
+      and (att($e) | del(.at)) == ($old | del(.at))
       and attested_in_force($e);
     docs($h) as $H
     | docs($w) | to_entries[]

@@ -5906,6 +5906,18 @@ _cc_cmd_lines() {
   tr '\r' '\n' < "$1" | grep '^[[:space:]]*::' | grep -v '^::error::doc-superpowers: ' || true
 }
 
+# _cc_assert_refused <dir> <out> <head> <message> <line|""> <label>: the
+# step's log holds <message> and, unless empty, <line> as a whole line, and
+# origin's feature is still <head> (nothing pushed). A refusal checked by its
+# exit code alone would also pass on an unrelated failure.
+_cc_assert_refused() {
+  assert_contains "$(cat "$2.log")" "$4" "$6: the refusal's own message"
+  [ -z "$5" ] || assert_true "$6: names '$5' on its own line" grep -qxF -- "$5" "$2.log"
+  assert_eq "$3" "$(git -C "$1/origin.git" rev-parse feature)" "$6: nothing pushed"
+}
+CC_STAMP="added or changed an attested stamp"
+CC_PATHS="changed paths this workflow may not commit"
+
 test_commit_changes_refuses_attestations() {
   echo "Test: commit-changes.sh — an attested stamp added or changed by the agent refuses the commit; a removed or unchanged one does not"
   local dir clone out rc head cc="$STEPS_DIR/commit-changes.sh"
@@ -5927,6 +5939,7 @@ test_commit_changes_refuses_attestations() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "an added attested: exits 1"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_STAMP" "  - docs/d.md" "an added attested"
   assert_contains "$(cat "$out.log")" "attested" "…with an ::error:: about the stamp"
   assert_contains "$(cat "$out.log")" "docs/d.md" "…naming the doc"
   assert_eq "$head|$head" "$(git -C "$clone" rev-parse HEAD)|$(git -C "$dir/origin.git" rev-parse feature)" "…nothing committed or pushed"
@@ -5939,6 +5952,7 @@ test_commit_changes_refuses_attestations() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "an added attested under the key ::error::x: refused"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_STAMP" "  - ::error::x" "key ::error::x"
   assert_contains "$(cat "$out.log")" "::error::x" "…naming the key"
   assert_eq "" "$(_cc_cmd_lines "$out.log")" "…and no line but the step's own ::error:: starts with ::"
   _cc_reset "$dir"
@@ -5949,6 +5963,7 @@ test_commit_changes_refuses_attestations() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "an added attested under a key holding \\r::error::: refused"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_STAMP" "  - docs/k?::error::x" "key holding \\r"
   assert_eq "" "$(_cc_cmd_lines "$out.log")" "…and split at \\r too, no line but the step's own ::error:: starts with ::"
   _cc_reset "$dir"
 
@@ -5957,6 +5972,7 @@ test_commit_changes_refuses_attestations() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "a path ::warning::p outside the allowed set: refused"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_PATHS" "  - ::warning::p" "path ::warning::p"
   assert_eq "" "$(_cc_cmd_lines "$out.log")" "…and no line but the step's own ::error:: starts with ::"
   _cc_reset "$dir"
 
@@ -5965,6 +5981,7 @@ test_commit_changes_refuses_attestations() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "a refused path holding \\r::warning::: refused"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_PATHS" "" "path holding \\r"
   assert_eq "" "$(_cc_cmd_lines "$out.log")" "…and split at \\r too, no line but the step's own ::error:: starts with ::"
   _cc_reset "$dir"
   printf 'x\n' > "$clone/docs/a"$'\r'"::warning::p"
@@ -5979,8 +5996,7 @@ test_commit_changes_refuses_attestations() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "a changed attested: exits 1"
-  assert_contains "$(cat "$out.log")" "docs/e.md" "…naming the doc"
-  assert_eq "$head" "$(git -C "$dir/origin.git" rev-parse feature)" "…nothing pushed"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_STAMP" "  - docs/e.md" "a changed attested"
   _cc_reset "$dir"
 
   echo '# D2' > "$clone/docs/d.md"
@@ -6009,6 +6025,7 @@ test_commit_changes_refuses_attestations() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" --check-only --allow docs/ --allow-index-keys || rc=$?
   assert_eq "1" "$rc" "a HEAD key holding \\r authorizes no path: refused"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_PATHS" "" "a HEAD key holding \\r"
   assert_eq "" "$(_cc_cmd_lines "$out.log")" "…and split at \\r too, no line but the step's own ::error:: starts with ::"
 }
 
@@ -6039,7 +6056,7 @@ test_commit_changes_lets_an_attestation_at_refresh() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "an at-only change that leaves it inert (at < last_verified): refused"
-  assert_eq "$head" "$(git -C "$dir/origin.git" rev-parse feature)" "…nothing pushed"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_STAMP" "  - docs/e.md" "an at-only change that leaves it inert (at < last_verified)"
   _cc_reset "$dir"
 
   _cc_jq '.docs["docs/e.md"] |= (.last_verified = "2026-12-09T10:00:00Z" | .attested.at = "2026-12-09T10:00:00Z"
@@ -6047,12 +6064,14 @@ test_commit_changes_lets_an_attestation_at_refresh() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "a changed reason (at refreshed beside it): refused"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_STAMP" "  - docs/e.md" "a changed reason (at refreshed beside it)"
   _cc_reset "$dir"
 
   _cc_jq '.docs["docs/e.md"].attested.refs["src/"].to = "3333333333333333333333333333333333333333"'
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "a changed ref to alone: refused"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_STAMP" "  - docs/e.md" "a changed ref to alone"
   _cc_reset "$dir"
 
   # The rest of the attested object must equal HEAD's too; each with at and
@@ -6062,24 +6081,35 @@ test_commit_changes_lets_an_attestation_at_refresh() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "a ref added to refs: refused"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_STAMP" "  - docs/e.md" "a ref added to refs"
   _cc_reset "$dir"
 
   _cc_jq "$refresh | .docs[\"docs/e.md\"].attested.refs = {}"
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "a ref removed from refs: refused"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_STAMP" "  - docs/e.md" "a ref removed from refs"
   _cc_reset "$dir"
 
   _cc_jq "$refresh | .docs[\"docs/e.md\"].attested.refs[\"src/\"].from = \"3333333333333333333333333333333333333333\""
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "a ref's from changed, its to the same: refused"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_STAMP" "  - docs/e.md" "a ref's from changed, its to the same"
+  _cc_reset "$dir"
+
+  _cc_jq "$refresh | .docs[\"docs/e.md\"].attested.note = \"x\""
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "a field added to the object (still in force): refused"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_STAMP" "  - docs/e.md" "a field added to the object"
   _cc_reset "$dir"
 
   _cc_jq "$refresh | .docs[\"docs/e.md\"].content_hash = \"sha256:bb\""
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "the entry's content_hash changed, attested.content_hash the same (inert): refused"
+  _cc_assert_refused "$dir" "$out" "$head" "$CC_STAMP" "  - docs/e.md" "the entry's content_hash changed, attested.content_hash the same (inert)"
   _cc_reset "$dir"
 
   # A plain update-index re-verify (nothing moved): last_verified and at move together.
