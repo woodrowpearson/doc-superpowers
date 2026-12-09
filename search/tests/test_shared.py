@@ -151,6 +151,37 @@ def test_only_one_life_lock(short_dir) -> None:
     again.close()
 
 
+def test_release_alive_removes_the_life_lock_file(short_dir) -> None:
+    place = Place("k" * 16, short_dir())
+    life = shared.hold_alive(place)
+    assert life is not None
+    shared.release_alive(place, life)
+    assert life.closed and not place.alive.exists()
+    again = shared.hold_alive(place)  # the next daemon makes it anew
+    assert again is not None and place.alive.exists()
+    again.close()
+
+
+def test_hold_alive_does_not_keep_a_lock_on_a_removed_file(short_dir, monkeypatch) -> None:
+    """A daemon that let go removed `.alive` after another opened it: that one's lock is on no file, so it tries again."""
+    place = Place("k" * 16, short_dir())
+    real = shared.fcntl.flock
+    calls = []
+
+    def flock(handle, op):
+        calls.append(op)
+        if len(calls) == 1:  # the holder released and removed the file just as this one locked it
+            place.alive.unlink()
+        return real(handle, op)
+
+    monkeypatch.setattr(shared.fcntl, "flock", flock)
+    life = shared.hold_alive(place)
+    assert life is not None and len(calls) >= 2
+    assert os.fstat(life.fileno()).st_ino == os.stat(place.alive).st_ino
+    assert place.alive.read_text().split()[0] == str(os.getpid())
+    life.close()
+
+
 class FakeBackend:
     """A backend whose replies a test scripts; `die()` ends it as a crashed daemon would."""
 
