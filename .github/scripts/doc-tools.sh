@@ -2249,9 +2249,17 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   wont-fix, not planned. A superseded_by alone is not enough. The
   optional docs/archive/config.json, {"terminal": {"<type>": [phrases]},
   "quiet_days": N}, replaces a listed type's phrases (the shared ones
-  always apply); an invalid one exits 1. A candidate's destination is
-  docs/archive/ plus its path below docs/. --json prints the list as
-  JSON. --json with --apply is a usage error.
+  always apply); an invalid one exits 1. A plan or audit entry that is not
+  a status candidate, or any entry with superseded_by and no terminal
+  text, is a quiet candidate when it is the same at the base, at HEAD,
+  staged and in the working tree, and its last first-parent change on the
+  base is at least N days old (--quiet-days, else the config's
+  quiet_days, else 30). The base is --base, else what origin/HEAD points
+  at, else origin/main. A missing base, a shallow clone or git older than
+  2.31 lists no quiet candidate and says why. Quiet candidates move only
+  by name. A candidate's destination is docs/archive/ plus its path below
+  docs/. --json prints the list as JSON. --json with --apply is a usage
+  error.
 set-code-refs|cmd_set_code_refs|repo|refs= stdin null
   <doc_path> --refs <ref>[,<ref>...] | --stdin [--null] < batch
   Replace an indexed doc's code_refs in place (--refs '' leaves none); the
@@ -6713,12 +6721,60 @@ _JQ_ARCHIVE_CANDIDATES='def phrase_hit($s; $p):
            then "superseded by " + $e.superseded_by
          elif $hit then $text
          else null end) as $detail
-      | select($detail != null)
-      | {doc: $k, doc_type: $t, reason: "status", status: $text, detail: $detail,
-         dest: ("docs/archive/" + $k[5:]), last_change: null, blocked: null, mentions: []} ]
-  | {candidates: ., summary: {status: (map(select(.reason == "status")) | length),
-                              quiet: (map(select(.reason == "quiet")) | length),
-                              blocked: (map(select(.blocked != null)) | length)}}'
+      | (($e.superseded_by | type) == "string" and $e.superseded_by != "") as $sup
+      | if $detail != null then
+          {doc: $k, doc_type: $t, reason: "status", status: $text, detail: $detail,
+           dest: ("docs/archive/" + $k[5:]), last_change: null, blocked: null, mentions: []}
+        elif $t == "plan" or $t == "audit" or $sup then
+          {doc: $k, doc_type: $t, reason: "quiet", status: $text,
+           detail: ([$text, (if $sup then "superseded_by " + $e.superseded_by else empty end)]
+                    | map(select(. != null)) | if length == 0 then null else join("; ") end),
+           dest: ("docs/archive/" + $k[5:]), last_change: null, blocked: null, mentions: []}
+        else empty end ]
+  | {candidates: map(select(.reason == "status")), eligible: map(select(.reason == "quiet"))}'
+
+# The quiet rule (design: "The quiet rule"): the quiet-eligible docs of
+# $first[0].eligible that are the same blob at the base ($bt), at HEAD ($ht),
+# in the staging area ($ix, stage 0) and in the working tree ($wl paths, $wh
+# hashes), and whose last first-parent change on the base ($lg, git log -z
+# with a NUL before each "<commit>\t<committer time>") is at least $n days
+# before $now. Then the whole --json object.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ARCHIVE_QUIET='def tree($s; $type_at; $oid_at; $want):
+    $s | split("\u0000") | map(select(. != "") | index("\t") as $i
+      | select($i != null) | (.[:$i] | split(" ")) as $m
+      | select($m[$type_at] == $want) | {key: .[($i + 1):], value: $m[$oid_at]}) | from_entries;
+  def lines($s): $s | split("\n") | map(select(. != ""));
+  (if $reason == "" then
+     tree($bt; 1; 2; "blob") as $base
+     | tree($ht; 1; 2; "blob") as $head
+     | tree($ix; 2; 1; "0") as $staged
+     | lines($wl) as $wp | lines($wh) as $whs
+     | (reduce range(0; $wp | length) as $i ({}; .[$wp[$i]] = $whs[$i])) as $work
+     | (reduce ($lg | split("\u0000")[]) as $r ({hdr: false, first: false, c: null, t: null, out: {}};
+          if $r == "" then .hdr = true
+          elif .hdr then ($r | split("\t")) as $h | .c = $h[0] | .t = ($h[1] | tonumber) | .hdr = false | .first = true
+          else (if .first then ($r | ltrimstr("\n")) else $r end) as $p
+            | .first = false
+            | if .out[$p] == null then .out[$p] = {commit: .c[0:7], time: .t} else . end
+          end) | .out) as $last
+     | [ $first[0].eligible[] | .doc as $d
+         | select($base[$d] != null and $base[$d] == $head[$d] and $base[$d] == $staged[$d]
+                  and $base[$d] == $work[$d] and $last[$d] != null)
+         | ((($now - $last[$d].time) / 86400) | floor) as $days
+         | select($days >= $n)
+         | .last_change = {commit: $last[$d].commit, date: ($last[$d].time | todate | .[0:10]), days: $days} ]
+   else [] end) as $quiet
+  | ($first[0].candidates + $quiet) as $c
+  | {base: $base_ref,
+     base_commit: (if $bsha == "" then null else $bsha[0:7] end),
+     base_date: (if $bct == "" then null else ($bct | tonumber | todate | .[0:10]) end),
+     quiet_days: $n, quiet_available: ($reason == ""),
+     quiet_unavailable_reason: (if $reason == "" then null else $reason end),
+     candidates: $c,
+     summary: {status: ($c | map(select(.reason == "status")) | length),
+               quiet: ($c | map(select(.reason == "quiet")) | length),
+               blocked: ($c | map(select(.blocked != null)) | length)}}'
 
 # The text list (design: "List output"), from the --json object.
 # shellcheck disable=SC2016  # jq program, not shell expansion
@@ -6726,11 +6782,25 @@ _JQ_ARCHIVE_TEXT='def pad($n): . + (" " * ($n - length));
   def rows: (map(.doc | length) | max) as $w1 | (map(.doc_type // "—" | length) | max) as $w2
     | .[] | "  " + (.doc | pad($w1)) + "  " + ((.doc_type // "—") | pad($w2)) + "  "
             + .detail + " → " + .dest;
+  def qrows: (map(.doc | length) | max) as $w1 | (map(.doc_type // "—" | length) | max) as $w2
+    | (map(.detail // "—" | length) | max) as $w3
+    | .[] | "  " + (.doc | pad($w1)) + "  " + ((.doc_type // "—") | pad($w2)) + "  "
+            + ((.detail // "—") | pad($w3)) + "  last change " + .last_change.date
+            + " (" + .last_change.commit + "), \(.last_change.days) days";
   (.candidates | map(select(.reason == "status"))) as $s
-  | if (.candidates | length) == 0 then "No archive candidates."
-    else (["Archive candidates"]
+  | (.candidates | map(select(.reason == "quiet"))) as $q
+  | (if .quiet_available then [] else ["quiet: unavailable (\(.quiet_unavailable_reason))"] end) as $note
+  | if (.candidates | length) == 0 then (["No archive candidates."] + $note) | join("\n")
+    else (["Archive candidates ("
+           + (if .base_commit != null then "base \(.base) at \(.base_commit), \(.base_date)" else "base \(.base)" end)
+           + "; quiet after \(.quiet_days) days)"]
+          + $note
           + (if ($s | length) > 0
              then ["", "By status (\($s | length)) — `archive --apply` moves these:"] + [$s | rows]
+             else [] end)
+          + (if ($q | length) > 0
+             then ["", "Landed and quiet, no terminal status (\($q | length)) — move only by name (`archive --apply <doc>`):"]
+                  + [$q | qrows]
              else [] end))
          | join("\n")
     end'
@@ -6776,8 +6846,82 @@ _archive_candidates_json() {
     LC_ALL=C awk "$_AWK_FENCE$_AWK_ARCHIVE_STATUS" "${files[@]}" > "$stfile" \
       || _die "cannot read the docs' status lines"
   fi
+  local first="$_SCRATCH/archive-first.json"
   jq -n --slurpfile idx "$snap" --rawfile keys "$keyfile" --rawfile st "$stfile" \
-    --argjson phrases "$phrases" "$_JQ_ARCHIVE_CANDIDATES" || _die "cannot list the archive candidates"
+    --argjson phrases "$phrases" "$_JQ_ARCHIVE_CANDIDATES" > "$first" || _die "cannot list the archive candidates"
+
+  # The quiet rule. The base: --base, else what origin/HEAD points at, else
+  # origin/main (review-pr's default). N: --quiet-days, else the config's
+  # quiet_days, else 30.
+  local base n reason="" bsha="" bct=""
+  if _opt_seen base; then
+    base="${_OPT_base:-}"
+  else
+    base=$(git symbolic-ref --short -q refs/remotes/origin/HEAD 2>/dev/null) || base=""
+    [ -n "$base" ] || base="origin/main"
+  fi
+  if _opt_seen quiet-days; then
+    n=$((10#${_OPT_quiet_days:-0}))
+  else
+    n=$(jq -n --argjson cfg "$cfg_json" '$cfg.quiet_days // 30') || _die "cannot read $_ARCHIVE_CONFIG"
+  fi
+  case "$base" in
+    ''|-*) reason="base $base not found" ;;
+    *) bsha=$(git rev-parse --verify -q "$base^{commit}" 2>/dev/null) || { bsha=""; reason="base $base not found"; } ;;
+  esac
+  if [ -n "$bsha" ]; then
+    bct=$(git log -1 --format=%ct "$bsha") || _die "cannot read the date of $base"
+  fi
+  if [ -z "$reason" ]; then
+    _shallow_init
+    [ "$_SHALLOW" != true ] || reason="shallow clone"
+  fi
+  if [ -z "$reason" ]; then
+    # --diff-merges (git 2.31) makes a merge count as changing the doc.
+    local gmaj gmin
+    if _version_of "$(git --version 2>/dev/null || true)"; then
+      gmaj="${_VER%%.*}" gmin="${_VER#*.}"
+      gmin="${gmin%%.*}"
+      if [ "$gmaj" -lt 2 ] || { [ "$gmaj" -eq 2 ] && [ "$gmin" -lt 31 ]; }; then
+        reason="git older than 2.31"
+      fi
+    else
+      reason="git older than 2.31"
+    fi
+  fi
+
+  local bt="$_SCRATCH/archive-base-tree" ht="$_SCRATCH/archive-head-tree" \
+    ix="$_SCRATCH/archive-staged" wl="$_SCRATCH/archive-work-paths" \
+    wh="$_SCRATCH/archive-work-hashes" lg="$_SCRATCH/archive-log"
+  : > "$bt"; : > "$ht"; : > "$ix"; : > "$wl"; : > "$wh"; : > "$lg"
+  if [ -z "$reason" ] && [ "$(jq '.eligible | length' "$first")" -gt 0 ]; then
+    # Blobs at the base, at HEAD and staged, under docs/ (every eligible doc
+    # is there); the working files hashed as git would store them.
+    git ls-tree -r -z "$bsha" -- docs/ > "$bt" || _die "cannot list docs/ at $base"
+    if git rev-parse --verify -q HEAD >/dev/null; then
+      git ls-tree -r -z HEAD -- docs/ > "$ht" || _die "cannot list docs/ at HEAD"
+    fi
+    git ls-files -s -z -- docs/ > "$ix" || _die "cannot list the staged docs"
+    # One path per line: a doc whose name holds a newline is never quiet.
+    jq -r '.eligible[].doc | select(test("\n") | not)' "$first" > "$wl" || _die "cannot list the eligible docs"
+    if [ -s "$wl" ]; then
+      git hash-object --stdin-paths < "$wl" > "$wh" || _die "cannot hash the eligible docs"
+    fi
+    # One first-parent pass over the base, limited to the eligible paths: the
+    # first time a path appears is its last change.
+    local p qpaths=()
+    while IFS= read -r -d '' p; do
+      qpaths+=("$p")
+    done < <(jq -j '.eligible[].doc + "\u0000"' "$first")
+    git --literal-pathspecs log --first-parent --diff-merges=first-parent -z \
+      --format=%x00%H%x09%ct --name-only "$bsha" -- "${qpaths[@]}" > "$lg" \
+      || _die "cannot read the history of $base"
+  fi
+  jq -n --slurpfile first "$first" --rawfile bt "$bt" --rawfile ht "$ht" --rawfile ix "$ix" \
+    --rawfile wl "$wl" --rawfile wh "$wh" --rawfile lg "$lg" \
+    --arg base_ref "$base" --arg bsha "$bsha" --arg bct "$bct" --arg reason "$reason" \
+    --argjson n "$n" --argjson now "$(date +%s)" \
+    "$_JQ_ARCHIVE_QUIET" || _die "cannot list the archive candidates"
 }
 
 cmd_archive() {

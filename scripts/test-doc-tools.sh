@@ -10054,10 +10054,14 @@ test_archive_lists_nothing_by_default_and_writes_nothing() {
   cp docs/.doc-index.json docs/.idx.before
   # A write lands in a new second, so it cannot be byte-identical by chance.
   sleep 1
-  _ar_run
+  _ar_run --base main
   assert_eq "0" "$AR_RC" "exits 0"
   assert_eq "No archive candidates." "$AR_OUT" "says there is nothing to archive"
   assert_exit_code 0 "index bytes unchanged" cmp -s docs/.idx.before docs/.doc-index.json
+  _ar_run
+  assert_eq "0" "$AR_RC" "exits 0 when the default base (no origin) is missing"
+  assert_eq "No archive candidates.
+quiet: unavailable (base origin/main not found)" "$AR_OUT" "and says the quiet rule did not run"
   teardown
 }
 
@@ -10104,7 +10108,7 @@ test_archive_status_template_line_is_draft() {
   setup
   _ar_doc docs/plans/t.md "# T\n\n**Status**: Draft | In Review | Approved | Implemented | Superseded\n"
   echo "docs/plans/t.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
-  _ar_run
+  _ar_run --base main
   assert_eq "0" "$AR_RC" "exits 0"
   assert_eq "No archive candidates." "$AR_OUT" "the template line is not a status candidate"
   teardown
@@ -10160,7 +10164,7 @@ test_archive_superseded_by_alone_is_not_status() {
   printf '%s\n' "docs/adr/0001-a.md::adr" "docs/adr/0002-b.md::adr" | "$DOC_TOOLS" build-index >/dev/null 2>&1
   jq '.docs["docs/adr/0001-a.md"].superseded_by = "docs/adr/0002-b.md"' docs/.doc-index.json \
     > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
-  _ar_run
+  _ar_run --base main
   assert_eq "No archive candidates." "$AR_OUT" "superseded_by with an Accepted text is not a status candidate"
   _ar_doc docs/adr/0001-a.md "# A\n\n**Status**: Superseded\n"
   _ar_run --json
@@ -10178,7 +10182,7 @@ test_archive_skips_archive_and_outside_docs() {
   _ar_doc README.md "# Readme\n\n**Status**: Deprecated\n"
   printf '%s\n' "docs/archive/plans/x.md::plan" "README.md::guide" | "$DOC_TOOLS" build-index >/dev/null 2>&1
   "$DOC_TOOLS" deprecate-entry docs/archive/plans/x.md README.md >/dev/null 2>&1
-  _ar_run
+  _ar_run --base main
   assert_eq "0" "$AR_RC" "exits 0"
   assert_eq "No archive candidates." "$AR_OUT" "neither is listed"
   teardown
@@ -10192,7 +10196,7 @@ test_archive_missing_file_is_not_candidate() {
   printf '%s\n' "docs/plans/m.md::plan" "docs/plans/n.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
   "$DOC_TOOLS" deprecate-entry docs/plans/n.md >/dev/null 2>&1
   rm -f docs/plans/m.md docs/plans/n.md
-  _ar_run
+  _ar_run --base main
   assert_eq "0" "$AR_RC" "exits 0"
   assert_eq "No archive candidates." "$AR_OUT" "a missing doc is not a candidate, deprecated or not"
   teardown
@@ -10278,6 +10282,278 @@ test_archive_usage() {
   _ar_run --help
   assert_eq "0" "$AR_RC" "--help exits 0"
   assert_contains "$AR_OUT" "--apply [<doc>...]" "--help shows the apply form"
+  assert_contains "$AR_OUT" "origin/HEAD" "--help says where the default base comes from"
+  assert_contains "$AR_OUT" "--quiet-days" "--help describes --quiet-days"
+  teardown
+}
+
+test_archive_status_doc_search_parity() {
+  echo "test: archive reads unclosed front matter, a non-word front-matter status and a BOM as doc-search does"
+  setup
+  # Unclosed front matter is no front matter: its status: line is not read.
+  _ar_doc docs/plans/u1.md "---\nstatus: Completed\ntitle: U\n\n**Status**: Draft\n"
+  _ar_doc docs/plans/u2.md "---\nstatus: Draft\n\n**Status**: Completed\n"
+  # A front-matter status that is not a word falls back to the bold line,
+  # and a later status: key does not replace it (doc-search keeps the first).
+  _ar_doc docs/plans/n1.md '---\nstatus: "\342\200\224"\n---\n**Status**: Completed\n'
+  _ar_doc docs/plans/n2.md '---\nstatus: "\342\200\224"\nstatus: Draft\n---\n**Status**: Completed\n'
+  # A UTF-8 BOM is dropped before front matter or a bold line.
+  _ar_doc docs/plans/b1.md '\357\273\277---\nstatus: Completed\n---\n# B\n'
+  _ar_doc docs/plans/b2.md '\357\273\277**Status**: Completed\n'
+  printf '%s\n' docs/plans/u1.md::plan docs/plans/u2.md::plan docs/plans/n1.md::plan docs/plans/n2.md::plan \
+    docs/plans/b1.md::plan docs/plans/b2.md::plan | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json --base main
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$AR_OUT" '[.candidates[] | select(.reason == "status") | .doc] | sort | join(",")' \
+    "docs/plans/b1.md,docs/plans/b2.md,docs/plans/n1.md,docs/plans/n2.md,docs/plans/u2.md" \
+    "u2 (bold Completed), n1 and n2 (bold fallback), b1 and b2 (BOM) are terminal; u1 (bold Draft) is not"
+  assert_json_field "$AR_OUT" '[.candidates[] | .status] | unique | join(",")' "Completed" \
+    "each reads Completed"
+  teardown
+}
+
+# --- archive: the quiet rule -------------------------------------------------
+
+# _ar_commit_ago <days> <message>: commit what is staged, authored and
+# committed <days> days ago.
+_ar_commit_ago() {
+  local when
+  when="$(( $(date +%s) - $1 * 86400 )) +0000"
+  GIT_COMMITTER_DATE="$when" GIT_AUTHOR_DATE="$when" git commit -q -m "$2"
+}
+
+# _ar_land <days> <path> <type> <text>: write a doc, index it and commit it
+# (with the index) on the current branch <days> days ago.
+_ar_land() {
+  _ar_doc "$2" "$4"
+  if [ -f docs/.doc-index.json ]; then
+    echo "$2::$3" | "$DOC_TOOLS" add-entry >/dev/null 2>&1
+  else
+    echo "$2::$3" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  fi
+  git add "$2" docs/.doc-index.json
+  _ar_commit_ago "$1" "land $2"
+}
+
+test_archive_quiet_squash_merge() {
+  echo "test: archive lists a plan that landed on the base 40 days ago as quiet"
+  setup
+  _ar_land 40 docs/plans/p.md plan "# P\n\n**Status**: Draft\n"
+  _ar_run --base main
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_contains "$AR_OUT" "Landed and quiet, no terminal status (1)" "a quiet section with one row"
+  assert_contains "$AR_OUT" "move only by name (\`archive --apply <doc>\`)" "which says how it moves"
+  assert_contains "$AR_OUT" "docs/plans/p.md" "the plan is listed"
+  assert_contains "$AR_OUT" "40 days" "with its age"
+  assert_not_contains "$AR_OUT" "By status" "no status section"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '.candidates[0] | [.doc, .reason, .status] | join("|")' "docs/plans/p.md|quiet|Draft" \
+    "--json: a quiet candidate with its status text"
+  assert_json_field "$AR_OUT" '.candidates[0].last_change.days >= 40' "true" "last_change.days >= 40"
+  assert_json_field "$AR_OUT" '.candidates[0].last_change.commit' "$(git rev-parse HEAD | cut -c1-7)" \
+    "last_change.commit is the landing commit, 7 characters"
+  assert_json_field "$AR_OUT" '.candidates[0].last_change.date | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")' "true" \
+    "last_change.date is a day"
+  assert_json_field "$AR_OUT" '[.base, .quiet_days, .quiet_available, .quiet_unavailable_reason] | tostring' \
+    '["main",30,true,null]' "base, quiet_days (default 30), quiet_available, no reason"
+  assert_json_field "$AR_OUT" '.summary | [.status, .quiet] | tostring' "[0,1]" "summary.quiet counts it"
+  _ar_run --json --base main --quiet-days 60
+  assert_json_field "$AR_OUT" '.candidates | length' "0" "with --quiet-days 60 it is not quiet"
+  _ar_doc docs/archive/config.json '{"quiet_days":45}\n'
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '[.quiet_days, (.candidates | length)] | tostring' "[45,0]" \
+    "the config's quiet_days (45) is the default"
+  _ar_run --json --base main --quiet-days 10
+  assert_json_field "$AR_OUT" '[.quiet_days, (.candidates | length)] | tostring' "[10,1]" \
+    "--quiet-days wins over the config"
+  teardown
+}
+
+test_archive_quiet_merge_commit_dated_by_merge() {
+  echo "test: archive dates a plan merged with --no-ff by the merge, not by the branch's commit"
+  setup
+  git checkout -q -b feat
+  _ar_land 90 docs/plans/m.md plan "# M\n\n**Status**: Draft\n"
+  git checkout -q main
+  local when
+  when="$(( $(date +%s) - 10 * 86400 )) +0000"
+  GIT_COMMITTER_DATE="$when" GIT_AUTHOR_DATE="$when" git merge -q --no-ff -m "merge feat" feat
+  _ar_run --json --base main
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$AR_OUT" '.candidates | length' "0" "not quiet at 30 days: the merge is 10 days old"
+  _ar_run --json --base main --quiet-days 5
+  assert_json_field "$AR_OUT" '.candidates[0].last_change.days' "10" "its age is the merge's"
+  assert_json_field "$AR_OUT" '.candidates[0].last_change.commit' "$(git rev-parse HEAD | cut -c1-7)" \
+    "its last change is the merge commit"
+  teardown
+}
+
+test_archive_quiet_feature_branch_only() {
+  echo "test: archive never lists a plan that exists only on the feature branch as quiet"
+  setup
+  git checkout -q -b feat
+  _ar_land 40 docs/plans/f.md plan "# F\n\n**Status**: Draft\n"
+  _ar_run --json --base main
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$AR_OUT" '[.quiet_available, (.candidates | length)] | tostring' "[true,0]" \
+    "the quiet rule ran and lists nothing"
+  teardown
+}
+
+test_archive_quiet_edit_at_head_or_worktree() {
+  echo "test: archive does not list a landed plan as quiet when HEAD, the worktree or the staging area differs"
+  setup
+  _ar_land 40 docs/plans/e.md plan "# E\n\n**Status**: Draft\n"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '.summary.quiet' "1" "landed and untouched: quiet"
+  # Edited in a HEAD commit on a branch.
+  git checkout -q -b feat
+  echo "more" >> docs/plans/e.md
+  git commit -q -am "edit e"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '.summary.quiet' "0" "edited in a HEAD commit: not quiet"
+  git checkout -q main
+  # Edited in the worktree, uncommitted.
+  echo "more" >> docs/plans/e.md
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '.summary.quiet' "0" "edited in the worktree: not quiet"
+  # Staged.
+  git add docs/plans/e.md
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '.summary.quiet' "0" "edited and staged: not quiet"
+  # Staged, with the worktree file put back as it was.
+  _ar_doc docs/plans/e.md "# E\n\n**Status**: Draft\n"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '.summary.quiet' "0" "a staged edit alone: not quiet"
+  git reset -q -- docs/plans/e.md
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '.summary.quiet' "1" "unstaged again: quiet"
+  teardown
+}
+
+test_archive_quiet_shallow_clone() {
+  echo "test: archive lists no quiet candidate in a shallow clone"
+  setup
+  _ar_land 40 docs/plans/s.md plan "# S\n\n**Status**: Draft\n"
+  _ar_land 40 docs/issues/r.md issue "---\nstatus: Resolved\n---\n# R\n"
+  git clone -q --depth 1 "file://$TEST_DIR" "$TEST_DIR/home/shallow" 2>/dev/null
+  cd "$TEST_DIR/home/shallow"
+  _ar_run --base main
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_contains "$AR_OUT" "quiet: unavailable (shallow clone)" "the list says why there are no quiet candidates"
+  assert_contains "$AR_OUT" "docs/issues/r.md" "status candidates are still listed"
+  assert_not_contains "$AR_OUT" "docs/plans/s.md" "the plan is not"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '[.quiet_available, .quiet_unavailable_reason, .summary.quiet] | tostring' \
+    '[false,"shallow clone",0]' "--json: quiet unavailable, the reason, none listed"
+  cd "$TEST_DIR"
+  teardown
+}
+
+test_archive_quiet_missing_base() {
+  echo "test: archive with a missing base lists no quiet candidate, still lists status ones, exits 0"
+  setup
+  _ar_land 40 docs/plans/q.md plan "# Q\n\n**Status**: Draft\n"
+  _ar_land 40 docs/issues/r.md issue "---\nstatus: Resolved\n---\n# R\n"
+  _ar_run --base nope
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_contains "$AR_OUT" "quiet: unavailable (base nope not found)" "the list says the base is missing"
+  assert_contains "$AR_OUT" "docs/issues/r.md" "the status candidate is listed"
+  assert_not_contains "$AR_OUT" "docs/plans/q.md" "the plan is not"
+  _ar_run --json --base nope
+  assert_json_field "$AR_OUT" '[.base, .base_commit, .quiet_available, .quiet_unavailable_reason] | tostring' \
+    '["nope",null,false,"base nope not found"]' "--json: no base commit, the reason"
+  _ar_run --json --base=--all
+  assert_json_field "$AR_OUT" '.quiet_unavailable_reason' "base --all not found" "an option-shaped base is not found"
+  teardown
+}
+
+test_archive_quiet_zero_days() {
+  echo "test: archive --quiet-days 0 lists a plan that landed today"
+  setup
+  _ar_land 0 docs/plans/z.md plan "# Z\n\n**Status**: Draft\n"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '.summary.quiet' "0" "not quiet at 30 days"
+  _ar_run --json --base main --quiet-days 0
+  assert_json_field "$AR_OUT" '[.summary.quiet, .candidates[0].last_change.days] | tostring' "[1,0]" \
+    "quiet at 0 days, 0 days old"
+  teardown
+}
+
+test_archive_header_names_base_commit() {
+  echo "test: archive's header names the base, its commit and its date, and the quiet days"
+  setup
+  _ar_doc docs/issues/r.md "---\nstatus: Resolved\n---\n# R\n"
+  echo "docs/issues/r.md::issue" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  git add docs/issues/r.md docs/.doc-index.json
+  GIT_COMMITTER_DATE="2030-01-02T12:00:00 +0000" GIT_AUTHOR_DATE="2030-01-02T12:00:00 +0000" git commit -q -m "r"
+  local short
+  short=$(git rev-parse main | cut -c1-7)
+  _ar_run --base main
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_contains "$AR_OUT" "Archive candidates (base main at $short, 2030-01-02; quiet after 30 days)" \
+    "the header names the base commit and its date"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '[.base_commit, .base_date] | join(" ")' "$short 2030-01-02" "--json: base_commit, base_date"
+  teardown
+}
+
+test_archive_quiet_audit_type() {
+  echo "test: archive lists a landed audit report with no status as quiet, not a guide"
+  setup
+  _ar_land 40 docs/plans/a.md audit "# Audit\n\nFindings.\n"
+  _ar_land 40 docs/guides/g.md guide "# Guide\n"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '[.candidates[] | .doc + ":" + .reason] | join(",")' "docs/plans/a.md:quiet" \
+    "the audit is quiet; the guide is not"
+  assert_json_field "$AR_OUT" '.candidates[0].status' "null" "with no status text"
+  _ar_run --base main
+  assert_contains "$AR_OUT" "audit  —" "the list shows — for no status"
+  teardown
+}
+
+test_archive_quiet_superseded_by_any_type() {
+  echo "test: archive lists a landed entry with superseded_by and a living text as quiet, whatever its type"
+  setup
+  _ar_doc docs/adr/0002-b.md "# B\n\n**Status**: Accepted\n"
+  echo "docs/adr/0002-b.md::adr" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_land 40 docs/adr/0001-a.md adr "# A\n\n**Status**: Accepted\n"
+  jq '.docs["docs/adr/0001-a.md"].superseded_by = "docs/adr/0002-b.md"' docs/.doc-index.json \
+    > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '[.candidates[] | .doc + ":" + .reason] | join(",")' "docs/adr/0001-a.md:quiet" \
+    "the superseded ADR is quiet (the uncommitted successor is not a candidate)"
+  assert_json_field "$AR_OUT" '.candidates[0].detail' "Accepted; superseded_by docs/adr/0002-b.md" \
+    "its detail names the successor"
+  teardown
+}
+
+test_archive_quiet_odd_path() {
+  echo "test: archive reads the history of a doc whose name holds a space and glob characters literally"
+  setup
+  _ar_land 40 "docs/plans/a b[1]*.md" plan "# A\n\n**Status**: Draft\n"
+  _ar_doc "docs/plans/a b1x.md" "# Other\n"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '[.candidates[] | .doc + ":" + .reason] | join(",")' "docs/plans/a b[1]*.md:quiet" \
+    "the doc is quiet"
+  teardown
+}
+
+test_archive_quiet_old_git() {
+  echo "test: archive's quiet rule is unavailable with git older than 2.31"
+  setup
+  _ar_land 40 docs/plans/o.md plan "# O\n\n**Status**: Draft\n"
+  local real_git
+  real_git=$(command -v git)
+  mkdir -p "$TEST_DIR/home/bin"
+  printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "git version 2.30.9"; exit 0; fi\nexec "%s" "$@"\n' \
+    "$real_git" > "$TEST_DIR/home/bin/git"
+  chmod +x "$TEST_DIR/home/bin/git"
+  AR_RC=0
+  AR_OUT=$(PATH="$TEST_DIR/home/bin:$PATH" "$DOC_TOOLS" archive --json --base main 2>&1) || AR_RC=$?
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$AR_OUT" '[.quiet_available, .quiet_unavailable_reason, .summary.quiet] | tostring' \
+    '[false,"git older than 2.31",0]' "quiet unavailable, the reason"
   teardown
 }
 
@@ -10531,6 +10807,19 @@ run_tests() {
   test_archive_json_shape
   test_archive_dest_mirrors_path
   test_archive_usage
+  test_archive_status_doc_search_parity
+  test_archive_quiet_squash_merge
+  test_archive_quiet_merge_commit_dated_by_merge
+  test_archive_quiet_feature_branch_only
+  test_archive_quiet_edit_at_head_or_worktree
+  test_archive_quiet_shallow_clone
+  test_archive_quiet_missing_base
+  test_archive_quiet_zero_days
+  test_archive_header_names_base_commit
+  test_archive_quiet_audit_type
+  test_archive_quiet_superseded_by_any_type
+  test_archive_quiet_odd_path
+  test_archive_quiet_old_git
   test_i3_set_code_refs_edits_in_place
   test_i3_set_code_refs_on_a_legacy_entry
   test_i3_set_code_refs_added_ref_never_masks_commits_behind
