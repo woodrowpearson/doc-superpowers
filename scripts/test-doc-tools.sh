@@ -4831,6 +4831,22 @@ test_move_entry_stdin_batch_repoints_attested_refs() {
   teardown
 }
 
+# The merge driver carries its own copy of attested_in_force (it runs alone,
+# without doc-tools.sh), between marker lines. The copy must equal the def in
+# _JQ_ATTESTED: the text from its `def attested_in_force` line up to the next
+# def, byte for byte.
+test_attested_def_matches_merge_driver() {
+  echo "test: the merge driver's attested_in_force is a verbatim copy of doc-tools.sh _JQ_ATTESTED's"
+  local src copy
+  src=$(awk '/^_JQ_ATTESTED=/{on=1; next} on && /^  def attested_in_force\(/{p=1} on && p && /^  def / && !/attested_in_force/{exit} p{print}' \
+    "$SCRIPT_DIR/doc-tools.sh")
+  copy=$(awk '/^# END attested_in_force$/{p=0} p{print} /^# BEGIN attested_in_force \(copy of doc-tools.sh _JQ_ATTESTED\)$/{p=1}' \
+    "$SCRIPT_DIR/merge-doc-index.sh")
+  assert_contains "$src" "def attested_in_force(\$e):" "the def is found in doc-tools.sh"
+  assert_contains "$copy" "def attested_in_force(\$e):" "the copy is found between the driver's markers"
+  assert_eq "$src" "$copy" "the driver's copy equals doc-tools.sh's def"
+}
+
 test_move_entry_stdin_chain_repoints_attested_refs_once() {
   echo "test: move-entry --stdin chain a->b, b->c maps each attested ref key once, as for code_oids"
   setup
@@ -12960,6 +12976,7 @@ run_tests() {
   test_move_entry_keeps_a_moved_entrys_attested_in_force
   test_move_entry_stdin_batch_repoints_attested_refs
   test_move_entry_stdin_chain_repoints_attested_refs_once
+  test_attested_def_matches_merge_driver
   test_audit_merges_finds_a_silent_revert
   test_audit_merges_clean_through_the_driver
   test_audit_merges_reports_a_refusal

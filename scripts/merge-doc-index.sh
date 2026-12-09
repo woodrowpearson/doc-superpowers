@@ -41,7 +41,8 @@
 #       move-entry repoints or hand edits of one field always tie.
 #       (set-implementation edits a doc, never the index.) Three refinements:
 #       * the verification record (content_hash, code_oids, code_commit,
-#         last_verified) is ONE field: update-index writes it as a unit, and a
+#         last_verified, attested; an absent attested is a value) is ONE
+#         field: update-index writes it as a unit, and a
 #         doc hash from one side beside code ids from the other would attest a
 #         doc/code pair nobody verified. When both sides changed it and
 #         last_verified orders them, the record that describes the merged
@@ -63,8 +64,20 @@
 #         BASE's: update-index is its only writer), the two sides agree on
 #         content_hash and code_commit, and they differ only in code_oids —
 #         refs moved by move-entry repoints or added by set-code-refs —
-#         code_oids is merged key by key, three-way. Two re-verifications
-#         that tie are still a conflict;
+#         code_oids is merged key by key, three-way, and attested is taken
+#         three-way as any field, except that when the two sides' objects
+#         differ only in refs keys (each repointed a different attested ref)
+#         those keys merge three-way as code_oids keys do. Two
+#         re-verifications that tie are still a conflict, even when attested
+#         is their only difference. Whichever record is taken, its attested
+#         (or its absence) comes with it, and the merged entry is then held
+#         to the validity rule (attested_in_force, a copy of doc-tools.sh's):
+#         an attested that is not in force against the merged content_hash,
+#         code_oids and last_verified is dropped, so a merged record never
+#         carries an object speaking for ids it does not hold. An entry only
+#         one side changed is that side's as written (no field merge runs);
+#         a re-key carries attested like code_oids, its refs keys repointed
+#         the way move-entry repoints them;
 #       * code_refs that both sides changed merge as
 #         in-place substitutions: position by position when both kept the
 #         base's length, or one side's substitutions (a move-entry repoint)
@@ -230,9 +243,32 @@ def order($o; $t):
   | if $x == $y then null
     elif $y == null then "o" elif $x == null then "t"
     elif $y > $x then "t" else "o" end;
-# The verification record, compared and taken as one unit.
-def VERIFY: {content_hash: 0, code_oids: 1, code_commit: 2, last_verified: 3};
-def vrec($e): [w($e; "content_hash"), w($e; "code_oids"), w($e; "code_commit"), w($e; "last_verified")];
+# The verification record, compared and taken as one unit. attested is its
+# fifth field: an absent one ([]) is a value like any other.
+def VERIFY: {content_hash: 0, code_oids: 1, code_commit: 2, last_verified: 3, attested: 4};
+def vrec($e): [w($e; "content_hash"), w($e; "code_oids"), w($e; "code_commit"), w($e; "last_verified"), w($e; "attested")];
+# Whether an entry attested object is in force (the attested-stamp validity
+# rule). A verbatim copy of the def in doc-tools.sh _JQ_ATTESTED: the driver
+# runs without doc-tools.sh, and test-doc-tools.sh checks the two agree.
+# BEGIN attested_in_force (copy of doc-tools.sh _JQ_ATTESTED)
+  def attested_in_force($e):
+    ($e | type) == "object"
+    and ($e.attested | type) == "object"
+    and ($e.attested as $a
+      | ($a.reason | type) == "string" and $a.reason != ""
+        and ($a.refs | type) == "object"
+        and ($a.content_hash | type) == "string" and $a.content_hash == $e.content_hash
+        and ($e.code_oids | type) == "object"
+        and ([$a.refs | keys[] | select(. as $r | $e.code_oids | has($r))] as $live
+          | ($live | length) > 0
+            and all($live[]; . as $r
+              | ($a.refs[$r] | type) == "object" and $a.refs[$r].to == $e.code_oids[$r]))
+        and ($a.at | type) == "string"
+        and ($e.last_verified == null
+             or (($e.last_verified | type) == "string" and $a.at >= $e.last_verified)));
+# END attested_in_force
+# A merged entry never keeps an attested that is not in force against it.
+def drop_inert: if type == "object" and has("attested") and (attested_in_force(.) | not) then del(.attested) else . end;
 # Neither side re-verified (last_verified still equals the base value; update-index is
 # its only writer), and the sides agree on content_hash and code_commit, so a
 # code_oids difference is refs moved or added (move-entry, set-code-refs).
@@ -249,6 +285,15 @@ def oids3($b; $o; $t):
       | if any($r[]; .v == null) then null
         else [reduce ($r[] | select(.v != [])) as $x ({}; . + {($x.k): $x.v[0]})] end
     end;
+# attested when the sides objects differ only in refs keys (each repointed a
+# different attested ref): refs merged key by key like code_oids, the rest of
+# the object (equal on all three) kept. Wrapped values in, [merged] or null out.
+def att3($b; $o; $t):
+  if ([$b, $o, $t] | all(length == 1 and (.[0] | type) == "object" and (.[0].refs | type) == "object"))
+     and ($o[0] | del(.refs)) == ($b[0] | del(.refs)) and ($t[0] | del(.refs)) == ($b[0] | del(.refs))
+  then oids3([$b[0].refs]; [$o[0].refs]; [$t[0].refs]) as $r
+    | if $r == null then null else [$o[0] + {refs: $r[0]}] end
+  else null end;
 # Which side has the record that describes the merged files: "o" or "t" when
 # exactly that side has content_hash and code_oids equal to their three-way merge
 # (content_hash by pick3, code_oids key by key); null when both or neither do.
@@ -318,12 +363,14 @@ def merge_fields($b; $o; $t):
                then (oids3(w($b; "code_oids"); w($o; "code_oids"); w($t; "code_oids")) as $oi
                      | if $oi == null then newer(vrec($o); vrec($t))
                        else newer(vrec($o); vrec($t)) as $n
-                         | [$n[0], $oi, $n[2], $n[3]] end)
+                         | [$n[0], $oi, $n[2], $n[3], $n[4]] end)
                else newer(vrec($o); vrec($t)) end) end)
    // (if $ord == null and vsame($b; $o; $t)
        then (oids3(w($b; "code_oids"); w($o; "code_oids"); w($t; "code_oids")) as $oi
-             | if $oi == null then null
-               else [w($o; "content_hash"), $oi, w($o; "code_commit"), w($o; "last_verified")] end)
+             | (pick3(w($b; "attested"); w($o; "attested"); w($t; "attested"))
+                // att3(w($b; "attested"); w($o; "attested"); w($t; "attested"))) as $at
+             | if $oi == null or $at == null then null
+               else [w($o; "content_hash"), $oi, w($o; "code_commit"), w($o; "last_verified"), $at] end)
        else null end)) as $ver
   | w($o; "status") as $so | w($t; "status") as $st
   | (pick3(w($b; "status"); $so; $st)
@@ -350,8 +397,8 @@ def merge_fields($b; $o; $t):
         elif $v == [] then .
         else .e += {($f): $v[0]} end)
   | if $ver == null
-    then .c += ["the verification record (content_hash, code_oids, code_commit, last_verified)"]
-    else . end;
+    then .c += ["the verification record (content_hash, code_oids, code_commit, last_verified, attested)"]
+    else .e |= drop_inert end;
 
 # One docs key. Wrapped entries in, {v: wrapped result} or {c: why} out.
 def merge_entry($b; $o; $t):
@@ -397,6 +444,11 @@ def repoint($m):
        then .code_oids |= ([to_entries[] | .key as $f | {k: ($m[$f] // $f), v: .value, moved: ($m | has($f))}] as $p
              | reduce $p[] as $e ({}; if has($e.k) and $e.moved then . else .[$e.k] = $e.v end))
        else . end)
+    # attested.refs keys move as code_oids keys do (move-entry repoints both).
+    | (if (.attested | type) == "object" and (.attested.refs | type) == "object"
+       then .attested.refs |= ([to_entries[] | .key as $f | {k: ($m[$f] // $f), v: .value, moved: ($m | has($f))}] as $p
+             | reduce $p[] as $e ({}; if has($e.k) and $e.moved then . else .[$e.k] = $e.v end))
+       else . end)
   end;
 # The one key $x re-keyed $k to, or null: a strict match, else (none) a match
 # once $x own other re-keys $m are applied to the base entry (a batch move of
@@ -428,7 +480,7 @@ def rekey_merge($bk; $xn; $yk; $xours):
     | if ($m.c | length) > 0
       then {c: "both sides changed \($m.c | join(", ")), and last_verified does not say which is newer"}
       elif w($x; "content_hash") == w($b; "content_hash") then {v: [$m.e]}
-      else {v: [$m.e | if $x | has("content_hash") then .content_hash = $x.content_hash else del(.content_hash) end]} end
+      else {v: [$m.e | if $x | has("content_hash") then .content_hash = $x.content_hash else del(.content_hash) end | drop_inert]} end
   end;
 
 ($B[0] // {}) as $base | $O[0] as $ours | $T[0] as $theirs
