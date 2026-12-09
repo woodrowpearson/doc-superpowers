@@ -2491,8 +2491,8 @@ attested|cmd_attested|repo|range= tree=
   attested: [{doc, doc_type, reason, at, refs: [{ref, from, to}]}],
   unexplained_count, unexplained: [{doc, doc_type, last_verified, refs}]},
   each list sorted by doc. Exits 0 on a readable index (a count of 0
-  included); 1, with one line, on a range git cannot resolve or a head
-  without a valid index. --range and --tree are exclusive.
+  included); 1, with one line, on a range git cannot resolve, a head or
+  --tree without a valid index. --range and --tree are exclusive.
 audit-merges|cmd_audit_merges|repo|
   <since> [<until>]
   Find merges that silently lost an index change (read-only, JSON on
@@ -8134,6 +8134,16 @@ cmd_attested() {
     ranged=true
     range_json=$(jq -n --arg r "$r" '$r') || _die "cannot render the range"
   else
+    # A tree without the index is an error, as a --range head without it is:
+    # _reader_snapshot's fallback would list the working copy's stamps under
+    # the tree's name.
+    if _opt_seen tree; then
+      _tree_init
+      if [ "$(git cat-file -t "$_TREE:$INDEX_FILE" 2>/dev/null)" != blob ]; then
+        echo "ERROR: attested: --tree '$_OPT_tree' holds no $INDEX_FILE." >&2
+        exit 1
+      fi
+    fi
     _reader_snapshot
     head="$_SNAP" base="$_SNAP"
   fi

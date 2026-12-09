@@ -1706,6 +1706,59 @@ test_attested_tree() {
   rc=0
   "$DOC_TOOLS" attested --tree no-such-ref >/dev/null 2>&1 || rc=$?
   assert_eq "1" "$rc" "--tree naming no tree: exit 1"
+
+  # A tree without the index is an error, as a --range head without it is:
+  # never the working copy's stamps under the tree's name.
+  local empty lines
+  empty=$(git hash-object -t tree /dev/null)
+  rc=0
+  out=$("$DOC_TOOLS" attested --tree "$empty" 2>&1) || rc=$?
+  assert_eq "1" "$rc" "--tree without the index: exit 1"
+  lines=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+  assert_eq "1" "$lines" "--tree without the index: one line"
+  assert_contains "$out" "holds no docs/.doc-index.json" "…saying the tree holds no index"
+  assert_not_contains "$out" "docs/b.md" "…and listing nothing from the working copy"
+  teardown
+}
+
+test_attested_range_edges() {
+  echo "test: attested --range: base == head lists nothing; a doc deleted in the range is not listed; a bad merge-base index exits 1"
+  setup
+  _avb_index '{"docs/a.md": ae("ra"; t1)}'
+  git add -A && git commit -m "index" --quiet
+  local out rc lines
+  rc=0
+  out=$("$DOC_TOOLS" attested --range HEAD...HEAD 2>&1) || rc=$?
+  assert_eq "0" "$rc" "base == head: exit 0"
+  assert_json_field "$out" '.count' "0" "base == head: nothing attested"
+  assert_json_field "$out" '.attested | tojson' "[]" "base == head: attested []"
+  assert_json_field "$out" '.unexplained | tojson' "[]" "base == head: unexplained []"
+  teardown
+
+  setup
+  _avb_range '{
+    "docs/gone.md": ae("rg"; t1),
+    "docs/hand.md": e("sha256:aa"; {"src/": o1}; t1)}' '{
+    "docs/hand.md": e("sha256:aa"; {"src/": o1}; t1)}'
+  rc=0
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1) || rc=$?
+  assert_eq "0" "$rc" "doc deleted in the range: exit 0"
+  assert_json_field "$out" '.attested | tojson' "[]" "doc deleted in the range: not attested"
+  assert_json_field "$out" '.unexplained | tojson' "[]" "doc deleted in the range: not unexplained"
+  teardown
+
+  setup
+  printf '{"docs": []}\n' > docs/.doc-index.json
+  git add -A && git commit -m "bad base index" --quiet
+  git checkout -q -b topic
+  _avb_index '{"docs/a.md": ae("ra"; t1)}'
+  git add -A && git commit -m "head index" --quiet
+  rc=0
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1) || rc=$?
+  assert_eq "1" "$rc" "merge-base index of the wrong shape: exit 1"
+  lines=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+  assert_eq "1" "$lines" "merge-base index of the wrong shape: one line"
+  assert_contains "$out" "not a valid doc-index" "…saying the index is not valid"
   teardown
 }
 
@@ -12841,6 +12894,7 @@ run_tests() {
   test_attested_range_renamed_doc
   test_attested_range_unexplained
   test_attested_range_errors
+  test_attested_range_edges
   test_check_freshness_attested_on_legacy_entry
   test_attested_older_writer_paths
   test_update_index_moved_unedited_needs_reason
