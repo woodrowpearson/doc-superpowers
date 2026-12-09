@@ -1787,6 +1787,33 @@ test_update_index_reverify_keeps_and_refreshes_at() {
   teardown
 }
 
+test_update_index_same_second_rerun_is_unchanged() {
+  echo "test: update-index re-run with a reason in the same second writes nothing and reports Unchanged, not Attested"
+  _ua_fixture
+  # A `date` that answers iso_now with one fixed second, so both runs share it
+  # (any other call goes to the real date).
+  local shim real
+  shim=$(harness_mktemp_d date-shim)
+  real=$(command -v date)
+  printf '#!/bin/sh\nif [ "$1" = "-u" ] && [ "$2" = "+%%Y-%%m-%%dT%%H:%%M:%%SZ" ]; then echo 2026-06-01T12:00:00Z; exit 0; fi\nexec "%s" "$@"\n' \
+    "$real" > "$shim/date"
+  chmod +x "$shim/date"
+  _UA_RC=0
+  _UA_OUT=$(PATH="$shim:$PATH" "$DOC_TOOLS" update-index docs/architecture.md --unchanged-because "r" 2>&1) || _UA_RC=$?
+  assert_eq "0" "$_UA_RC" "first run: exits 0 ($_UA_OUT)"
+  assert_contains "$_UA_OUT" "Attested 1 entry" "first run: Attested"
+  assert_json_field "$(_ua_entry)" '.attested.at' "2026-06-01T12:00:00Z" "precondition: the shim's second is stamped"
+  local before
+  before=$(cksum < docs/.doc-index.json)
+  _UA_RC=0
+  _UA_OUT=$(PATH="$shim:$PATH" "$DOC_TOOLS" update-index docs/architecture.md --unchanged-because "r" 2>&1) || _UA_RC=$?
+  assert_eq "0" "$_UA_RC" "re-run: exits 0 ($_UA_OUT)"
+  assert_eq "$before" "$(cksum < docs/.doc-index.json)" "re-run: the index is byte-identical"
+  assert_not_contains "$_UA_OUT" "Attested" "re-run: not reported as Attested"
+  assert_contains "$_UA_OUT" "Unchanged 1 entry" "re-run: reported as Unchanged"
+  teardown
+}
+
 test_update_index_drops_inert() {
   echo "test: update-index with nothing moved drops an inert attested"
   _ua_fixture
@@ -1903,7 +1930,7 @@ test_update_index_batch_limit() {
   assert_eq "1" "$_UA_RC" "6: exits 1"
   assert_eq "$before" "$(cksum < docs/.doc-index.json)" "6: the index is byte-identical"
   assert_contains "$_UA_OUT" "--bulk-attest" "6: names --bulk-attest"
-  assert_contains "$_UA_OUT" "6" "6: names the count"
+  assert_contains "$_UA_OUT" "ERROR: update-index: 6 docs would get an attested stamp" "6: names the count"
   _ua_run docs/d1.md docs/d2.md docs/d3.md docs/d4.md docs/d5.md docs/d6.md --unchanged-because "r" --bulk-attest
   assert_eq "0" "$_UA_RC" "6 + --bulk-attest: exits 0 ($_UA_OUT)"
   assert_eq "6" "$(jq '[.docs[] | select(.attested.reason == "r")] | length' docs/.doc-index.json)" \
@@ -12406,6 +12433,7 @@ run_tests() {
   test_update_index_attests_with_reason
   test_update_index_edit_drops_attested
   test_update_index_reverify_keeps_and_refreshes_at
+  test_update_index_same_second_rerun_is_unchanged
   test_update_index_drops_inert
   test_update_index_reason_ignored_when_not_needed
   test_update_index_record_and_deprecated_need_no_reason

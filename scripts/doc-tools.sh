@@ -5281,8 +5281,8 @@ cmd_update_index() {
          | join("\n") else "" end) + "\u0000"' "$clsfile" > "$dsp" || _die "cannot read $INDEX_FILE"
 
   # What happens to each live doc, one character each in dec:
-  #   A attested  S skipped  K kept (its at refreshed)  D attested dropped
-  #   P plain re-baseline (nothing to keep or drop)
+  #   A attested  S skipped  K kept (its at refreshed)
+  #   P plain re-baseline (an attested object the doc holds is dropped)
   local dec="" cl lines attested_keys=() skipped=0 gated=0 skip_msgs=()
   exec 3< "$dsp"
   k=0
@@ -5355,7 +5355,9 @@ cmd_update_index() {
   # Report what was written (the patch rows are the live docs not skipped, in
   # order). Every one is a baseline reset, and stamps last_verified:
   #   Attested     given an attested stamp (the reason printed once); not
-  #                also listed below
+  #                also listed below. An A row that wrote nothing (its class
+  #                u) is listed as Unchanged instead: the report never names
+  #                a stamp the index does not hold.
   #   Refreshed    something it records changed too — the doc's hash, its
   #                code's content (code_oids, code_commit) or its
   #                Implementation: bullets
@@ -5363,12 +5365,18 @@ cmd_update_index() {
   #                at, which follows it): a real write, so never reported as
   #                unchanged
   #   Unchanged    re-baselined in this same second already: nothing was written
-  local refreshed=() reverified=() unchanged=() row=0
+  local attested_rep=() refreshed=() reverified=() unchanged=() row=0
   k=0
   while [ "$k" -lt "${#live[@]}" ]; do
     case "${dec:$k:1}" in
       S) ;;
-      A) row=$((row + 1)) ;;
+      A)
+        case "${_INDEX_CLASSES:$row:1}" in
+          u) unchanged+=("${live[$k]}") ;;
+          *) attested_rep+=("${live[$k]}") ;;
+        esac
+        row=$((row + 1))
+        ;;
       *)
         case "${_INDEX_CLASSES:$row:1}" in
           c) refreshed+=("${live[$k]}") ;;
@@ -5380,8 +5388,8 @@ cmd_update_index() {
     esac
     k=$((k + 1))
   done
-  if [ ${#attested_keys[@]} -gt 0 ]; then
-    _report_keys "Attested" "(unchanged because: $reason)" "${attested_keys[@]}"
+  if [ ${#attested_rep[@]} -gt 0 ]; then
+    _report_keys "Attested" "(unchanged because: $reason)" "${attested_rep[@]}"
   fi
   _report_keys "Refreshed" "" "${refreshed[@]+"${refreshed[@]}"}"
   if [ ${#reverified[@]} -gt 0 ]; then
