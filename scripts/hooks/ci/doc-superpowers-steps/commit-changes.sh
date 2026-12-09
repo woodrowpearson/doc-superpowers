@@ -231,19 +231,51 @@ if [ -e "$INDEX_PATH" ]; then
   else
     printf '{}\n' > "$TMP/head-index.json"
   fi
+  # One exception: a plain update-index re-verify of a doc whose attestation
+  # is in force and whose code has not moved refreshes only at. So a change
+  # is allowed when HEAD's entry had an attested, the new object's reason,
+  # content_hash and refs equal HEAD's, and it is in force against the new
+  # entry. attested_in_force is inlined, not read from the vendored
+  # doc-tools.sh: the agent can edit that file, never this pre-agent copy.
   # shellcheck disable=SC2016  # jq program
   stamped=$(jq -r -n --slurpfile h "$TMP/head-index.json" --slurpfile w "$INDEX_PATH" '
+# BEGIN attested_in_force (copy of doc-tools.sh _JQ_ATTESTED)
+  def attested_in_force($e):
+    ($e | type) == "object"
+    and ($e.attested | type) == "object"
+    and ($e.attested as $a
+      | ($a.reason | type) == "string" and $a.reason != ""
+        and ($a.refs | type) == "object"
+        and ($a.content_hash | type) == "string" and $a.content_hash == $e.content_hash
+        and ($e.code_oids | type) == "object"
+        and ([$a.refs | keys[] | select(. as $r | $e.code_oids | has($r))] as $live
+          | ($live | length) > 0
+            and all($live[]; . as $r
+              | ($a.refs[$r] | type) == "object" and $a.refs[$r].to == $e.code_oids[$r]))
+        and ($a.at | type) == "string"
+        and ($e.last_verified == null
+             or (($e.last_verified | type) == "string" and $a.at >= $e.last_verified)));
+# END attested_in_force
     def docs($x): ($x[0] // {}) | (if type == "object" then .docs else null end)
                   | if type == "object" then . else {} end;
     def att($e): if ($e | type) == "object" then $e.attested else null end;
+    def refreshed($e; $old):
+      ($old | type) == "object" and (att($e) | type) == "object"
+      and att($e).reason == $old.reason
+      and att($e).content_hash == $old.content_hash
+      and att($e).refs == $old.refs
+      and attested_in_force($e);
     docs($h) as $H
     | docs($w) | to_entries[]
     | select(att(.value) != null and att(.value) != att($H[.key]))
+    | select(refreshed(.value; att($H[.key])) | not)
     | .key | gsub("[\u0000-\u001f]"; "?")') \
     || err "cannot read $INDEX_PATH to check it for attested stamps. Nothing was committed or pushed."
   if [ -n "$stamped" ]; then
     echo "::error::doc-superpowers: the agent added or changed an attested stamp; an unattended run never attests (a human records why a doc is still true). Nothing was committed or pushed:"
-    printf '%s\n' "$stamped" | sed 's/^/  /'
+    # "  - " before each key: the runner trims leading whitespace, so a key
+    # starting "::" would otherwise be read as a workflow command.
+    printf '%s\n' "$stamped" | sed 's/^/  - /'
     exit 1
   fi
 fi
@@ -304,7 +336,8 @@ done < "$TMP/status"
 
 if [ -n "$bad" ]; then
   echo "::error::doc-superpowers: the agent changed paths this workflow may not commit; nothing was committed or pushed:"
-  printf '%s' "$bad" | sed 's/^/  /'
+  # A label before every line (a name may hold a newline): never a workflow command.
+  printf '%s' "$bad" | sed 's/^/  - /'
   echo "  (allowed: ${ALLOW[*]+${ALLOW[*]}}$([ "$INDEX_KEYS" = 0 ] || printf ' and the docs indexed at HEAD'))"
   exit 1
 fi
@@ -315,7 +348,7 @@ if [ "${#paths[@]}" -eq 0 ]; then
   exit 0
 fi
 echo "Changed (all allowed):"
-printf '  %s\n' "${paths[@]}"
+printf '%s\n' "${paths[@]}" | sed 's/^/  - /'
 if [ "$CHECK_ONLY" = 1 ]; then
   out changed true
   out committed false

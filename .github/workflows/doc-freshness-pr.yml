@@ -66,7 +66,13 @@ jobs:
             // Reasons and refs are untrusted text: each goes in an inline code
             // span, one line, its backticks replaced, never in a table cell,
             // so no |, HTML, @mention or #ref in it renders.
-            const code = (s) => '`' + (String(s ?? '').replace(/[`\r\n\t]/g, (c) => (c === '`' ? "'" : ' ')) || ' ') + '`';
+            // A reason is cut at 200 characters, then …: the full text stays
+            // in freshness-report.json (and the job log).
+            const code = (s, max) => {
+              let t = String(s ?? '').replace(/[`\r\n\t]/g, (c) => (c === '`' ? "'" : ' '));
+              if (max && Array.from(t).length > max) t = Array.from(t).slice(0, max).join('') + '…';
+              return '`' + (t || ' ') + '`';
+            };
             const refsOf = (item) => (item.refs || []).map((r) => code(r.ref)).join(', ') || 'none';
             if (process.env.STATUS === 'ok') {
               const report = JSON.parse(fs.readFileSync(process.env.REPORT, 'utf8'));
@@ -78,7 +84,7 @@ jobs:
               if (attested.length > 0) {
                 stampLines.push('', `### Attested in this change (${attested.length})`, '',
                   'Docs stamped current with a stated reason (their code moved, their text did not). A reason is not a verification: disagree in review.', '',
-                  ...attested.slice(0, 50).map((a) => `- ${code(a.doc)}: reason ${code(a.reason)}; refs ${refsOf(a)}`),
+                  ...attested.slice(0, 50).map((a) => `- ${code(a.doc)}: reason ${code(a.reason, 200)}; refs ${refsOf(a)}`),
                   ...(attested.length > 50 ? [`- …and ${attested.length - 50} more: see the job log.`] : []));
               }
               if (unexplained.length > 0) {

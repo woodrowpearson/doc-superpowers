@@ -201,7 +201,9 @@ case "$MODE" in
     ;;
   *)
     echo "$stale stale, $missing missing doc(s)$scope_note."
-    jq -r '[.docs | to_entries[] | "  \(.value.status): \(.key)"] | .[:200][]' "$report"
+    # Each line starts with its status label; a key's control characters are
+    # replaced, so no key line can begin a workflow command.
+    jq -r '[.docs | to_entries[] | "  \(.value.status): \(.key | gsub("[\u0000-\u001f]"; "?"))"] | .[:200][]' "$report"
     if [ -n "$attested_err" ]; then
       # One line, never a workflow command (it holds a revision name).
       echo "Attested stamps: could not run: $(printf '%s' "$attested_err" | tr -d '\000-\037')"

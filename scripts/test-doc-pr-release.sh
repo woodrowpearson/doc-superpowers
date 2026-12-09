@@ -5775,6 +5775,23 @@ test_freshness_gate_lists_attested_stamps() {
   assert_eq "ERROR: attested: invented failure" "$(jq -r '.attested_error' "$report")" "…attested_error holds its one line"
   assert_contains "$(cat "$out.log")" "Attested stamps: could not run: ERROR: attested: invented failure" "…and the log says it could not run"
 
+  # PR-controlled keys, reasons and refs never start a log line with "::"
+  # (the runner would read a workflow command): the verb's lists, canned.
+  jq -n '{range: "x...y", count: 1,
+    attested: [{doc: "::error::x", doc_type: null, reason: "r\n::warning::y", at: "2026-12-05T10:00:00Z",
+                refs: [{ref: "::notice::z\n::error::w", from: null, to: null}]}],
+    unexplained_count: 1,
+    unexplained: [{doc: "::warning::u\n::error::v", doc_type: null, last_verified: "2026-12-05T10:00:00Z",
+                   refs: [{ref: "::error::r", from: null, to: null}]}]}' > "$wrap.json"
+  # shellcheck disable=SC2016  # the wrapper's own expansions
+  printf '#!/bin/sh\n[ "$1" = attested ] && { cat "%s"; exit 0; }\nexec "%s/.github/scripts/doc-tools.sh" "$@"\n' "$wrap.json" "$repo" > "$wrap"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=0 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0|::error::x" "$rc|$(jq -r '.attested[0].doc' "$(_out "$out" report)")" "injection fixture: the lists reach the report unchanged"
+  assert_contains "$(cat "$out.log")" "Attested in this change" "…and the log sections are printed"
+  assert_eq "" "$(grep -n '^[[:space:]]*::' "$out.log" || true)" \
+    "no log line starts with :: (a key, reason or ref beginning ::, or after a newline, stays data)"
+
   # Audit and scope modes run no attested verb.
   rc=0
   run_installed "$repo" "$out" RANGE="$rng" -- "$FRESHNESS" scope || rc=$?
@@ -5856,6 +5873,20 @@ test_pr_comment_lists_attested_stamps() {
   body=$(pr_comment "$dir" STATUS=ok REPORT="$dir/err.json") || true
   assert_contains "$body" "Attested stamps: could not run: \`ERROR: attested: invented 'failure'\`" \
     "the verb failing: the comment says it could not run, never none"
+
+  # A 1000-character reason: the item shows its first 200 characters and …,
+  # still one code span with its backticks replaced; the report keeps it whole.
+  local long xs
+  xs=$(printf '%*s' 998 '' | tr ' ' x)
+  long="\`${xs}|"
+  jq -n --arg r "$long" '{summary: {stale: 0, missing: 0, affected: 1}, docs: {},
+    attested: [{doc: "docs/a.md", doc_type: "architecture", reason: $r, at: "2026-12-05T10:00:00Z",
+                refs: [{ref: "src/", from: null, to: null}]}], unexplained: []}' > "$dir/long.json"
+  assert_eq "1000" "$(jq -r '.attested[0].reason | length' "$dir/long.json")" "fixture: a 1000-character reason"
+  body=$(pr_comment "$dir" STATUS=ok REPORT="$dir/long.json") || true
+  item=$(grep -F 'docs/a.md' <<<"$body" || true)
+  assert_eq "- \`docs/a.md\`: reason \`'${xs:0:199}…\`; refs \`src/\`" "$item" \
+    "a long reason: capped at 200 characters and …, inside one code span, the backtick replaced"
 }
 
 test_commit_changes_refuses_attestations() {
@@ -5884,6 +5915,27 @@ test_commit_changes_refuses_attestations() {
   assert_eq "$head|$head" "$(git -C "$clone" rev-parse HEAD)|$(git -C "$dir/origin.git" rev-parse feature)" "…nothing committed or pushed"
   _cc_reset "$dir"
 
+  # A key that is a workflow command is printed as data: only the step's own
+  # ::error:: line starts with "::".
+  jq '.docs["::error::x"] = {code_refs: [], attested: {reason: "agent", at: "2026-12-06T10:00:00Z", content_hash: "sha256:bb", refs: {}}}' \
+    "$clone/docs/.doc-index.json" > "$clone/docs/.x" && mv "$clone/docs/.x" "$clone/docs/.doc-index.json"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "an added attested under the key ::error::x: refused"
+  assert_contains "$(cat "$out.log")" "::error::x" "…naming the key"
+  assert_eq "" "$(grep '^[[:space:]]*::' "$out.log" | grep -v '^::error::doc-superpowers: ' || true)" \
+    "…and no line but the step's own ::error:: starts with ::"
+  _cc_reset "$dir"
+
+  # A refused path that is a workflow command is printed as data too.
+  printf 'x\n' > "$clone/::warning::p"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "a path ::warning::p outside the allowed set: refused"
+  assert_eq "" "$(grep '^[[:space:]]*::' "$out.log" | grep -v '^::error::doc-superpowers: ' || true)" \
+    "…and no line but the step's own ::error:: starts with ::"
+  _cc_reset "$dir"
+
   jq '.docs["docs/e.md"].attested.reason = "changed by the agent"' \
     "$clone/docs/.doc-index.json" > "$clone/docs/.x" && mv "$clone/docs/.x" "$clone/docs/.doc-index.json"
   rc=0
@@ -5907,9 +5959,76 @@ test_commit_changes_refuses_attestations() {
   assert_eq "0|true" "$rc|$(_out "$out" committed)" "a removed attested (an edit drops it): committed"
 }
 
+test_commit_changes_lets_an_attestation_at_refresh() {
+  echo "Test: commit-changes.sh — an unchanged attestation's at refreshed by a plain re-verify (in force) is committed; an at that leaves it inert, a new reason or a new ref to is refused"
+  local dir clone out rc head cc="$STEPS_DIR/commit-changes.sh"
+  local args=(--allow docs/ --allow-index-keys --message "[doc-superpowers] update stale docs" --push-to feature)
+  local o1=1111111111111111111111111111111111111111 o2=2222222222222222222222222222222222222222
+  dir=$(cc_fixture) || { assert_true "fixture" false; return 0; }
+  clone="$dir/clone"
+  out="$(harness_mktemp_d step)/out"
+  # HEAD's index: docs/e.md attested and in force (src/ moved o1 -> o2).
+  (
+    cd "$clone" || exit 1
+    jq --arg o1 "$o1" --arg o2 "$o2" '.docs["docs/e.md"] = {code_refs: ["src/"], content_hash: "sha256:aa",
+        code_oids: {"src/": $o2}, last_verified: "2026-12-05T10:00:00Z",
+        attested: {reason: "invented reason", at: "2026-12-05T10:00:00Z", content_hash: "sha256:aa",
+                   refs: {"src/": {from: $o1, to: $o2}}}}' \
+      docs/.doc-index.json > docs/.x && mv docs/.x docs/.doc-index.json
+    git add -A && git -c commit.gpgsign=false commit -q -m "an attested entry in force" && git push -q origin feature
+  ) >/dev/null 2>&1
+  head=$(git -C "$clone" rev-parse HEAD)
+
+  _cc_jq() {
+    jq "$1" "$clone/docs/.doc-index.json" > "$clone/docs/.x" && mv "$clone/docs/.x" "$clone/docs/.doc-index.json"
+  }
+  _cc_jq '.docs["docs/e.md"].attested.at = "2026-12-01T10:00:00Z"'
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "an at-only change that leaves it inert (at < last_verified): refused"
+  assert_eq "$head" "$(git -C "$dir/origin.git" rev-parse feature)" "…nothing pushed"
+  _cc_reset "$dir"
+
+  _cc_jq '.docs["docs/e.md"] |= (.last_verified = "2026-12-09T10:00:00Z" | .attested.at = "2026-12-09T10:00:00Z"
+                                 | .attested.reason = "another invented reason")'
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "a changed reason (at refreshed beside it): refused"
+  _cc_reset "$dir"
+
+  _cc_jq '.docs["docs/e.md"].attested.refs["src/"].to = "3333333333333333333333333333333333333333"'
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "a changed ref to alone: refused"
+  _cc_reset "$dir"
+
+  # A plain update-index re-verify (nothing moved): last_verified and at move together.
+  _cc_jq '.docs["docs/e.md"] |= (.last_verified = "2026-12-09T10:00:00Z" | .attested.at = "2026-12-09T10:00:00Z")'
+  echo '# D2' > "$clone/docs/d.md"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "0|true" "$rc|$(_out "$out" committed)" "an at-only refresh that keeps it in force: committed ($(grep '::error::' "$out.log" | head -n 1))"
+  assert_eq "2026-12-09T10:00:00Z" \
+    "$(git -C "$dir/origin.git" show feature:docs/.doc-index.json | jq -r '.docs["docs/e.md"].attested.at')" "…with the refreshed at pushed"
+}
+
+test_commit_changes_in_force_def_matches_doc_tools() {
+  echo "Test: commit-changes.sh's attested_in_force is a verbatim copy of doc-tools.sh _JQ_ATTESTED's"
+  local src copy
+  src=$(awk '/^_JQ_ATTESTED=/{on=1; next} on && /^  def attested_in_force\(/{p=1} on && p && /^  def / && !/attested_in_force/{exit} p{print}' \
+    "$REPO_ROOT/scripts/doc-tools.sh")
+  copy=$(awk '/^# END attested_in_force$/{p=0} p{print} /^# BEGIN attested_in_force \(copy of doc-tools.sh _JQ_ATTESTED\)$/{p=1}' \
+    "$STEPS_DIR/commit-changes.sh")
+  assert_contains "$src" "def attested_in_force(\$e):" "the def is found in doc-tools.sh"
+  assert_contains "$copy" "def attested_in_force(\$e):" "the copy is found between commit-changes.sh's markers"
+  assert_eq "$src" "$copy" "commit-changes.sh's copy equals doc-tools.sh's def"
+}
+
 test_freshness_gate_lists_attested_stamps
 test_freshness_strict_error_offers_both_ways
 test_pr_comment_lists_attested_stamps
 test_commit_changes_refuses_attestations
+test_commit_changes_lets_an_attestation_at_refresh
+test_commit_changes_in_force_def_matches_doc_tools
 
 print_summary
