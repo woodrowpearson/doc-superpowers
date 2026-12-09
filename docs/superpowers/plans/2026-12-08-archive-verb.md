@@ -29,7 +29,7 @@ full before any task. Every value below is copied from it.
   except through `git mv` and those two.
 - No `bump-version`, and RELEASE-NOTES.md is not touched (the coordinator cuts one release). The release text goes
   in the PR body under `## Release notes (draft)`.
-- No consumer content: fixtures and examples are invented. No `/Volumes/…` or home path appears in a tracked file.
+- No consumer content: fixtures and examples are invented. No machine-specific absolute path appears in a tracked file.
 - After changing `scripts/doc-tools.sh` or anything under `scripts/hooks/ci/`, run
   `bash scripts/hooks/install.sh install --ci` and commit what it writes.
 - Keep edits to the AI templates (`doc-audit-update.yml`, `doc-pr-full-cycle.yml`) and `commit-changes.sh` out
