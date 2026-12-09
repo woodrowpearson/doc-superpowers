@@ -1,7 +1,8 @@
 # Archive verb for terminal documents — design
 
 **Status:** Approved with conditions — 2026-12-08, by the coordinator's independent review. Its items are folded in
-below and marked C1, I1–I7 and M1–M4. Project P3 of the doc-truth program.
+below and marked C1, I1–I7 and M1–M4. Amended 2026-12-09 from the implementation: the changes are marked A1–A6.
+Project P3 of the doc-truth program.
 
 ## Intent
 
@@ -146,7 +147,11 @@ neither are keys outside `docs/` (they have no archive destination, see below). 
   - The ledger's own status field names and phrase lists apply. The phrase table is not used for its items.
   - An `issue`-typed doc that is not a ledger item falls back to the table.
   - If `ledger ls` cannot run, the list says `ledger items: unavailable (<reason>)`. No ledger item and no
-    `issue`-typed doc is then a status candidate. Nothing is guessed.
+    `issue`-typed doc is then a status candidate. Nothing is guessed. Without the item list, a ledger item is a doc
+    that `items.globs` matches through the ledger's own `glob.sh`, or, when `scripts/ledger/` is not beside
+    `doc-tools.sh`, a doc under the literal directory prefix of an `items.globs` entry (A5).
+  - Reading the ledger builds the ledger's cache under the git directory, as every ledger verb does. That is the one
+    write a list makes, and it is never in the work tree (A5).
 - **`docs/archive/config.json`** (optional; my call, see D7) can override the table per doc type, plus
   `quiet_days`:
 
@@ -154,8 +159,9 @@ neither are keys outside `docs/` (they have no archive destination, see below). 
   { "terminal": { "plan": ["completed", "shipped"], "runbook": ["retired"] }, "quiet_days": 45 }
   ```
 
-  A type listed there replaces that type's defaults, apart from the shared phrases, which always apply. An
-  invalid config exits 1 and writes nothing.
+  A type listed there replaces that type's defaults, apart from the shared phrases, which always apply. A `"*"`
+  list is additive: it adds to the shared phrases, so to every type's list, and replaces none (A4). An invalid
+  config exits 1 and writes nothing.
 
 ### The quiet rule (plans and audit reports only)
 
@@ -201,19 +207,21 @@ This matches the `docs/archive/<type>/` convention for the standard layout, matc
 
 **On a ledger host**, a ledger item's destination must match one of `items.archive_globs`. If it does not, the
 candidate is listed with `blocked: destination not in items.archive_globs`, because a moved item matching neither
-`items.globs` nor `archive_globs` would drop out of the ledger. An item whose path is a value in the ledger's
-legacy or finalized maps is blocked too (`blocked: path named in <map file>`): a moved item would break that
-lookup, and the verb writes no ledger file.
+`items.globs` nor `archive_globs` would drop out of the ledger. Any candidate whose path is a value in the ledger's
+legacy or finalized maps is blocked too, of whatever doc type and whether or not it is an item (`blocked: path
+named in <map file>`; A3): a move would break that lookup, and the verb writes no ledger file.
 
 **Spec claims.** When `docs/spec-claims/` exists, a candidate is blocked in three cases:
 
 - a sidecar's `doc` field names it and any of that sidecar's claims is not `retired` (`blocked: spec claims not
   retired (<sidecar>)`);
 - an unretired claim's `tracker` is its path, so V5 would fire (`blocked: tracker of unretired claim <id>`; I5);
-- it is a plan with a `docs/spec-claims/gates/<plan stem>/` directory that holds no `final.json`, so the plan's
-  claims gate is still open (`blocked: claims gate open (<dir>)`; I5).
+- a `docs/spec-claims/gates/<stem>/` directory holds no `final.json`, where `<stem>` is the candidate's file stem,
+  so a claims gate of that name is still open (`blocked: claims gate open (<dir>)`; I5). This applies to every
+  candidate, not only to plans, and the gate is keyed by the stem alone, so a doc in any folder with that stem is
+  blocked (A3).
 
-In the first case, Moving it would turn
+In the first case, moving it would turn
 every such claim into a V1 finding, and the next commit's claims check would fail. The skill flow tells the user to
 retire or move those claims first (`references/spec-claims.md`). A sidecar whose claims are all retired does not
 block. The verb never writes a sidecar.
@@ -254,12 +262,18 @@ path. Files under `docs/archive/`, the doc itself and `docs/.doc-index.json` are
 **`--json`:**
 
 ```
-{ "base", "base_resolved", "quiet_days", "quiet_available", "quiet_unavailable_reason",
+{ "base", "base_commit", "base_date", "quiet_days", "quiet_available", "quiet_unavailable_reason",
+  "ledger_available", "ledger_unavailable_reason",
   "candidates": [ { "doc", "doc_type", "reason": "status"|"quiet", "status", "detail", "dest",
                     "last_change": {"commit","date","days"}|null, "blocked": null|"<reason>",
                     "mentions": ["<file>", …] } ],
   "summary": { "status", "quiet", "blocked" } }
 ```
+
+(A2) There is no `base_resolved`. `base_commit` is the base's short commit and `base_date` its committer date
+(`YYYY-MM-DD`); both are `null` when the base does not resolve. `ledger_available` is `null` off a ledger host, and
+otherwise says whether `ledger ls` ran, with `ledger_unavailable_reason` set when it did not. `summary.status` and
+`summary.quiet` count the unblocked candidates.
 
 ### Apply
 
@@ -275,17 +289,23 @@ All checks run before anything moves.
 2. **Move the files.**
    - `mkdir -p` each destination directory, remembering each directory it creates, then `git mv <old> <new>` for
      each doc.
-   - An INT/TERM/EXIT trap is set before the first move and stays until step 3 succeeds (I1).
-   - If a move fails or the trap fires, the finished moves are reversed in reverse order, the directories this
-     run created are removed when empty (M3), and the verb exits 1.
+   - (A1, replacing I1's "the trap fires → reverse") INT and TERM are deferred for the whole critical section, from
+     the first `git mv` to the index read-back in step 3. A signal causes no rollback: the batch runs on to a
+     consistent state, then the verb prints `archive: interrupt deferred until the move was consistent` and exits
+     128+n (130 for INT, 143 for TERM), a status distinct from a refusal's 1.
+   - If a move fails, the finished moves are reversed in reverse order, the directories this run created are
+     removed when empty (M3), and the verb exits 1.
    - If a reverse `git mv` fails, the verb prints the exact `git mv` lines still to run and exits 1.
 3. **Re-key the index** with one `move-entry --stdin` batch of `<old>\t<new>` lines.
    - It runs as a child process (`"$BASH" "$0" move-entry --stdin`), so `move-entry`'s own `exit`, `_die` and
      `_usage_error` cannot end the run before the rollback (I1). The verb holds no index lock of its own while the
      child runs.
    - `move-entry` also repoints other entries' `replaces`, `superseded_by` and `code_refs`.
-   - If it fails, the moves are reversed as in step 2 and the verb exits 1. The index is unchanged, because the
-     batch is all or nothing.
+   - (A1) Whether to reverse is decided from the index read back after the child, not from `move-entry`'s exit
+     code. An index that still holds the old keys is reversed as in step 2, and the verb exits 1. A re-keyed index
+     keeps the moves, whatever the child's exit. An index that cannot be read back, or holds neither state, is
+     not reversed: the verb prints the state and the commands to finish (or, for an unreadable index, to undo),
+     and exits 1.
 4. **Deprecate:** run `deprecate-entry <new>...` on the moved docs, also as a child process. It keeps each existing `superseded_by`. After a
    successful `move-entry` every new key exists, so this cannot report a missing key. If it fails anyway, the verb
    prints the command to re-run and exits 1, without reversing: the files and keys already agree.
@@ -340,8 +360,10 @@ made per doc type instead:
 - **The change is narrow:** `config.py` (the new key, its validation and default), `is_terminal` in `corpus.py`,
   their tests, and in `references/search.md` a new row beside `search.terminal_statuses` and the *Terminal docs*
   paragraph. Status parsing does not change.
-- **It changes what a search returns by default.** A repository that wants the old set sets
-  `search.terminal_statuses` in `docs/search/config.json`. The release notes say this.
+- **It changes what a search returns by default.** (A6) Setting `search.terminal_statuses` does not bring the old
+  set back, because the per-type words are a separate key. A repository that wants the old behaviour sets each of
+  the five types in `search.terminal_statuses_by_type` to `[]` in `docs/search/config.json`. The release notes
+  say this.
 
 ### Surfacing
 
