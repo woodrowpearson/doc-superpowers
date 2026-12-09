@@ -4688,6 +4688,24 @@ test_ci_steps_follow_the_workflows() {
   teardown
 }
 
+test_ci_schedule_ships_archive_report() {
+  echo "test: install --ci --workflows=doc-freshness-schedule vendors archive-report.sh (its archive step), executable and byte-identical"
+  setup
+  inst install --ci --workflows=doc-freshness-schedule
+  assert_eq "0" "$IRC" "install --ci --workflows=doc-freshness-schedule exits 0"
+  assert_true "archive-report.sh is vendored executable" test -x .github/scripts/doc-superpowers-steps/archive-report.sh
+  assert_true "…byte for byte" cmp -s "$SCRIPT_DIR/hooks/ci/doc-superpowers-steps/archive-report.sh" \
+    .github/scripts/doc-superpowers-steps/archive-report.sh
+  assert_contains "$(cat .github/workflows/doc-freshness-schedule.yml)" "run: .github/scripts/doc-superpowers-steps/archive-report.sh" \
+    "the schedule workflow runs it"
+  assert_not_contains "$(cat .github/workflows/doc-freshness-schedule.yml)" "__BASE_BRANCH__" "…with the base branch rendered"
+  _assert_installed_workflows_wired "install --ci --workflows=doc-freshness-schedule"
+  inst install --ci --workflows=doc-freshness-pr
+  inst uninstall --ci --workflows=doc-freshness-schedule
+  assert_file_not_exists ".github/scripts/doc-superpowers-steps/archive-report.sh" "without the schedule: archive-report.sh goes"
+  teardown
+}
+
 test_ci_upgrade_prunes_unused_step_scripts() {
   # A 3.8.1 (or older) install vendored every step script. The next install
   # --ci removes those no installed workflow runs (byte-identical only); status
@@ -4904,6 +4922,7 @@ test_i8_retired_status_and_uninstall
 test_i8_no_placeholder_survives_install_all
 test_i8_default_set_ships_its_step_scripts
 test_ci_steps_follow_the_workflows
+test_ci_schedule_ships_archive_report
 test_ci_index_resolve_vendors_the_driver
 test_ci_upgrade_prunes_unused_step_scripts
 test_ci_no_personal_url_in_installed_files
