@@ -10019,6 +10019,268 @@ test_diagram_no_renderer_service_is_named() {
   assert_eq "0" "$rc" "control: the same search finds a planted name"
 }
 
+# --- archive: docs whose status is terminal for their type -------------------
+
+# _ar_doc <path> <text>: write a doc with exactly <text> (printf %b, so "\n"
+# and "\r" in <text> are line ends), creating its directory.
+_ar_doc() {
+  mkdir -p "$(dirname "$1")"
+  printf '%b' "$2" > "$1"
+}
+
+# _ar_filler <n>: n plain lines, each ending in "\n" (as %b text).
+_ar_filler() {
+  local i=1 out=""
+  while [ "$i" -le "$1" ]; do
+    out="${out}filler line $i\\n"
+    i=$((i + 1))
+  done
+  printf '%s' "$out"
+}
+
+# _ar_run <args…>: run archive from the current directory; its stdout and
+# stderr in AR_OUT, its exit status in AR_RC.
+_ar_run() {
+  AR_RC=0
+  AR_OUT=$("$DOC_TOOLS" archive "$@" 2>&1) || AR_RC=$?
+}
+
+test_archive_lists_nothing_by_default_and_writes_nothing() {
+  echo "test: archive with no candidate says so, exits 0 and writes nothing"
+  setup
+  _ar_doc docs/plans/live.md "# Live\n\n**Status**: Draft\n"
+  printf '%s\n' "docs/architecture.md::architecture" "docs/plans/live.md::plan" \
+    | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  cp docs/.doc-index.json docs/.idx.before
+  # A write lands in a new second, so it cannot be byte-identical by chance.
+  sleep 1
+  _ar_run
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_eq "No archive candidates." "$AR_OUT" "says there is nothing to archive"
+  assert_exit_code 0 "index bytes unchanged" cmp -s docs/.idx.before docs/.doc-index.json
+  teardown
+}
+
+test_archive_status_front_matter_and_bold() {
+  echo "test: archive reads a front-matter status and a bold status line either way"
+  setup
+  _ar_doc docs/issues/a.md "---\ntitle: A\nstatus: Resolved\n---\n# A\n"
+  _ar_doc docs/adr/0001-x.md "# ADR 1\n\n**Status**: Superseded by ADR-7\n"
+  _ar_doc docs/adr/0002-y.md "# ADR 2\n\n**Status:** Rejected\n"
+  _ar_doc docs/adr/0003-z.md "# ADR 3\n\n**Status**: Accepted\n"
+  _ar_doc docs/specs/s.md "# S\n\n**Status**: Implemented\n"
+  printf '%s\n' "docs/issues/a.md::issue" "docs/adr/0001-x.md::adr" "docs/adr/0002-y.md::adr" \
+    "docs/adr/0003-z.md::adr" "docs/specs/s.md::spec" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_contains "$AR_OUT" "By status (3)" "three status candidates"
+  assert_contains "$AR_OUT" "docs/issues/a.md" "front matter status: Resolved (issue) is listed"
+  assert_contains "$AR_OUT" "docs/adr/0001-x.md" "**Status**: Superseded by ADR-7 (adr) is listed"
+  assert_contains "$AR_OUT" "Superseded by ADR-7" "the status text is shown as written"
+  assert_contains "$AR_OUT" "docs/adr/0002-y.md" "**Status:** Rejected (adr) is listed"
+  assert_not_contains "$AR_OUT" "docs/adr/0003-z.md" "an Accepted ADR is not"
+  assert_not_contains "$AR_OUT" "docs/specs/s.md" "an Implemented spec is not"
+  teardown
+}
+
+test_archive_status_window_and_fences() {
+  echo "test: archive reads a bold status only in the 20 lines after the front matter, outside fences"
+  setup
+  _ar_doc docs/plans/late.md "---\ntitle: Late\n---\n$(_ar_filler 21)**Status**: Completed\n"
+  _ar_doc docs/plans/edge.md "---\ntitle: Edge\n---\n$(_ar_filler 19)**Status**: Completed\n"
+  _ar_doc docs/plans/fenced.md "# Fenced\n\n\`\`\`\n**Status**: Completed\n\`\`\`\n"
+  printf '%s\n' "docs/plans/late.md::plan" "docs/plans/edge.md::plan" "docs/plans/fenced.md::plan" \
+    | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_not_contains "$AR_OUT" "docs/plans/late.md" "a status on line 22 after the front matter is not read"
+  assert_contains "$AR_OUT" "docs/plans/edge.md" "a status on line 20 after the front matter is read"
+  assert_not_contains "$AR_OUT" "docs/plans/fenced.md" "a status inside a fenced block is not read"
+  teardown
+}
+
+test_archive_status_template_line_is_draft() {
+  echo "test: archive reads the template's status line as Draft, not as a terminal status"
+  setup
+  _ar_doc docs/plans/t.md "# T\n\n**Status**: Draft | In Review | Approved | Implemented | Superseded\n"
+  echo "docs/plans/t.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_eq "No archive candidates." "$AR_OUT" "the template line is not a status candidate"
+  teardown
+}
+
+test_archive_plan_implemented_is_terminal() {
+  echo "test: archive takes Implemented as terminal for a plan, not for a spec"
+  setup
+  _ar_doc docs/plans/p.md "---\nstatus: Implemented\n---\n# P\n"
+  _ar_doc docs/specs/s.md "---\nstatus: Implemented\n---\n# S\n"
+  printf '%s\n' "docs/plans/p.md::plan" "docs/specs/s.md::spec" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run
+  assert_contains "$AR_OUT" "docs/plans/p.md" "an Implemented plan is a candidate"
+  assert_not_contains "$AR_OUT" "docs/specs/s.md" "an Implemented spec is not"
+  teardown
+}
+
+test_archive_crlf_status() {
+  echo "test: archive reads a status in a CRLF file"
+  setup
+  _ar_doc docs/issues/c.md "---\r\nstatus: Resolved\r\n---\r\n# C\r\n"
+  _ar_doc docs/adr/0001-c.md "# C\r\n\r\n**Status**: Rejected\r\n"
+  printf '%s\n' "docs/issues/c.md::issue" "docs/adr/0001-c.md::adr" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$AR_OUT" '[.candidates[].doc] | sort | join(",")' "docs/adr/0001-c.md,docs/issues/c.md" \
+    "status: Resolved\\r\\n and **Status**: Rejected\\r\\n match"
+  assert_json_field "$AR_OUT" '[.candidates[].status] | sort | join(",")' "Rejected,Resolved" \
+    "no CR is left in the status text"
+  teardown
+}
+
+test_archive_index_deprecated_is_status() {
+  echo "test: archive lists an entry deprecated in the index, whatever its type and text"
+  setup
+  _ar_doc docs/guides/g.md "# G\n\n**Status**: Active\n"
+  echo "docs/guides/g.md::guide" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  "$DOC_TOOLS" deprecate-entry docs/guides/g.md >/dev/null 2>&1
+  _ar_run
+  assert_contains "$AR_OUT" "docs/guides/g.md" "the deprecated guide is listed"
+  assert_contains "$AR_OUT" "deprecated in index" "with detail 'deprecated in index'"
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].detail' "deprecated in index" "--json detail"
+  assert_json_field "$AR_OUT" '.candidates[0].reason' "status" "--json reason"
+  teardown
+}
+
+test_archive_superseded_by_alone_is_not_status() {
+  echo "test: archive needs a terminal text status besides superseded_by"
+  setup
+  _ar_doc docs/adr/0001-a.md "# A\n\n**Status**: Accepted\n"
+  _ar_doc docs/adr/0002-b.md "# B\n\n**Status**: Accepted\n"
+  printf '%s\n' "docs/adr/0001-a.md::adr" "docs/adr/0002-b.md::adr" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  jq '.docs["docs/adr/0001-a.md"].superseded_by = "docs/adr/0002-b.md"' docs/.doc-index.json \
+    > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  _ar_run
+  assert_eq "No archive candidates." "$AR_OUT" "superseded_by with an Accepted text is not a status candidate"
+  _ar_doc docs/adr/0001-a.md "# A\n\n**Status**: Superseded\n"
+  _ar_run --json
+  assert_json_field "$AR_OUT" '[.candidates[].doc] | join(",")' "docs/adr/0001-a.md" \
+    "with the text Superseded it is"
+  assert_json_field "$AR_OUT" '.candidates[0].detail' "superseded by docs/adr/0002-b.md" \
+    "its detail names the successor"
+  teardown
+}
+
+test_archive_skips_archive_and_outside_docs() {
+  echo "test: archive never lists docs already under docs/archive/ or outside docs/"
+  setup
+  _ar_doc docs/archive/plans/x.md "---\nstatus: Completed\n---\n# X\n"
+  _ar_doc README.md "# Readme\n\n**Status**: Deprecated\n"
+  printf '%s\n' "docs/archive/plans/x.md::plan" "README.md::guide" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  "$DOC_TOOLS" deprecate-entry docs/archive/plans/x.md README.md >/dev/null 2>&1
+  _ar_run
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_eq "No archive candidates." "$AR_OUT" "neither is listed"
+  teardown
+}
+
+test_archive_missing_file_is_not_candidate() {
+  echo "test: archive does not list an indexed doc whose file is gone"
+  setup
+  _ar_doc docs/plans/m.md "---\nstatus: Completed\n---\n# M\n"
+  _ar_doc docs/plans/n.md "# N\n"
+  printf '%s\n' "docs/plans/m.md::plan" "docs/plans/n.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  "$DOC_TOOLS" deprecate-entry docs/plans/n.md >/dev/null 2>&1
+  rm -f docs/plans/m.md docs/plans/n.md
+  _ar_run
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_eq "No archive candidates." "$AR_OUT" "a missing doc is not a candidate, deprecated or not"
+  teardown
+}
+
+test_archive_config_overrides_type() {
+  echo "test: docs/archive/config.json replaces a type's phrases; the shared ones still apply"
+  setup
+  _ar_doc docs/plans/s.md "---\nstatus: Shipped\n---\n"
+  _ar_doc docs/plans/c.md "---\nstatus: Completed\n---\n"
+  _ar_doc docs/plans/d.md "---\nstatus: Deprecated\n---\n"
+  printf '%s\n' "docs/plans/s.md::plan" "docs/plans/c.md::plan" "docs/plans/d.md::plan" \
+    | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_doc docs/archive/config.json '{"terminal":{"plan":["shipped"]}}\n'
+  _ar_run --json
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$AR_OUT" '[.candidates[].doc] | sort | join(",")' "docs/plans/d.md,docs/plans/s.md" \
+    "Shipped (config) and Deprecated (shared) are candidates; Completed (a replaced default) is not"
+  _ar_doc docs/archive/config.json '[\n'
+  cp docs/.doc-index.json docs/.idx.before
+  _ar_run
+  assert_eq "1" "$AR_RC" "an invalid config exits 1"
+  assert_contains "$AR_OUT" "docs/archive/config.json" "and names the file"
+  assert_exit_code 0 "index bytes unchanged" cmp -s docs/.idx.before docs/.doc-index.json
+  _ar_doc docs/archive/config.json '{"terminal":{"plan":"shipped"}}\n'
+  _ar_run
+  assert_eq "1" "$AR_RC" "a phrase list that is not a list exits 1"
+  _ar_doc docs/archive/config.json '{"quiet_days":-1}\n'
+  _ar_run
+  assert_eq "1" "$AR_RC" "a negative quiet_days exits 1"
+  teardown
+}
+
+test_archive_json_shape() {
+  echo "test: archive --json gives each candidate's fields and a summary"
+  setup
+  _ar_doc docs/issues/a.md "---\nstatus: Resolved\n---\n# A\n"
+  echo "docs/issues/a.md::issue" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$AR_OUT" \
+    '.candidates[0] | (["doc","doc_type","reason","status","detail","dest"] - keys) | length' "0" \
+    "a candidate has doc, doc_type, reason, status, detail and dest"
+  assert_json_field "$AR_OUT" '.candidates[0] | [.doc, .doc_type, .reason, .status, .detail] | join("|")' \
+    "docs/issues/a.md|issue|status|Resolved|Resolved" "with their values"
+  assert_json_field "$AR_OUT" '.candidates[0] | [.last_change, .blocked, (.mentions | length)] | tostring' \
+    "[null,null,0]" "the fields later checks fill are present and empty"
+  assert_json_field "$AR_OUT" '.summary.status' "1" "summary.status counts it"
+  assert_json_field "$AR_OUT" '[.summary.quiet, .summary.blocked] | tostring' "[0,0]" "no quiet or blocked candidate"
+  teardown
+}
+
+test_archive_dest_mirrors_path() {
+  echo "test: archive's destination mirrors the path below docs/"
+  setup
+  _ar_doc docs/superpowers/plans/c.md "---\nstatus: Completed\n---\n# C\n"
+  echo "docs/superpowers/plans/c.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].dest' "docs/archive/superpowers/plans/c.md" "dest keeps the subpath"
+  _ar_run
+  assert_contains "$AR_OUT" "→ docs/archive/superpowers/plans/c.md" "the list shows it"
+  teardown
+}
+
+test_archive_usage() {
+  echo "test: archive's usage errors exit 2; --help exits 0"
+  setup
+  echo "docs/architecture.md::architecture" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json --apply
+  assert_eq "2" "$AR_RC" "--json with --apply exits 2"
+  _ar_run --quiet-days x
+  assert_eq "2" "$AR_RC" "--quiet-days x exits 2"
+  _ar_run --bogus
+  assert_eq "2" "$AR_RC" "an unknown option exits 2"
+  _ar_run docs/architecture.md
+  assert_eq "2" "$AR_RC" "a doc path without --apply exits 2"
+  _ar_run --quiet-days 0 --base origin/main
+  assert_eq "0" "$AR_RC" "--quiet-days 0 and --base are taken"
+  cd docs
+  _ar_run
+  assert_eq "2" "$AR_RC" "from a subdirectory exits 2"
+  cd ..
+  _ar_run --help
+  assert_eq "0" "$AR_RC" "--help exits 0"
+  assert_contains "$AR_OUT" "--apply [<doc>...]" "--help shows the apply form"
+  teardown
+}
+
 run_tests() {
   echo "=== doc-tools.sh test suite ==="
   echo ""
@@ -10255,6 +10517,20 @@ run_tests() {
   test_undeprecate_entry_lifts_a_deprecation
   test_undeprecate_entry_clear_superseded_by
   test_undeprecate_entry_reports_unknown_and_missing
+  test_archive_lists_nothing_by_default_and_writes_nothing
+  test_archive_status_front_matter_and_bold
+  test_archive_status_window_and_fences
+  test_archive_status_template_line_is_draft
+  test_archive_plan_implemented_is_terminal
+  test_archive_crlf_status
+  test_archive_index_deprecated_is_status
+  test_archive_superseded_by_alone_is_not_status
+  test_archive_skips_archive_and_outside_docs
+  test_archive_missing_file_is_not_candidate
+  test_archive_config_overrides_type
+  test_archive_json_shape
+  test_archive_dest_mirrors_path
+  test_archive_usage
   test_i3_set_code_refs_edits_in_place
   test_i3_set_code_refs_on_a_legacy_entry
   test_i3_set_code_refs_added_ref_never_masks_commits_behind

@@ -2231,6 +2231,27 @@ move-entry|cmd_move_entry|repo|stdin
   pair per line (blank lines skipped, a trailing CR removed), taken as one
   simultaneous rename, so a path one pair vacates may be another's target.
   Every pair is checked first; one bad pair writes nothing (exit 1).
+archive|cmd_archive|repo|apply json base= quiet-days=
+  [--json | --apply [<doc>...]] [--base <ref>] [--quiet-days <N>]
+  List indexed docs under docs/ (not docs/archive/) that are ready for
+  docs/archive/; without --apply it writes nothing and exits 0 whether or
+  not there are candidates. A doc is a status candidate when its entry is
+  deprecated in the index, or when its status text is terminal for its
+  doc_type. The status text is front matter "status:", else the first
+  "**Status**:" / "**Status:**" line within 20 lines after the front
+  matter, outside fenced blocks (doc-search's rule). It is terminal when
+  it starts with one of its type's phrases followed by a non-word
+  character: every type takes deprecated, superseded and archived; adr
+  adds rejected, withdrawn; design-spec rejected, abandoned, withdrawn;
+  plan completed, complete, done, finished, implemented, abandoned,
+  cancelled, canceled; audit completed, done, closed; issue fixed,
+  resolved, done, completed, closed, obsolete, won't fix, wontfix,
+  wont-fix, not planned. A superseded_by alone is not enough. The
+  optional docs/archive/config.json, {"terminal": {"<type>": [phrases]},
+  "quiet_days": N}, replaces a listed type's phrases (the shared ones
+  always apply); an invalid one exits 1. A candidate's destination is
+  docs/archive/ plus its path below docs/. --json prints the list as
+  JSON. --json with --apply is a usage error.
 set-code-refs|cmd_set_code_refs|repo|refs= stdin null
   <doc_path> --refs <ref>[,<ref>...] | --stdin [--null] < batch
   Replace an indexed doc's code_refs in place (--refs '' leaves none); the
@@ -6507,6 +6528,280 @@ cmd_undeprecate_entry() {
   if [ "$unknown" -gt 0 ]; then
     echo "$unknown $([ "$unknown" -eq 1 ] && echo path was || echo paths were) not in the index (see above)." >&2
     exit 1
+  fi
+}
+
+# --- archive -------------------------------------------------------------------
+#
+# Docs ready for docs/archive/ (design: docs/superpowers/specs/
+# 2026-12-08-archive-verb-design.md). The list is one JSON object, built by
+# _archive_candidates_json; the text list is rendered from it.
+
+# The terminal phrases per doc_type (design: "Terminal phrases per doc
+# type"). "*" applies to every type, an untyped entry included.
+_ARCHIVE_DEFAULT_PHRASES='{"*":["deprecated","superseded","archived"],
+"adr":["rejected","withdrawn"],
+"spec":[],
+"design-spec":["rejected","abandoned","withdrawn"],
+"plan":["completed","complete","done","finished","implemented","abandoned","cancelled","canceled"],
+"audit":["completed","done","closed"],
+"issue":["fixed","resolved","done","completed","closed","obsolete","won'"'"'t fix","wontfix","wont-fix","not planned"]}'
+
+_ARCHIVE_CONFIG="docs/archive/config.json"
+
+# The status text of each doc on the command line, one "<argi>\t<text>" line
+# per doc that has one (<argi> is the doc's ARGV index; the text keeps its
+# case, past its opening markup). The same rule as doc-search's corpus.py
+# (_front_matter, _parse_head, _BOLD_STATUS, STATUS_SCAN_LINES = 20):
+#   - front matter is a leading "---" line closed by "---" or "..."; an
+#     unclosed one is no front matter, and its lines are body lines;
+#   - its first "status:" key with a usable value (non-empty, not starting
+#     with one of [{|>&*!; quotes and a " #" comment taken off) is the status
+#     when that value starts with a letter past its markup;
+#   - otherwise the first "**Status:**" / "**Status**:" line (after any list
+#     or quote markers) among the 20 lines after the front matter, outside
+#     fenced blocks, whose text starts with a letter past its markup.
+# A CR at a line's end and a UTF-8 BOM are dropped. Run under LC_ALL=C,
+# after _AWK_FENCE (defined further down, so it is joined at the call).
+# shellcheck disable=SC2016  # awk program, not shell expansion
+_AWK_ARCHIVE_STATUS='
+function ar_rstrip(s) { sub(/[[:space:]]+$/, "", s); return s }
+# The text past its opening markup: blanks, * _ ` [ ( and list or quote
+# markers. "" when what is left does not start with a letter.
+function ar_norm(s,    c, go) {
+  go = 1
+  while (go) {
+    go = 0
+    sub(/^[[:space:]]+/, "", s)
+    c = substr(s, 1, 1)
+    if (c != "" && index("*_`([", c)) { s = substr(s, 2); go = 1 }
+    else if (c != "" && index("-+>", c) && (length(s) == 1 || substr(s, 2, 1) ~ /[[:space:]]/)) {
+      s = substr(s, 2); go = 1
+    }
+  }
+  s = ar_rstrip(s)
+  if (substr(s, 1, 1) !~ /[A-Za-z]/) return ""
+  return s
+}
+function ar_emit(t) { print argi "\t" t; done = 1 }
+# One body line; rel is its index past the front matter.
+function ar_body(s,    t, r, lt) {
+  if (done) return
+  if (rel++ >= 20) { done = 1; return }
+  if (blk_fence(s)) return
+  if (fence_c != "") return
+  t = s
+  sub(/^[[:space:]]+/, "", t)
+  while (index("-*+>", substr(t, 1, 1)) && substr(t, 1, 1) != "" && substr(t, 2, 1) ~ /[[:space:]]/) {
+    t = substr(t, 2); sub(/^[[:space:]]+/, "", t)
+  }
+  lt = tolower(t)
+  if (substr(lt, 1, 8) != "**status") return
+  r = substr(t, 9)
+  if (substr(r, 1, 3) == ":**") r = substr(r, 4)
+  else if (substr(r, 1, 2) == "**") {
+    r = substr(r, 3); sub(/^[[:space:]]+/, "", r)
+    if (substr(r, 1, 1) != ":") return
+    r = substr(r, 2)
+  } else return
+  r = ar_norm(r)
+  if (r != "") ar_emit(r)
+}
+# A front-matter line: the first status key with a usable value.
+function ar_fm(s,    v, q, k) {
+  if (fm_seen) return
+  if (tolower(s) !~ /^status[ \t]*:/) return
+  v = substr(s, index(s, ":") + 1)
+  sub(/^[[:space:]]+/, "", v); v = ar_rstrip(v)
+  q = substr(v, 1, 1)
+  if (q == "\"" || q == "'\''") {
+    k = index(substr(v, 2), q)
+    v = (k ? substr(v, 2, k - 1) : substr(v, 2))
+  } else {
+    k = match(v, /[ \t]+#/)
+    if (k) v = substr(v, 1, k - 1)
+    v = ar_rstrip(v)
+  }
+  sub(/^[[:space:]]+/, "", v); v = ar_rstrip(v)
+  if (v == "" || index("[{|>&*!", substr(v, 1, 1))) return
+  fm_seen = 1; fm = v
+}
+# The end of a file: an unclosed front matter is read again as body lines.
+function ar_finish(    i) {
+  if (!open) return
+  open = 0
+  if (done || st != 1) return
+  fence_c = ""; fence_n = 0; rel = 0
+  ar_body("---")
+  for (i = 1; i <= nbuf; i++) ar_body(buf[i])
+}
+FNR == 1 {
+  ar_finish()
+  argi++
+  while (argi < ARGC && ARGV[argi] != FILENAME) argi++
+  open = 1; st = 0; done = 0; rel = 0; nbuf = 0; fm_seen = 0; fm = ""
+  fence_c = ""; fence_n = 0
+}
+{
+  s = $0
+  sub(/\r$/, "", s)
+  if (FNR == 1 && substr(s, 1, 3) == "\357\273\277") s = substr(s, 4)
+  if (done) next
+  if (st == 0) {
+    st = 2
+    if (ar_rstrip(s) == "---") { st = 1; next }
+  }
+  if (st == 1) {
+    if (ar_rstrip(s) == "---" || ar_rstrip(s) == "...") {
+      st = 2
+      if (fm_seen) { v = ar_norm(fm); if (v != "") ar_emit(v) }
+      next
+    }
+    if (FNR <= 20) buf[++nbuf] = s
+    ar_fm(s)
+    next
+  }
+  ar_body(s)
+}
+END { ar_finish() }
+'
+
+# Merge docs/archive/config.json ($cfg, or null) over the default phrases:
+# {"<type>": [phrases]}, "*" the shared ones. A type the config lists
+# replaces that type's defaults; its "*" adds to the shared ones.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ARCHIVE_PHRASES='($cfg.terminal // {} | with_entries(.value |= map(ascii_downcase))) as $t
+  | $defaults + $t
+  | .["*"] = ($defaults["*"] + ($t["*"] // []) | unique)'
+
+# What is wrong with the config (one JSON value, slurped), or "".
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ARCHIVE_CONFIG_CHECK='def phrases: type == "array" and all(.[]; type == "string" and length > 0);
+  if length != 1 then "expected one JSON object"
+  else .[0]
+    | if type != "object" then "expected one JSON object"
+      elif has("terminal") and (.terminal | type) != "object" then "terminal must be an object of phrase lists"
+      elif has("terminal") and (.terminal | to_entries | any(.[]; .value | phrases | not))
+        then "each terminal type must map to a list of non-empty strings"
+      elif has("quiet_days") and ((.quiet_days | type) != "number" or .quiet_days < 0
+             or .quiet_days != (.quiet_days | floor))
+        then "quiet_days must be a whole number"
+      else "" end
+  end'
+
+# The candidates, from the index ($idx, slurped), the docs on disk in awk
+# order ($keys, NUL-separated), their status texts ($st, the awk output) and
+# the phrases. Each candidate carries every field of the --json shape; the
+# ones later checks fill start empty.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ARCHIVE_CANDIDATES='def phrase_hit($s; $p):
+    ($s | startswith($p))
+    and (($s | length) == ($p | length) or ($s[($p | length):] | test("^[^A-Za-z0-9_]")));
+  def terminal($s; $t):
+    [($phrases["*"] + (if $t != null then ($phrases[$t] // []) else [] end))[]
+     | select(phrase_hit($s; .))] | length > 0;
+  ($keys | split("\u0000") | map(select(. != ""))) as $ks
+  | (reduce ($st | split("\n")[] | select(. != "") | split("\t")) as $r
+       ({}; .[$ks[($r[0] | tonumber) - 1]] = ($r[1:] | join("\t")))) as $status
+  | $idx[0].docs as $docs
+  | [ $ks[] as $k | $docs[$k] as $e | select(($e | type) == "object")
+      | (if ($e.doc_type | type) == "string" and $e.doc_type != "" then $e.doc_type else null end) as $t
+      | ($status[$k] // null) as $text
+      | ($text != null and terminal($text | ascii_downcase; $t)) as $hit
+      | (if $e.status == "deprecated" then "deprecated in index"
+         elif $hit and ($e.superseded_by | type) == "string" and $e.superseded_by != ""
+           then "superseded by " + $e.superseded_by
+         elif $hit then $text
+         else null end) as $detail
+      | select($detail != null)
+      | {doc: $k, doc_type: $t, reason: "status", status: $text, detail: $detail,
+         dest: ("docs/archive/" + $k[5:]), last_change: null, blocked: null, mentions: []} ]
+  | {candidates: ., summary: {status: (map(select(.reason == "status")) | length),
+                              quiet: (map(select(.reason == "quiet")) | length),
+                              blocked: (map(select(.blocked != null)) | length)}}'
+
+# The text list (design: "List output"), from the --json object.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ARCHIVE_TEXT='def pad($n): . + (" " * ($n - length));
+  def rows: (map(.doc | length) | max) as $w1 | (map(.doc_type // "—" | length) | max) as $w2
+    | .[] | "  " + (.doc | pad($w1)) + "  " + ((.doc_type // "—") | pad($w2)) + "  "
+            + .detail + " → " + .dest;
+  (.candidates | map(select(.reason == "status"))) as $s
+  | if (.candidates | length) == 0 then "No archive candidates."
+    else (["Archive candidates"]
+          + (if ($s | length) > 0
+             then ["", "By status (\($s | length)) — `archive --apply` moves these:"] + [$s | rows]
+             else [] end))
+         | join("\n")
+    end'
+
+# Print the candidate list as JSON (the --json shape) on stdout. Call in the
+# main shell: it exits 1 on an invalid config or index.
+_archive_candidates_json() {
+  local cfg_json="null" why
+  if [ -e "$_ARCHIVE_CONFIG" ]; then
+    why=$(jq -r -s "$_JQ_ARCHIVE_CONFIG_CHECK" "$_ARCHIVE_CONFIG" 2>/dev/null) || why="not valid JSON"
+    if [ -n "$why" ]; then
+      echo "ERROR: $_ARCHIVE_CONFIG: $why. Nothing was written." >&2
+      exit 1
+    fi
+    cfg_json=$(jq -c . "$_ARCHIVE_CONFIG") || _die "cannot read $_ARCHIVE_CONFIG"
+  fi
+  local phrases
+  phrases=$(jq -cn --argjson defaults "$_ARCHIVE_DEFAULT_PHRASES" --argjson cfg "$cfg_json" \
+    "$_JQ_ARCHIVE_PHRASES") || _die "cannot merge $_ARCHIVE_CONFIG"
+
+  _scratch_init
+  local snap keyfile="$_SCRATCH/archive-keys" stfile="$_SCRATCH/archive-status"
+  snap=$(_index_load) || exit 1
+  # The keys that can be candidates: under docs/, not under docs/archive/,
+  # and plain relative paths (no empty, "." or ".." segment, no NUL).
+  local k present=() files=()
+  jq -j '.docs | keys_unsorted[]
+      | select(startswith("docs/") and (startswith("docs/archive/") | not)
+               and (index("\u0000") == null)
+               and (split("/") | all(.[]; . != "" and . != "." and . != "..")))
+      | . + "\u0000"' "$snap" > "$keyfile" || _die "cannot read $INDEX_FILE"
+  # A doc whose file is gone is no candidate. "./" keeps a doc named like
+  # "x=1.md" from being an awk assignment.
+  while IFS= read -r -d '' k; do
+    [ -f "$k" ] || continue
+    present+=("$k")
+    files+=("./$k")
+  done < "$keyfile"
+  : > "$keyfile"
+  : > "$stfile"
+  if [ ${#files[@]} -gt 0 ]; then
+    printf '%s\0' "${present[@]}" > "$keyfile"
+    LC_ALL=C awk "$_AWK_FENCE$_AWK_ARCHIVE_STATUS" "${files[@]}" > "$stfile" \
+      || _die "cannot read the docs' status lines"
+  fi
+  jq -n --slurpfile idx "$snap" --rawfile keys "$keyfile" --rawfile st "$stfile" \
+    --argjson phrases "$phrases" "$_JQ_ARCHIVE_CANDIDATES" || _die "cannot list the archive candidates"
+}
+
+cmd_archive() {
+  if _opt_seen json && _opt_seen apply; then
+    _usage_error archive "--json lists only; it cannot be combined with --apply"
+  fi
+  if _opt_seen quiet-days; then
+    case "${_OPT_quiet_days:-}" in
+      ''|*[!0-9]*) _usage_error archive "--quiet-days takes a whole number of days (got '${_OPT_quiet_days:-}')" ;;
+    esac
+  fi
+  if _opt_seen apply; then
+    echo "archive: --apply not implemented" >&2
+    exit 1
+  fi
+  [ $# -eq 0 ] || _usage_error archive "doc paths are taken only with --apply"
+
+  _scratch_init
+  local list="$_SCRATCH/archive.json"
+  _archive_candidates_json > "$list"
+  if _opt_seen json; then
+    cat "$list"
+  else
+    jq -r "$_JQ_ARCHIVE_TEXT" "$list" || _die "cannot render the archive list"
   fi
 }
 
