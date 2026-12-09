@@ -69,7 +69,8 @@
 #
 # Exit codes: 0 nothing changed, committed (and pushed), --check-only passed,
 # superseded (without --superseded-fails), or the branch is gone; 1 HEAD
-# moved during the agent step, a path outside the allowed set changed, a
+# moved during the agent step, an index entry's attested stamp was added or
+# changed (an unattended run never attests), a path outside the allowed set changed, a
 # superseded run under --superseded-fails, or git/gh failed (nothing is
 # committed on a refusal); 2 bad usage.
 #
@@ -218,6 +219,34 @@ head=$(g rev-parse --verify HEAD 2>/dev/null) || err "no checkout here (git rev-
 expected=$(g rev-parse --verify --quiet "$EXPECTED_HEAD^{commit}") || expected="$EXPECTED_HEAD"
 [ "$head" = "$expected" ] \
   || err "HEAD is $head, not $EXPECTED_HEAD where the agent started: a commit was made during the agent step. Nothing was committed or pushed."
+
+# An unattended agent never attests: an index entry whose attested object is
+# new or changed against HEAD's (written by update-index or by hand) refuses
+# the commit. A removed one is fine (an edit drops it). Plain jq, no validity
+# rule: an inert object added is refused too.
+INDEX_PATH=docs/.doc-index.json
+if [ -e "$INDEX_PATH" ]; then
+  if g cat-file -e "HEAD:$INDEX_PATH" 2>/dev/null; then
+    g show "HEAD:$INDEX_PATH" > "$TMP/head-index.json" || err "cannot read $INDEX_PATH at HEAD"
+  else
+    printf '{}\n' > "$TMP/head-index.json"
+  fi
+  # shellcheck disable=SC2016  # jq program
+  stamped=$(jq -r -n --slurpfile h "$TMP/head-index.json" --slurpfile w "$INDEX_PATH" '
+    def docs($x): ($x[0] // {}) | (if type == "object" then .docs else null end)
+                  | if type == "object" then . else {} end;
+    def att($e): if ($e | type) == "object" then $e.attested else null end;
+    docs($h) as $H
+    | docs($w) | to_entries[]
+    | select(att(.value) != null and att(.value) != att($H[.key]))
+    | .key | gsub("[\u0000-\u001f]"; "?")') \
+    || err "cannot read $INDEX_PATH to check it for attested stamps. Nothing was committed or pushed."
+  if [ -n "$stamped" ]; then
+    echo "::error::doc-superpowers: the agent added or changed an attested stamp; an unattended run never attests (a human records why a doc is still true). Nothing was committed or pushed:"
+    printf '%s\n' "$stamped" | sed 's/^/  /'
+    exit 1
+  fi
+fi
 
 NL=$'\n'
 KEYS=""

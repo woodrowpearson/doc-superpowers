@@ -4,7 +4,8 @@
 #
 # Checks the indexed docs whose code this PR changes, and the indexed docs it
 # deletes. One PR comment (found again by its hidden marker) lists the stale
-# and missing ones, and is updated — to "none" too — on every push. Under
+# and missing ones, and the attested and unexplained stamps the PR brings
+# (report only), and is updated — to "none" too — on every push. Under
 # DOC_SUPERPOWERS_STRICT=1 docs out of date fail the check. A check that
 # cannot run is never "0 stale": a ::warning::, or an ::error:: under STRICT.
 
@@ -60,11 +61,36 @@ jobs:
             const marker = '<!-- doc-superpowers:freshness-report -->';
             const bot = 'github-actions[bot]';
             let count = 0;
+            let stamps = 0;
             let lines;
+            // Reasons and refs are untrusted text: each goes in an inline code
+            // span, one line, its backticks replaced, never in a table cell,
+            // so no |, HTML, @mention or #ref in it renders.
+            const code = (s) => '`' + (String(s ?? '').replace(/[`\r\n\t]/g, (c) => (c === '`' ? "'" : ' ')) || ' ') + '`';
+            const refsOf = (item) => (item.refs || []).map((r) => code(r.ref)).join(', ') || 'none';
             if (process.env.STATUS === 'ok') {
               const report = JSON.parse(fs.readFileSync(process.env.REPORT, 'utf8'));
               const { stale, missing } = report.summary;
               count = stale + missing;
+              const attested = Array.isArray(report.attested) ? report.attested : [];
+              const unexplained = Array.isArray(report.unexplained) ? report.unexplained : [];
+              const stampLines = [];
+              if (attested.length > 0) {
+                stampLines.push('', `### Attested in this change (${attested.length})`, '',
+                  'Docs stamped current with a stated reason (their code moved, their text did not). A reason is not a verification: disagree in review.', '',
+                  ...attested.slice(0, 50).map((a) => `- ${code(a.doc)}: reason ${code(a.reason)}; refs ${refsOf(a)}`),
+                  ...(attested.length > 50 ? [`- …and ${attested.length - 50} more: see the job log.`] : []));
+              }
+              if (unexplained.length > 0) {
+                stampLines.push('', `### Unexplained stamps (${unexplained.length})`, '',
+                  'Docs re-stamped current with their code moved, their text unchanged, and no reason recorded.', '',
+                  ...unexplained.slice(0, 50).map((u) => `- ${code(u.doc)}: refs ${refsOf(u)}`),
+                  ...(unexplained.length > 50 ? [`- …and ${unexplained.length - 50} more: see the job log.`] : []));
+              }
+              if (typeof report.attested_error === 'string') {
+                stampLines.push('', `Attested stamps: could not run: ${code(report.attested_error)}`);
+              }
+              stamps = attested.length + unexplained.length + (typeof report.attested_error === 'string' ? 1 : 0);
               if (count === 0) {
                 lines = ['No stale or missing docs for the code this PR changes.'];
               } else {
@@ -83,6 +109,7 @@ jobs:
                   'Run `/doc-superpowers update` to refresh these docs.',
                 ];
               }
+              lines.push(...stampLines);
             } else {
               lines = ['The freshness check could not run, so no doc here is known to be current. See the job log.'];
             }
@@ -98,6 +125,6 @@ jobs:
               && ((c.body || '').includes(marker) || (c.body || '').startsWith('## Doc Freshness Report')));
             if (existing) {
               await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
-            } else if (count > 0 || process.env.STATUS !== 'ok') {
+            } else if (count > 0 || stamps > 0 || process.env.STATUS !== 'ok') {
               await github.rest.issues.createComment({ owner, repo, issue_number, body });
             }

@@ -704,6 +704,23 @@ done
 _resp=$(awk '/^  respond:/ { r = 1; next } /^  [a-z][a-z-]*:$/ { r = 0 } r && /--allowedTools/' "$CI/doc-review-pr.yml")
 assert_true "doc-review-pr's respond job has one --allowedTools line" test "$(grep -c . <<<"$_resp")" -eq 1
 assert_not_contains "$_resp" 'Bash(jq:' "doc-review-pr's tag-mode respond job is not granted jq (F1)"
+# review-pr runs the attested verb: the review job grants it, the respond job
+# (no review-pr) does not. doc-pr-full-cycle's doc-tools.sh:* covers it.
+_rev=$(awk '/^  respond:/ { r = 1; next } /^  [a-z][a-z-]*:$/ { r = 0 } !r && /--allowedTools/' "$CI/doc-review-pr.yml")
+assert_contains "$_rev" 'Bash(.github/scripts/doc-tools.sh attested:*)' \
+  "doc-review-pr's review job grants the attested verb (review-pr lists attested stamps)"
+assert_not_contains "$_resp" 'doc-tools.sh attested' "…its respond job does not"
+assert_contains "$(grep -F -- '--allowedTools' "$CI/doc-pr-full-cycle.yml")" 'Bash(.github/scripts/doc-tools.sh:*)' \
+  "doc-pr-full-cycle's doc-tools.sh:* grant covers the attested verb"
+# The unattended templates that run update never re-stamp a doc on their own:
+# they list for a human the docs that are unchanged but still true.
+for _wf in doc-audit-update doc-pr-full-cycle; do
+  _flat=$(tr -s ' \n' '  ' < "$CI/$_wf.yml")
+  assert_contains "$_flat" "List for a human the docs that are unchanged but still true; never edit a doc only to re-stamp it." \
+    "$_wf: the prompt lists unchanged-but-true docs for a human"
+  assert_not_contains "$_flat" "update-index only on a doc you have checked against its code" \
+    "$_wf: …and no longer tells the agent to re-stamp a doc it checked"
+done
 
 echo "--- I-11: spec lifecycle ---"
 _plan=$(_section "$ACTIONS" '### Plan Phase')

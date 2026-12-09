@@ -4757,10 +4757,16 @@ test_index_resolve_recomputes_cite_lines() {
   _ir_cite_side main "$IR_MAIN_CODE" "$(_ir_doc 5-7 14)" 2026-11-10T00:00:00Z
   head=$(git -C "$IR_REMOTE" rev-parse refs/heads/topic)
   _ir_pr 5 topic false
-  rc=0; _ir_run "$out" || rc=$?
+  # As in Actions (GITHUB_ACTIONS, CI): the merged code moved docs/a.md's
+  # ref and its text changed with the cites, so the re-record is an edit and
+  # needs no reason (update-index's CI gate never attests).
+  rc=0; _ir_run "$out" GITHUB_ACTIONS=true CI=true || rc=$?
   assert_eq "0" "$rc" "exit 0 ($(tail -n 3 "$out.log" | tr '\n' ' '))"
+  assert_not_contains "$(cat "$out.log")" "unchanged-because" "the cite re-record asks for no reason"
   assert_contains "$(grep 'PR #5' "$out.log")" "merged" "PR #5 is merged"
   tip=$(git -C "$IR_REMOTE" rev-parse refs/heads/topic)
+  assert_eq "null" "$(git -C "$IR_REMOTE" show "$tip:docs/.doc-index.json" | jq -c '.docs["docs/a.md"].attested')" \
+    "the re-recorded entry carries no attested stamp"
   assert_eq "$head" "$(git -C "$IR_REMOTE" rev-parse "$tip^1")" "the merge's first parent is the head (pushed with the lease)"
   assert_eq "$(git -C "$IR_REMOTE" rev-parse refs/heads/main)" "$(git -C "$IR_REMOTE" rev-parse "$tip^2")" "…its second parent the base"
   assert_eq "$(_ir_doc 8-10 17)" "$(git -C "$IR_REMOTE" show "$tip:docs/a.md")" "docs/a.md cites the merged lines"
@@ -5668,5 +5674,242 @@ test_archive_report_no_workflow_command_from_doc_text
 test_archive_report_real_verb
 test_schedule_archive_step
 test_schedule_issue_body_archive_section
+
+# ============================================================================
+# Attested stamps: the PR check and its comment list them; an unattended
+# run never commits one
+# ============================================================================
+echo
+echo "=== Attested stamps in CI ==="
+
+# The invented reason the fixtures attest with: a backtick, a pipe, HTML, an
+# @mention and a #ref, none of which may render in the PR comment.
+ATT_REASON='a`b|<x>@u #1'
+
+# attested_repo: the CI tier installed; docs/a.md cites src/, docs/c.md
+# lib/, docs/p.md src/, all verified at the base (last_verified set back to
+# 2026-01-01 so a stamp at the head differs). The head moves src/ and lib/:
+# docs/a.md is attested with ATT_REASON, docs/c.md stamped by hand (an
+# attestation written, then deleted: an unexplained stamp), docs/p.md
+# edited and re-recorded. Nothing is stale. SHAs in .git/fx-base, fx-head.
+attested_repo() {
+  local dir
+  dir=$(installed_repo --ci) || return 1
+  (
+    cd "$dir" || exit 1
+    dt() { PATH="$BASH_PATH" .github/scripts/doc-tools.sh "$@"; }
+    mkdir -p docs src lib
+    echo a > src/a.js
+    echo b > lib/b.js
+    echo '# A' > docs/a.md
+    echo '# C' > docs/c.md
+    echo '# P' > docs/p.md
+    git add -A && git commit -q -m "base files"
+    printf 'docs/a.md:src/:arch\ndocs/c.md:lib/:arch\ndocs/p.md:src/:arch\n' | dt build-index >/dev/null 2>&1
+    dt update-index docs/a.md docs/c.md docs/p.md >/dev/null 2>&1
+    jq '.docs[].last_verified = "2026-01-01T00:00:00Z"' docs/.doc-index.json > docs/.x && mv docs/.x docs/.doc-index.json
+    git add -A && git commit -q -m "base"
+    git rev-parse HEAD > .git/fx-base
+    echo a2 > src/a.js
+    echo b2 > lib/b.js
+    echo '# P2' > docs/p.md
+    git add -A && git commit -q -m "code moves"
+    dt update-index docs/a.md --unchanged-because "$ATT_REASON" >/dev/null 2>&1 || exit 1
+    dt update-index docs/c.md --unchanged-because "temporary" >/dev/null 2>&1 || exit 1
+    jq 'del(.docs["docs/c.md"].attested)' docs/.doc-index.json > docs/.x && mv docs/.x docs/.doc-index.json
+    dt update-index docs/p.md >/dev/null 2>&1 || exit 1
+    git add -A && git commit -q -m "head"
+    git rev-parse HEAD > .git/fx-head
+  ) || return 1
+  printf '%s' "$dir"
+}
+
+test_freshness_gate_lists_attested_stamps() {
+  echo "Test: freshness-check.sh gate — the report carries attested and unexplained (none, some, the verb failing); they never change the exit code, strict or not"
+  local repo out rc rng report log
+  repo=$(attested_repo) || { assert_true "attested fixture" false; return 0; }
+  out="$(harness_mktemp_d step)/out"
+  rng="$(cat "$repo/.git/fx-base")...$(cat "$repo/.git/fx-head")"
+
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0|ok|0" "$rc|$(_out "$out" status)|$(_out "$out" count)" \
+    "strict, attestations and no stale doc: exits 0 (attested stamps are report-only)"
+  report=$(_out "$out" report)
+  assert_eq "docs/a.md" "$(jq -r '[.attested[].doc] | join(",")' "$report" 2>/dev/null)" "report.attested: the attested doc"
+  assert_eq "$ATT_REASON" "$(jq -r '.attested[0].reason' "$report" 2>/dev/null)" "…with its reason"
+  assert_eq "src/" "$(jq -r '[.attested[0].refs[].ref] | join(",")' "$report" 2>/dev/null)" "…and its refs"
+  assert_eq "docs/c.md" "$(jq -r '[.unexplained[].doc] | join(",")' "$report" 2>/dev/null)" \
+    "report.unexplained: the hand stamp (the edited doc is in neither list)"
+  assert_eq "false" "$(jq -r 'has("attested_error")' "$report" 2>/dev/null)" "no attested_error when the verb ran"
+  log=$(cat "$out.log")
+  assert_contains "$log" "Attested in this change" "the log has an Attested in this change section"
+  assert_contains "$log" "docs/a.md: reason \"a\`b|<x>@u #1\"" "…the reason JSON-quoted after the doc"
+  assert_contains "$log" "Unexplained stamps" "…and an Unexplained stamps section"
+  assert_eq "" "$(grep -n '^[[:space:]]*::' "$out.log" | grep -v '::notice::' || true)" "no line of the log is a workflow command"
+
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=0 -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0|ok|1|1" "$rc|$(_out "$out" status)|$(jq '.attested | length' "$(_out "$out" report)")|$(jq '.unexplained | length' "$(_out "$out" report)")" \
+    "report mode: the same lists, exit 0"
+
+  # None: a range that brings no stamp.
+  rc=0
+  run_installed "$repo" "$out" RANGE="$(cat "$repo/.git/fx-base")...$(cat "$repo/.git/fx-base")" DOC_SUPERPOWERS_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  report=$(_out "$out" report)
+  assert_eq "0|[]|[]" "$rc|$(jq -c '.attested' "$report")|$(jq -c '.unexplained' "$report")" "none: two empty arrays, exit 0"
+  assert_not_contains "$(cat "$out.log")" "Attested in this change" "none: no Attested section in the log"
+  assert_not_contains "$(cat "$out.log")" "Unexplained stamps" "none: no Unexplained section"
+
+  # The verb failing: the arrays absent, attested_error one line, the verdict unchanged.
+  local wrap
+  wrap="$(harness_mktemp_d wrap)/doc-tools.sh"
+  # shellcheck disable=SC2016  # the wrapper's own expansions
+  printf '#!/bin/sh\n[ "$1" = attested ] && { echo "ERROR: attested: invented failure" >&2; exit 1; }\nexec "%s/.github/scripts/doc-tools.sh" "$@"\n' "$repo" > "$wrap"
+  chmod +x "$wrap"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=1 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
+  report=$(_out "$out" report)
+  assert_eq "0|ok|0" "$rc|$(_out "$out" status)|$(_out "$out" count)" "the verb failing, strict: the freshness verdict is unchanged (exit 0)"
+  assert_eq "false|false" "$(jq -r '"\(has("attested"))|\(has("unexplained"))"' "$report")" "…the arrays are absent"
+  assert_eq "ERROR: attested: invented failure" "$(jq -r '.attested_error' "$report")" "…attested_error holds its one line"
+  assert_contains "$(cat "$out.log")" "Attested stamps: could not run: ERROR: attested: invented failure" "…and the log says it could not run"
+
+  # Audit and scope modes run no attested verb.
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" -- "$FRESHNESS" scope || rc=$?
+  assert_eq "0|false" "$rc|$(jq -r 'has("attested") or has("attested_error")' "$(_out "$out" report)")" "scope mode: no attested lists"
+}
+
+test_freshness_strict_error_offers_both_ways() {
+  echo "Test: freshness-check.sh gate, strict — the ::error:: offers an update or a recorded reason, not a bare update-index"
+  local repo out rc rng log
+  repo=$(freshness_repo) || { assert_true "freshness fixture" false; return 0; }
+  out="$(harness_mktemp_d step)/out"
+  rng="$(cat "$repo/.git/fx-base")...$(cat "$repo/.git/fx-head")"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  log=$(grep '::error::' "$out.log" || true)
+  assert_eq "1" "$rc" "strict with stale docs: exits 1"
+  assert_contains "$log" '--unchanged-because "<why>"' "the error offers --unchanged-because for a doc read and still true"
+  assert_contains "$log" "/doc-superpowers update" "…and the update"
+  assert_not_contains "$log" "re-verify with doc-tools.sh update-index" "…never a bare update-index re-verify as the fix"
+}
+
+# pr_comment <dir> [ENV=value…]: run doc-freshness-pr.yml's "Comment on PR"
+# script under node, github/context mocked (no comment yet); prints the body
+# it creates, or <no comment>.
+pr_comment() {
+  local dir="$1"
+  shift
+  _yaml_json "$TEMPLATE_DIR/doc-freshness-pr.yml" \
+    | jq -r '.jobs[].steps[] | select(.name == "Comment on PR") | .with.script' > "$dir/script.js"
+  cat > "$dir/run.js" <<'JS'
+const fs = require('fs');
+const body = fs.readFileSync(process.argv[2], 'utf8');
+let created = null;
+const github = {
+  paginate: async () => [],
+  rest: { issues: { listComments: () => {}, updateComment: async (o) => { created = o.body; }, createComment: async (o) => { created = o.body; } } },
+};
+const context = { repo: { owner: 'o', repo: 'r' }, issue: { number: 7 } };
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+new AsyncFunction('require', 'github', 'context', 'process', body)(require, github, context, process)
+  .then(() => { process.stdout.write(created === null ? '<no comment>' : created); })
+  .catch((e) => { console.error(e); process.exit(1); });
+JS
+  env "$@" node "$dir/run.js" "$dir/script.js"
+}
+
+test_pr_comment_lists_attested_stamps() {
+  echo "Test: doc-freshness-pr.yml's comment — created when only attested or unexplained is non-empty; a reason is one list item in a code span, its backtick replaced, never a table row"
+  yaml_unavailable "pr_comment_lists_attested_stamps" && return 0
+  node_unavailable "pr_comment_lists_attested_stamps" && return 0
+  local dir body item
+  dir=$(harness_mktemp_d pr-comment)
+  printf '%s' '{"summary":{"stale":0,"missing":0,"affected":1},"docs":{},"attested":[],"unexplained":[]}' > "$dir/none.json"
+  body=$(pr_comment "$dir" STATUS=ok REPORT="$dir/none.json") || true
+  assert_eq "<no comment>" "$body" "nothing stale and no stamp: no comment created"
+
+  jq -n --arg r "$ATT_REASON" '{summary: {stale: 0, missing: 0, affected: 1}, docs: {},
+    attested: [{doc: "docs/a.md", doc_type: "architecture", reason: $r, at: "2026-12-05T10:00:00Z",
+                refs: [{ref: "src/", from: "1111111111111111111111111111111111111111", to: "2222222222222222222222222222222222222222"}]}],
+    unexplained: []}' > "$dir/att.json"
+  body=$(pr_comment "$dir" STATUS=ok REPORT="$dir/att.json") || true
+  assert_contains "$body" "<!-- doc-superpowers:freshness-report -->" "only attested non-empty: a comment is created"
+  assert_contains "$body" "Attested in this change" "…with an Attested section"
+  item=$(grep -F 'docs/a.md' <<<"$body" || true)
+  assert_eq "1" "$(grep -c . <<<"$item")" "the attested doc is on one line"
+  assert_eq "- \`docs/a.md\`: reason \`a'b|<x>@u #1\`; refs \`src/\`" "$item" \
+    "…one list item, the reason in a code span with its backtick replaced by '"
+  assert_not_contains "$body" "| \`docs/a.md\`" "…never a table row"
+  assert_not_contains "$body" 'a`b' "the raw backtick never reaches the comment"
+
+  jq -n '{summary: {stale: 0, missing: 0, affected: 1}, docs: {}, attested: [],
+    unexplained: [{doc: "docs/c.md", doc_type: "architecture", last_verified: "2026-12-05T10:00:00Z",
+                   refs: [{ref: "lib/", from: null, to: "3333333333333333333333333333333333333333"}]}]}' > "$dir/un.json"
+  body=$(pr_comment "$dir" STATUS=ok REPORT="$dir/un.json") || true
+  assert_contains "$body" "Unexplained stamps" "only unexplained non-empty: a comment is created, with an Unexplained section"
+  assert_contains "$body" "- \`docs/c.md\`: refs \`lib/\`" "…the doc and its refs in code spans"
+
+  printf '%s' '{"summary":{"stale":0,"missing":0,"affected":1},"docs":{},"attested_error":"ERROR: attested: invented `failure`"}' > "$dir/err.json"
+  body=$(pr_comment "$dir" STATUS=ok REPORT="$dir/err.json") || true
+  assert_contains "$body" "Attested stamps: could not run: \`ERROR: attested: invented 'failure'\`" \
+    "the verb failing: the comment says it could not run, never none"
+}
+
+test_commit_changes_refuses_attestations() {
+  echo "Test: commit-changes.sh — an attested stamp added or changed by the agent refuses the commit; a removed or unchanged one does not"
+  local dir clone out rc head cc="$STEPS_DIR/commit-changes.sh"
+  local args=(--allow docs/ --allow-index-keys --message "[doc-superpowers] update stale docs" --push-to feature)
+  dir=$(cc_fixture) || { assert_true "fixture" false; return 0; }
+  clone="$dir/clone"
+  out="$(harness_mktemp_d step)/out"
+  # HEAD's index: docs/e.md carries an attested object.
+  (
+    cd "$clone" || exit 1
+    jq '.docs["docs/e.md"].attested = {reason: "invented reason", at: "2026-12-05T10:00:00Z", content_hash: "sha256:aa", refs: {}}' \
+      docs/.doc-index.json > docs/.x && mv docs/.x docs/.doc-index.json
+    git add -A && git -c commit.gpgsign=false commit -q -m "an attested entry" && git push -q origin feature
+  ) >/dev/null 2>&1
+  head=$(git -C "$clone" rev-parse HEAD)
+
+  jq '.docs["docs/d.md"].attested = {reason: "agent", at: "2026-12-06T10:00:00Z", content_hash: "sha256:bb", refs: {}}' \
+    "$clone/docs/.doc-index.json" > "$clone/docs/.x" && mv "$clone/docs/.x" "$clone/docs/.doc-index.json"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "an added attested: exits 1"
+  assert_contains "$(cat "$out.log")" "attested" "…with an ::error:: about the stamp"
+  assert_contains "$(cat "$out.log")" "docs/d.md" "…naming the doc"
+  assert_eq "$head|$head" "$(git -C "$clone" rev-parse HEAD)|$(git -C "$dir/origin.git" rev-parse feature)" "…nothing committed or pushed"
+  _cc_reset "$dir"
+
+  jq '.docs["docs/e.md"].attested.reason = "changed by the agent"' \
+    "$clone/docs/.doc-index.json" > "$clone/docs/.x" && mv "$clone/docs/.x" "$clone/docs/.doc-index.json"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "a changed attested: exits 1"
+  assert_contains "$(cat "$out.log")" "docs/e.md" "…naming the doc"
+  assert_eq "$head" "$(git -C "$dir/origin.git" rev-parse feature)" "…nothing pushed"
+  _cc_reset "$dir"
+
+  echo '# D2' > "$clone/docs/d.md"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "0|true" "$rc|$(_out "$out" committed)" "an unchanged attested (a doc edit beside it): committed"
+  _cc_reset "$dir"
+
+  head=$(git -C "$clone" rev-parse HEAD)
+  jq 'del(.docs["docs/e.md"].attested)' \
+    "$clone/docs/.doc-index.json" > "$clone/docs/.x" && mv "$clone/docs/.x" "$clone/docs/.doc-index.json"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "0|true" "$rc|$(_out "$out" committed)" "a removed attested (an edit drops it): committed"
+}
+
+test_freshness_gate_lists_attested_stamps
+test_freshness_strict_error_offers_both_ways
+test_pr_comment_lists_attested_stamps
+test_commit_changes_refuses_attestations
 
 print_summary

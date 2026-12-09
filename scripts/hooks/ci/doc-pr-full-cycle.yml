@@ -129,8 +129,9 @@ jobs:
 
             1. /doc-superpowers review-pr — the documentation impact; stale or
                missing docs.
-            2. /doc-superpowers update — fix the stale docs the review found. Run
-               update-index only on a doc you have checked against its code.
+            2. /doc-superpowers update — fix the stale docs the review found.
+               List for a human the docs that are unchanged but still true; never
+               edit a doc only to re-stamp it.
             3. /doc-superpowers diagram — regenerate the affected Mermaid diagrams.
             4. /doc-superpowers sync — reconcile the doc index with the filesystem.
 

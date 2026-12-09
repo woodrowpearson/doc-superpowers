@@ -110,8 +110,9 @@ jobs:
 
             Run /doc-superpowers audit to check documentation freshness against this
             branch's changes (`git diff origin/__BASE_BRANCH__...HEAD`). Then run
-            /doc-superpowers update to fix the stale and missing docs it finds. Run
-            update-index only on a doc you have checked against its code.
+            /doc-superpowers update to fix the stale and missing docs it finds.
+            List for a human the docs that are unchanged but still true; never
+            edit a doc only to re-stamp it.
 
       - name: Commit doc updates
         if: steps.scope.outputs.status == 'ok' && steps.scope.outputs.count != '0'
