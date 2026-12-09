@@ -11077,6 +11077,56 @@ test_archive_mentions_top_level_doc() {
   teardown
 }
 
+test_archive_mentions_both_ends() {
+  echo "test: archive counts a path only with no path character right before or after it"
+  setup
+  _ar_doc docs/plans/a.md "---\nstatus: Completed\n---\n# A\n"
+  echo "docs/plans/a.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_doc docs/guides/sp.md "# SP\n\nSee superpowers/plans/a.md and docs/superpowers/plans/a.md.\n"
+  _ar_doc docs/guides/bak.md "# Bak\n\nCopies: plans/a.md.bak, docs/plans/a.mdx and plans/a.md/x.\n"
+  _ar_doc docs/guides/dots.md "# Dots\n\nSee x../plans/a.md and a/../plans/a.md.\n"
+  _ar_doc docs/guides/up.md "# Up\n\nSee [it](../plans/a.md).\n"
+  _ar_doc docs/guides/here.md "# Here\n\nSee ./plans/a.md here.\n"
+  _ar_doc docs/guides/anchor.md "# Anchor\n\nSee docs/plans/a.md#x.\n"
+  _ar_doc docs/guides/col1.md "plans/a.md is done.\n"
+  _ar_doc docs/guides/stop.md "# Stop\n\nRead docs/plans/a.md.\n"
+  _ar_doc docs/guides/root.md "# Root\n\nSee [it](/docs/plans/a.md).\n"
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].mentions | join(",")' \
+    "docs/guides/anchor.md,docs/guides/col1.md,docs/guides/here.md,docs/guides/root.md,docs/guides/stop.md,docs/guides/up.md" \
+    "../ and ./ links, an anchor, column 1, a full stop and a root link count; a longer path, .bak, .mdx and x../ do not"
+  teardown
+}
+
+test_archive_mentions_many_candidates() {
+  echo "test: archive finds the mentions of 300 candidates, side by side and one character apart"
+  setup
+  local i=1 map="" sides="" ups=""
+  mkdir -p docs/issues docs/guides
+  while [ "$i" -le 300 ]; do
+    printf -- '---\nstatus: Resolved\n---\n# I%s\n' "$i" > "docs/issues/i-$i.md"
+    map="${map}docs/issues/i-$i.md::issue"$'\n'
+    # Every even one by its repository path, one space apart on one line;
+    # every one divisible by 3 by a relative link; none by a .bak copy.
+    [ $((i % 2)) -eq 0 ] && sides="${sides}docs/issues/i-$i.md "
+    [ $((i % 3)) -eq 0 ] && ups="${ups}[i](../issues/i-$i.md)"$'\n'
+    i=$((i + 1))
+  done
+  printf '%s\n' "$sides" > docs/guides/side.md
+  printf '%s' "$ups" > docs/guides/up.md
+  printf 'issues/i-7.md.bak\n' > docs/guides/bak.md
+  git add docs
+  printf '%s' "$map" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$AR_OUT" '.candidates | length' "300" "300 candidates"
+  assert_json_field "$AR_OUT" '[.candidates[] | (.doc | ltrimstr("docs/issues/i-") | rtrimstr(".md") | tonumber) as $n
+      | .mentions == ((if $n % 2 == 0 then ["docs/guides/side.md"] else [] end)
+                      + (if $n % 3 == 0 then ["docs/guides/up.md"] else [] end))] | all' \
+    "true" "each candidate has exactly its mentions"
+  teardown
+}
+
 test_archive_ledger_unavailable_no_glob_helper_prefix_mutes() {
   echo "test: when ledger ls fails and scripts/ledger/ is not beside doc-tools.sh, docs under an items.globs directory are no status candidates"
   setup
@@ -11790,6 +11840,8 @@ run_tests() {
   test_archive_mentions_exclusions
   test_archive_mentions_segment_boundary
   test_archive_mentions_top_level_doc
+  test_archive_mentions_both_ends
+  test_archive_mentions_many_candidates
   test_archive_ledger_unavailable_no_glob_helper_prefix_mutes
   test_archive_apply_moves_status_only
   test_archive_apply_named_quiet

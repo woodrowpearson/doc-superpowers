@@ -254,9 +254,16 @@ Mentioned elsewhere (fix these links after moving):
 **Mentions (M2):** tracked files of any kind (docs, JSON sidecars, workflows, evals, scripts) that contain the doc's
 path. Files under `docs/archive/`, the doc itself and `docs/.doc-index.json` are left out.
 
-- This is one `git grep -F -o` pass with each candidate's paths as patterns.
+- One `git grep -F -z` pass, with each candidate's paths as fixed-string patterns, returns only the lines that hold
+  one. The boundary check then runs over those lines alone, in jq, so the cost does not grow as candidates × the
+  tracked tree, and no file list is passed to a second git run.
 - The patterns are the repository path (`docs/plans/a.md`) and the path below `docs/` (`plans/a.md`), which is how
   most relative links from other docs are written.
+- A pattern counts only where it stands alone as a path. No path character (`[A-Za-z0-9._/-]`) is right before it,
+  past any leading `./` or `../` (and, for the repository path, one `/`, a link from the repository root). None is
+  right after it, past one `.`, a sentence's full stop. So `../plans/a.md`, `./plans/a.md`, `/docs/plans/a.md` and
+  `docs/plans/a.md#x` count; `superpowers/plans/a.md`, `plans/a.md.bak` and `plans/a.mdx` do not. A string that is
+  one candidate's repository path and another's path below `docs/` counts for the first.
 - A bare file name is not used, because it over-matches.
 
 **`--json`:**

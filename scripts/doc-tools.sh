@@ -2279,13 +2279,15 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   retired, or docs/spec-claims/gates/<stem>/ (its file's stem, whatever its
   type) holds no final.json. Each candidate's mentions are the tracked files
   that hold its path or, when that holds a "/", its path below docs/, each
-  where a path segment starts (docs/archive/, the index and the doc itself
-  left out); the list prints them under Mentioned elsewhere. When ledger ls
-  fails, a doc items.globs matches is no candidate (without scripts/ledger/
-  beside doc-tools.sh, no doc under an items.globs directory is a status
-  candidate). --json prints the list as JSON; its summary.status and
-  summary.quiet count the unblocked candidates. --json with --apply is a
-  usage error; so is an empty --base.
+  standing alone as a path: no path character ([A-Za-z0-9._/-]) right
+  before it, past a leading ./ or ../ (or, for its repository path, one /),
+  and none right after it, past one "." (docs/archive/, the index and the
+  doc itself left out); the list prints them under Mentioned elsewhere.
+  When ledger ls fails, a doc items.globs matches is no candidate (without
+  scripts/ledger/ beside doc-tools.sh, no doc under an items.globs
+  directory is a status candidate). --json prints the list as JSON; its
+  summary.status and summary.quiet count the unblocked candidates. --json
+  with --apply is a usage error; so is an empty --base.
   --apply moves every unblocked status candidate (blocked ones are listed
   under Skipped), or exactly the named docs, each of which must be an
   unblocked candidate of either kind or nothing moves (exit 1): git mv
@@ -7197,61 +7199,69 @@ _archive_blocks() {
     "$_JQ_ARCHIVE_BLOCKS" || _die "cannot list the archive candidates"
 }
 
-# Each candidate's mentions (design: "Mentions (M2)"), from the listed
-# object ($list) and one `git grep -E -o -z` pass ($gg: "<file>\0<match>\n"
-# per match; a match holds no NUL or newline, a file name no NUL). A match is
-# a candidate's path, or its path below docs/ when that holds a "/" (a bare
-# file name over-matches), where a path segment starts: at the line's start
-# or after one of _AR_BOUNDARY's characters, which the match then begins
-# with. A full path is taken before another candidate's path below docs/:
-# git grep takes the leftmost match, the longer at one start, so a shorter
-# pattern inside a longer one counts once, for the longer one's candidate.
-# docs/archive/, the index and the doc itself are left out.
+# The mention patterns, one per line, as fixed strings: each candidate's
+# path, and its path below docs/ when that holds a "/" (a bare file name
+# over-matches). A doc whose name holds a newline cannot be a pattern line.
 # shellcheck disable=SC2016  # jq program, not shell expansion
-_JQ_ARCHIVE_MENTIONS='($list[0].candidates | map(.doc)) as $ds
+_JQ_ARCHIVE_MENTION_PATTERNS='.candidates[].doc | select(test("\n") | not)
+  | ., (.[5:] | select(test("/")))'
+
+# Each candidate's mentions (design: "Mentions (M2)"), from the listed
+# object ($list) and the lines of one `git grep -F -z` pass with the
+# patterns above ($gg: "<file>\0<line>\n" per matching line; a line holds no
+# NUL or newline, a file name no NUL). The fixed-string pass only finds the
+# lines; a pattern counts where it stands alone as a path: no path character
+# ([A-Za-z0-9._/-]) right before it, past any ./ and ../ it starts with (and,
+# for a path from the repository root, one /), and none right after it, past
+# one "." (a sentence's full stop). Each file's lines are joined by newlines,
+# which are no path character. A string that is one candidate's path and
+# another's path below docs/ counts for the first. docs/archive/, the index
+# and the doc itself are left out.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ARCHIVE_MENTIONS='def pathc: test("^[A-Za-z0-9._/-]");
+  # A text before a pattern, less the ./ and ../ steps it ends with.
+  def rel: if endswith("../") then .[0:(length - 3)] | rel
+           elif endswith("./") then .[0:(length - 2)] | rel else . end;
+  # Whether the pattern (.) stands alone as a path anywhere in $t. split
+  # gives the texts between its occurrences (jq 1.6 index is in bytes).
+  def alone($t): . as $s
+    | ($s | startswith("docs/")) as $root
+    | ($t | split($s)) as $p | ($p | length) as $n
+    | any(range(0; $n - 1); . as $k
+          | ((if $k > 0 then $s else "" end) + $p[$k] | rel
+             | if $root and endswith("/") then .[0:(length - 1)] else . end) as $b
+          | ($p[$k + 1] + (if $k + 1 < $n - 1 then $s else "" end)) as $a
+          | ($b == "" or ($b[(($b | length) - 1):] | pathc | not))
+            and ($a == "" or ($a[0:1] | pathc | not)
+                 or ($a[0:1] == "." and ($a[1:2] == "" or ($a[1:2] | pathc | not)))));
+  ($list[0].candidates | map(.doc)) as $ds
   | (reduce $ds[] as $d ({}; .[$d[5:]] = $d) | reduce $ds[] as $d (.; .[$d] = $d)) as $owner
+  | [$ds[] | select(test("\n") | not) | ., (.[5:] | select(test("/")))] as $pats
   | ($gg | split("\u0000")) as $t
-  # split, not index: jq 1.6 gives index in bytes and slices in codepoints.
   | [range(1; $t | length) as $i
      | ($t[$i] | split("\n")) as $cur
      | select(($cur | length) > 1)
      | (if $i == 1 then $t[0] else ($t[$i - 1] | split("\n") | .[1:] | join("\n")) end) as $file
-     # A match that starts with its boundary character: its owner is past it.
-     | {file: $file, doc: ($owner[$cur[0]] // $owner[$cur[0][1:]])}
-     | select(.doc != null and .file != .doc and .file != "docs/.doc-index.json"
-              and (.file | startswith("docs/archive/") | not))]
+     | select($file != "docs/.doc-index.json" and ($file | startswith("docs/archive/") | not))
+     | {file: $file, line: $cur[0]}]
+  | [group_by(.file)[] | {file: .[0].file, text: (map(.line) | join("\n"))} as $f
+     | $pats[] | select(. as $s | $f.text | contains($s)) | select(alone($f.text))
+     | {file: $f.file, doc: $owner[.]} | select(.file != .doc)]
   | group_by(.doc) | map({key: .[0].doc, value: (map(.file) | unique)}) | from_entries as $m
   | $list[0] | .candidates |= map(.mentions = ($m[.doc] // []))'
-
-# The characters after which a path segment starts (besides a line's start):
-# a slash, opening brackets and quotes, a code span's backtick, <, =, :, a
-# comma, |, a space and a tab.
-_AR_BOUNDARY=$'/([{"\'`<=:,| \t'
-
-# The mention patterns, one extended regular expression per line: each
-# candidate's path, and its path below docs/ when that holds a "/", with
-# every ERE special character escaped, after (^|[<boundary>]).
-# shellcheck disable=SC2016  # jq program, not shell expansion
-_JQ_ARCHIVE_MENTION_PATTERNS='def ere: explode
-    | map(. as $c | if any(46, 91, 93, 40, 41, 42, 43, 63, 123, 125, 124, 94, 36, 92; . == $c)
-                    then [92, $c] else [$c] end)
-    | add | implode;
-  ("(^|[" + $b + "])") as $pre
-  | .candidates[].doc | select(test("\n") | not)
-  | ., (.[5:] | select(test("/"))) | $pre + ere'
 
 # Fill each candidate's mentions in the listed object ($1); print the object.
 _archive_mentions() {
   local list="$1" pats="$_SCRATCH/archive-mention-patterns" gg="$_SCRATCH/archive-mention-hits" rc=0
   : > "$gg"
-  # A doc whose name holds a newline cannot be a pattern line.
-  jq -r --arg b "$_AR_BOUNDARY" "$_JQ_ARCHIVE_MENTION_PATTERNS" "$list" > "$pats" \
+  jq -r "$_JQ_ARCHIVE_MENTION_PATTERNS" "$list" > "$pats" \
     || _die "cannot read the archive candidates"
   if [ -s "$pats" ]; then
     # The user's grep settings cannot change the output's shape; LC_ALL=C
-    # matches bytes, whatever the files' encoding.
+    # matches bytes, whatever the files' encoding. Only the lines that hold a
+    # pattern come back, so the boundary check reads little.
     LC_ALL=C git -c grep.lineNumber=false -c grep.column=false -c grep.fullName=true -c submodule.recurse=false \
-      grep --no-color -I -E -o -z -f "$pats" > "$gg" || rc=$?
+      grep --no-color -I -F -z -f "$pats" > "$gg" || rc=$?
     [ "$rc" -le 1 ] || _die "cannot search the tracked files for mentions"
   fi
   jq -n --slurpfile list "$list" --rawfile gg "$gg" "$_JQ_ARCHIVE_MENTIONS" \
