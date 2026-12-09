@@ -2261,8 +2261,8 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   docs/. On a ledger host (docs/ledger/config.json) the ledger decides for
   its items (ledger ls, offline): an item is a candidate only by status,
   exactly when its derived status is superseded, won't fix, closed or
-  shipped and it is not archived; when ledger ls fails, the
-  list says so and no issue doc is a status candidate. A candidate is
+  shipped and it is not archived; when ledger ls fails, the list says so
+  and no issue doc is a status candidate. A candidate is
   listed under Blocked, with its reason, when its destination exists (on
   disk or as an index key), git does not track it, it is a ledger item
   whose destination no items.archive_globs matches, a ledger map (legacy
@@ -6570,8 +6570,9 @@ _ARCHIVE_CONFIG="docs/archive/config.json"
 
 # The status text of each doc on the command line, one "<argi>\t<text>" line
 # per doc that has one (<argi> is the doc's ARGV index; the text keeps its
-# case, past its opening markup and without a closing run of * _ `). The
-# same rule as doc-search's corpus.py
+# case, past its opening markup; a closing run of * _ ` is kept here, for
+# matching, and dropped only from the shown status in jq). The same rule
+# as doc-search's corpus.py
 # (_front_matter, _parse_head, _BOLD_STATUS, STATUS_SCAN_LINES = 20):
 #   - front matter is a leading "---" line closed by "---" or "..."; an
 #     unclosed one is no front matter, and its lines are body lines;
@@ -6599,10 +6600,7 @@ function ar_norm(s,    c, go) {
       s = substr(s, 2); go = 1
     }
   }
-  # Closing markup too (`Cancelled` → Cancelled, **Completed** → Completed):
-  # past a letter it never changes whether a phrase matches.
   s = ar_rstrip(s)
-  while (s != "" && index("*_`", substr(s, length(s), 1))) s = ar_rstrip(substr(s, 1, length(s) - 1))
   if (substr(s, 1, 1) !~ /[A-Za-z]/) return ""
   return s
 }
@@ -6733,6 +6731,10 @@ _JQ_ARCHIVE_CANDIDATES='def phrase_hit($s; $p):
       | (if ($e.doc_type | type) == "string" and $e.doc_type != "" then $e.doc_type else null end) as $t
       | ($status[$k] // null) as $text
       | ($text != null and terminal($text | ascii_downcase; $t)) as $hit
+      # Matching reads $text as written; only the shown status drops a
+      # closing run of * _ ` (so _Completed_ stays non-terminal, as in
+      # doc-search, and `Cancelled` shows as Cancelled).
+      | (if $text == null then null else ($text | sub("[*_`\\s]+$"; "")) end) as $shown
       | (if $ledger == null then null else $ledger.items[$k] end) as $item
       # On a ledger host whose ledger did not answer, no issue doc is a
       # status candidate.
@@ -6741,23 +6743,23 @@ _JQ_ARCHIVE_CANDIDATES='def phrase_hit($s; $p):
          elif $e.status == "deprecated" then "deprecated in index"
          elif $hit and ($e.superseded_by | type) == "string" and $e.superseded_by != ""
            then "superseded by " + $e.superseded_by
-         elif $hit then $text
+         elif $hit then $shown
          else null end) as $detail
       | (($e.superseded_by | type) == "string" and $e.superseded_by != "") as $sup
       | if $item != null then
           # A ledger item: the ledger decides, whatever its text.
           ($item.derived.status // null) as $ds
           | if $item.archived != true and any(("superseded", "won'"'"'t fix", "closed", "shipped"); . == $ds)
-            then {doc: $k, doc_type: $t, reason: "status", status: $text,
+            then {doc: $k, doc_type: $t, reason: "status", status: $shown,
                   detail: ("ledger: " + ($item.display // $ds)),
                   dest: ("docs/archive/" + $k[5:]), last_change: null, blocked: null, mentions: []}
             else empty end
         elif $detail != null then
-          {doc: $k, doc_type: $t, reason: "status", status: $text, detail: $detail,
+          {doc: $k, doc_type: $t, reason: "status", status: $shown, detail: $detail,
            dest: ("docs/archive/" + $k[5:]), last_change: null, blocked: null, mentions: []}
         elif $t == "plan" or $t == "audit" or $sup then
-          {doc: $k, doc_type: $t, reason: "quiet", status: $text,
-           detail: ([$text, (if $sup then "superseded_by " + $e.superseded_by else empty end)]
+          {doc: $k, doc_type: $t, reason: "quiet", status: $shown,
+           detail: ([$shown, (if $sup then "superseded_by " + $e.superseded_by else empty end)]
                     | map(select(. != null)) | if length == 0 then null else join("; ") end),
            dest: ("docs/archive/" + $k[5:]), last_change: null, blocked: null, mentions: []}
         else empty end ]
@@ -7070,8 +7072,8 @@ _archive_blocks() {
       # shellcheck source=scripts/ledger/glob.sh
       . "$SCRIPT_DIR/ledger/glob.sh"
       # A bad glob matches nothing (ledger validate reports it).
-      LC_ALL=C awk -v globs="$globs" "$_LG_AWK_GLOB"'
-        BEGIN { while ((getline g < globs) > 0) gx_add(++k, g) }
+      AR_GLOBS="$globs" LC_ALL=C awk "$_LG_AWK_GLOB"'
+        BEGIN { globs = ENVIRON["AR_GLOBS"]; while ((getline g < globs) > 0) gx_add(++k, g) }
         { gx_match($0); if (GX_MN) print }' "$dests" > "$gl" || : > "$gl"
     fi
     # A plan's claims gate is open while gates/<stem>/ holds no final.json.

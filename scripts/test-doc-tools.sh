@@ -10608,6 +10608,21 @@ test_archive_status_display_trims_trailing_markup() {
   _ar_run --json
   assert_json_field "$AR_OUT" '[.candidates[] | select(.reason == "status") | "\(.doc)=\(.status)"] | sort | join(",")' \
     "docs/plans/a.md=Cancelled,docs/plans/b.md=Completed" "Cancelled and Completed, trimmed, are terminal"
+  _ar_run
+  assert_contains "$AR_OUT" "Cancelled → docs/archive/plans/a.md" "the list shows \`Cancelled\` as Cancelled"
+  teardown
+}
+
+test_archive_status_underscore_emphasis_not_terminal() {
+  echo "test: archive matches the status as written: _Completed_ is not terminal (as in doc-search)"
+  setup
+  _ar_doc docs/plans/u.md "---\nstatus: _Completed_\n---\n# U\n"
+  _ar_doc docs/plans/v.md "# V\n\n**Status**: _Completed_\n"
+  printf '%s\n' "docs/plans/u.md::plan" "docs/plans/v.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json --base main
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$AR_OUT" '[.candidates[] | select(.reason == "status")] | length' "0" \
+    "neither front-matter nor bold _Completed_ is a status candidate"
   teardown
 }
 
@@ -11084,6 +11099,7 @@ run_tests() {
   test_archive_quiet_each_path_its_own_age
   test_archive_base_empty_is_usage
   test_archive_status_display_trims_trailing_markup
+  test_archive_status_underscore_emphasis_not_terminal
   test_archive_config_shared_phrases_add
   test_archive_blocked_destination_exists
   test_archive_blocked_untracked_file
