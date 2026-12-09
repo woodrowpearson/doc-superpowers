@@ -140,7 +140,8 @@ pre-P1 writer stamps 3 back, so a bump would protect nothing. The validity rule 
   name moved; then rule 4 does (the stamp moved `last_verified` past `at`). After a re-stamp where
   nothing moved and nothing was edited, rule 4 also makes it inert: an older writer cannot tell that
   case apart, so the doc reads plainly current (it is: nothing moved), and the stamp is reported as
-  unexplained only if code moved (below).
+  unexplained only if code moved (below). Accepted (coordinator, 2026-12-08): the doc really is
+  current against unchanged code, and the attestation stays visible in the PR range that made it.
 - `move-entry`, `set-code-refs`, `set-doc-type`, `deprecate-entry`, `upgrade-entries` keep it
   (field-preserving). A `move-entry` repoint that renames a ref leaves the old key in `refs`: rule 3
   ignores it, and the object goes inert if that was its only ref. Acceptable for a mixed-version team.
