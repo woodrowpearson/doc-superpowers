@@ -5531,6 +5531,48 @@ test_archive_report_error() {
   assert_true "…and the verb is not run" test ! -e "$repo/.stub-args"
 }
 
+# A candidate whose doc path and status text are workflow commands (invented):
+# the step may print them to the run's summary, never at a log line's start.
+AR_JSON_CMDS='{"base":"origin/main","base_commit":"1a2b3c4","base_date":"2026-06-12","quiet_available":true,"quiet_unavailable_reason":null,"quiet_days":30,"ledger_available":null,"ledger_unavailable_reason":null,
+"summary":{"status":1,"quiet":0,"blocked":0},
+"candidates":[
+ {"doc":"docs/plans/::warning::y.md","doc_type":"plan","reason":"status","status":"::error::x","detail":"::error::x\n::error::nl","dest":"docs/archive/plans/::warning::y.md","last_change":null,"blocked":null,"mentions":[]}]}'
+
+test_archive_report_no_workflow_command_from_doc_text() {
+  echo "Test: archive-report.sh — a doc path or status text that is a workflow command never starts a log line"
+  local repo out rc sum cmds
+  repo=$(_ar_repo "$AR_JSON_CMDS" 0)
+  out="$(harness_mktemp_d step)/out"
+  sum="$out.summary"
+  : > "$sum"
+  rc=0
+  run_installed "$repo" "$out" BASE_REF=origin/main GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0|ok|1" "$rc|$(_out "$out" status)|$(_out "$out" count)" "exits 0, status ok, count 1"
+  cmds=$(grep '^::' "$out.log" || true)
+  assert_eq "" "$cmds" "the log (stdout and stderr) has no line starting with ::"
+  assert_contains "$(cat "$sum")" '- `docs/plans/::warning::y.md` — status: ::error::x ::error::nl' \
+    "…while the doc path and the status text do reach the summary (its newline folded to a space)"
+
+  # The error path: the verb prints ::error::z on its own stderr and exits 1.
+  # That stderr is the verb's, not this step's: a runner logs it as it is,
+  # and the step does not (and cannot) filter it. So this asserts that the
+  # step adds no :: line of its own besides its fixed
+  # ::warning::doc-superpowers: line, and copies none of it into the summary.
+  repo=$(harness_mktemp_d ar-repo)
+  mkdir -p "$repo/docs" "$repo/.github/scripts"
+  printf '{"version":3,"docs":{}}\n' > "$repo/docs/.doc-index.json"
+  printf '#!/bin/sh\necho "::error::z" >&2\nexit 1\n' > "$repo/.github/scripts/doc-tools.sh"
+  chmod +x "$repo/.github/scripts/doc-tools.sh"
+  : > "$sum"
+  rc=0
+  run_installed "$repo" "$out" BASE_REF=origin/main GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0|error" "$rc|$(_out "$out" status)" "the verb fails: exits 0, status error"
+  cmds=$(grep '^::' "$out.log" | grep -v -x '::error::z' | grep -v '^::warning::doc-superpowers: ' || true)
+  assert_eq "" "$cmds" "…the only :: lines are the verb's own stderr and the step's fixed warning"
+  assert_contains "$(cat "$out.log")" "::warning::doc-superpowers: could not list archive candidates" "…which is there"
+  assert_not_contains "$(cat "$sum")" "::error::z" "…and the verb's stderr is not copied into the summary"
+}
+
 test_archive_report_real_verb() {
   echo "Test: archive-report.sh — against the vendored doc-tools.sh in an installed repository: a Completed plan is listed"
   local repo out rc sum
@@ -5622,6 +5664,7 @@ test_archive_report_candidates
 test_archive_report_quiet_only_mention
 test_archive_report_none
 test_archive_report_error
+test_archive_report_no_workflow_command_from_doc_text
 test_archive_report_real_verb
 test_schedule_archive_step
 test_schedule_issue_body_archive_section
