@@ -10041,11 +10041,12 @@ _ar_filler() {
   printf '%s' "$out"
 }
 
-# _ar_run <args…>: run archive from the current directory; its stdout and
-# stderr in AR_OUT, its exit status in AR_RC.
+# _ar_run <args…>: run archive from the current directory, outside CI (a
+# CI runner sets CI and GITHUB_ACTIONS, and --apply refuses there); its
+# stdout and stderr in AR_OUT, its exit status in AR_RC.
 _ar_run() {
   AR_RC=0
-  AR_OUT=$("$DOC_TOOLS" archive "$@" 2>&1) || AR_RC=$?
+  AR_OUT=$(CI='' GITHUB_ACTIONS='' "$DOC_TOOLS" archive "$@" 2>&1) || AR_RC=$?
 }
 
 test_archive_lists_nothing_by_default_and_writes_nothing() {
@@ -10965,6 +10966,331 @@ test_archive_mentions_exclusions() {
   teardown
 }
 
+test_archive_mentions_segment_boundary() {
+  echo "test: archive counts a path below docs/ only where a path segment starts"
+  setup
+  _ar_doc docs/plans/a.md "---\nstatus: Completed\n---\n# A\n"
+  echo "docs/plans/a.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_doc docs/guides/no.md "# No\n\nSee oldplans/a.md, my-plans/a.md and xplans/a.md.\n"
+  _ar_doc docs/guides/link.md "# Link\n\nSee [it](plans/a.md).\n"
+  _ar_doc docs/guides/rel.md "# Rel\n\nSee ../plans/a.md.\n"
+  _ar_doc docs/guides/tick.md "# Tick\n\nRun \`docs/plans/a.md\`.\n"
+  _ar_doc docs/guides/tab.md "# Tab\n\n\tplans/a.md\n"
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].mentions | join(",")' \
+    "docs/guides/link.md,docs/guides/rel.md,docs/guides/tab.md,docs/guides/tick.md" \
+    "a link, a relative path, a code span and a tab-led path count; oldplans/a.md and the like do not"
+  teardown
+}
+
+test_archive_mentions_top_level_doc() {
+  echo "test: archive takes only the repository path of a doc directly under docs/"
+  setup
+  _ar_doc docs/old.md "---\nstatus: Deprecated\n---\n# Old\n"
+  echo "docs/old.md::guide" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_doc docs/guides/g.md "# G\n\nSee other/old.md, (old.md) and old.md.\n"
+  _ar_doc docs/guides/h.md "# H\n\nSee docs/old.md.\n"
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0] | [.doc, .reason] | join("|")' "docs/old.md|status" "the doc is a candidate"
+  assert_json_field "$AR_OUT" '.candidates[0].mentions | join(",")' "docs/guides/h.md" \
+    "its bare file name is no mention; its repository path is"
+  teardown
+}
+
+test_archive_ledger_unavailable_no_glob_helper_prefix_mutes() {
+  echo "test: when ledger ls fails and scripts/ledger/ is not beside doc-tools.sh, docs under an items.globs directory are no status candidates"
+  setup
+  local lone
+  lone=$(harness_mktemp_d archive-lone)
+  cp "$SCRIPT_DIR/doc-tools.sh" "$lone/doc-tools.sh"
+  _ar_ledger '{"items":{"globs":["docs/work/*.md"]}}'
+  _ar_doc docs/issues/i.md "---\nstatus: Resolved\n---\n# I\n"
+  # Closed is terminal for an audit, not for an untyped doc (which takes the
+  # shared phrases only), so each is given a status its type would take.
+  _ar_doc docs/work/w.md "---\nstatus: Superseded\n---\n# W\n"
+  _ar_doc docs/work/a.md "---\nstatus: Closed\n---\n# A\n"
+  _ar_doc docs/plans/p.md "---\nstatus: Completed\n---\n# P\n"
+  printf '%s\n' "docs/issues/i.md::issue" "docs/work/w.md::" "docs/work/a.md::audit" "docs/plans/p.md::plan" \
+    | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  AR_RC=0
+  AR_OUT=$(CI='' GITHUB_ACTIONS='' "$BASH_BIN" "$lone/doc-tools.sh" archive --json --base main 2>&1) || AR_RC=$?
+  assert_json_field "$AR_OUT" '[.candidates[] | select(.reason == "status") | .doc] | join(",")' "docs/plans/p.md" \
+    "uncommitted: only the plan outside docs/work/ is a status candidate"
+  git add docs/.doc-index.json
+  git commit -q -m docs
+  _ar_land 40 docs/work/q.md plan "---\nstatus: Draft\n---\n# Q\n"
+  AR_RC=0
+  AR_OUT=$(CI='' GITHUB_ACTIONS='' "$BASH_BIN" "$lone/doc-tools.sh" archive --json --base main 2>&1) || AR_RC=$?
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$AR_OUT" '.ledger_available' "false" "the ledger did not answer"
+  assert_json_field "$AR_OUT" '[.candidates[] | select(.reason == "status") | .doc] | join(",")' "docs/plans/p.md" \
+    "the Resolved issue and the Closed doc under docs/work/ are no status candidates; the plan outside is"
+  assert_json_field "$AR_OUT" '[.candidates[] | select(.reason == "quiet") | .doc] | join(",")' "docs/work/q.md" \
+    "a landed and quiet plan under docs/work/ is still listed as quiet"
+  rm -rf "$lone"
+  teardown
+}
+
+# --- archive --apply ---------------------------------------------------------
+
+# _ar_apply_fixture: a committed repository with a Resolved issue (a status
+# candidate), a plan that landed 40 days ago (quiet with --base main) and a
+# living guide, all indexed.
+_ar_apply_fixture() {
+  _ar_land 40 docs/plans/q.md plan "# Q\n\n**Status**: Draft\n"
+  _ar_doc docs/issues/r.md "---\nstatus: Resolved\n---\n# R\n"
+  _ar_doc docs/guides/g.md "# G\n\nA living guide.\n"
+  printf '%s\n' "docs/issues/r.md::issue" "docs/guides/g.md::guide" | "$DOC_TOOLS" add-entry >/dev/null 2>&1
+  git add docs/.doc-index.json
+  git commit -q -m "issue and guide"
+}
+
+test_archive_apply_moves_status_only() {
+  echo "test: archive --apply moves the status candidates through move-entry and deprecate-entry, not the quiet ones"
+  setup
+  _ar_apply_fixture
+  _ar_run --apply --base main
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_eq "Archived 1 doc(s)
+  docs/issues/r.md → docs/archive/issues/r.md" "$AR_OUT" "reports the one move"
+  assert_file_exists docs/archive/issues/r.md "the file is at its destination"
+  assert_file_not_exists docs/issues/r.md "and gone from its old path"
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs | [has("docs/issues/r.md"), has("docs/archive/issues/r.md")] | tostring' \
+    "[false,true]" "the index key moved"
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/archive/issues/r.md"].status' "deprecated" \
+    "the moved entry is deprecated"
+  assert_contains "$(git status --porcelain)" "R  docs/issues/r.md -> docs/archive/issues/r.md" "git status shows a staged rename"
+  assert_file_exists docs/plans/q.md "the quiet plan stays where it is"
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/plans/q.md"].status // "none"' "none" "and is not deprecated"
+  teardown
+}
+
+test_archive_apply_named_quiet() {
+  echo "test: archive --apply <quiet plan> moves exactly that plan"
+  setup
+  _ar_apply_fixture
+  _ar_run --apply docs/plans/q.md --base main
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_contains "$AR_OUT" "Archived 1 doc(s)" "one doc archived"
+  assert_contains "$AR_OUT" "  docs/plans/q.md → docs/archive/plans/q.md" "the plan"
+  assert_file_exists docs/archive/plans/q.md "the plan moved"
+  assert_file_exists docs/issues/r.md "the status candidate was not named and stays"
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/archive/plans/q.md"].status' "deprecated" "deprecated"
+  teardown
+}
+
+test_archive_apply_named_non_candidate_refuses() {
+  echo "test: archive --apply naming a doc that is no candidate moves nothing"
+  setup
+  _ar_apply_fixture
+  cp docs/.doc-index.json "$TEST_DIR/idx.before"
+  _ar_run --apply docs/issues/r.md docs/guides/g.md --base main
+  assert_eq "1" "$AR_RC" "exits 1"
+  assert_contains "$AR_OUT" "archive: 'docs/guides/g.md' is not an archive candidate" "names the doc"
+  assert_file_exists docs/issues/r.md "the candidate named with it did not move"
+  assert_true "no docs/archive/ was created" test ! -e docs/archive
+  assert_exit_code 0 "index bytes unchanged" cmp -s "$TEST_DIR/idx.before" docs/.doc-index.json
+  _ar_run --apply ./docs/issues/../issues/r.md --base main
+  assert_eq "0" "$AR_RC" "a named path is normalized"
+  assert_file_exists docs/archive/issues/r.md "and moves"
+  teardown
+}
+
+test_archive_apply_blocked() {
+  echo "test: a plain archive --apply skips blocked candidates and says so; naming one fails the batch"
+  setup
+  _ar_doc docs/issues/a.md "---\nstatus: Resolved\n---\n# A\n"
+  _ar_doc docs/issues/b.md "---\nstatus: Resolved\n---\n# B\n"
+  printf '%s\n' "docs/issues/a.md::issue" "docs/issues/b.md::issue" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  git add docs/.doc-index.json
+  git commit -q -m docs
+  mkdir -p docs/archive/issues
+  printf '# old A\n' > docs/archive/issues/a.md
+  cp docs/.doc-index.json "$TEST_DIR/idx.before"
+  _ar_run --apply docs/issues/a.md docs/issues/b.md
+  assert_eq "1" "$AR_RC" "naming a blocked doc exits 1"
+  assert_contains "$AR_OUT" "archive: 'docs/issues/a.md' cannot be moved: destination exists" "with the reason"
+  assert_file_exists docs/issues/b.md "and moves nothing"
+  assert_exit_code 0 "index bytes unchanged" cmp -s "$TEST_DIR/idx.before" docs/.doc-index.json
+  _ar_run --apply
+  assert_eq "0" "$AR_RC" "a plain --apply exits 0"
+  assert_eq "Archived 1 doc(s)
+  docs/issues/b.md → docs/archive/issues/b.md
+
+Skipped (blocked):
+  docs/issues/a.md  destination exists" "$AR_OUT" "moves the other and lists the blocked one"
+  assert_file_exists docs/issues/a.md "the blocked doc stays"
+  teardown
+}
+
+test_archive_apply_refuses_in_ci() {
+  echo "test: archive --apply refuses in CI and moves nothing; a list still runs"
+  setup
+  _ar_apply_fixture
+  local err rc
+  rc=0
+  err=$(CI='' GITHUB_ACTIONS=true "$DOC_TOOLS" archive --apply 2>&1 >/dev/null) || rc=$?
+  assert_eq "1" "$rc" "GITHUB_ACTIONS set: exits 1"
+  assert_eq "archive: --apply refuses to run in CI (GITHUB_ACTIONS or CI is set); CI never moves files" "$err" \
+    "with the refusal on stderr"
+  assert_file_exists docs/issues/r.md "nothing moved"
+  rc=0
+  err=$(CI=1 GITHUB_ACTIONS='' "$DOC_TOOLS" archive --apply docs/issues/r.md 2>&1 >/dev/null) || rc=$?
+  assert_eq "1" "$rc" "CI set: exits 1"
+  assert_contains "$err" "refuses to run in CI" "with the refusal"
+  assert_file_exists docs/issues/r.md "nothing moved"
+  assert_true "no docs/archive/ was created" test ! -e docs/archive
+  rc=0
+  CI=1 GITHUB_ACTIONS=true "$DOC_TOOLS" archive --base main >/dev/null 2>&1 || rc=$?
+  assert_eq "0" "$rc" "a list run in CI exits 0"
+  teardown
+}
+
+test_archive_apply_keeps_superseded_by() {
+  echo "test: archive --apply keeps superseded_by and repoints the successor's replaces"
+  setup
+  _ar_doc docs/adr/0003-queue.md "---\nstatus: Superseded by 0007\n---\n# Queue\n"
+  _ar_doc docs/adr/0007-stream.md "---\nstatus: Accepted\n---\n# Stream\n"
+  printf '%s\n' "docs/adr/0003-queue.md::adr" "docs/adr/0007-stream.md::adr" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  jq '.docs["docs/adr/0003-queue.md"].superseded_by = "docs/adr/0007-stream.md"
+      | .docs["docs/adr/0007-stream.md"].replaces = "docs/adr/0003-queue.md"' docs/.doc-index.json \
+    > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  git add docs/.doc-index.json
+  git commit -q -m adrs
+  _ar_run --apply
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_json_field "$(cat docs/.doc-index.json)" \
+    '.docs["docs/archive/adr/0003-queue.md"] | [.status, .superseded_by] | join("|")' \
+    "deprecated|docs/adr/0007-stream.md" "deprecated, superseded_by kept"
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/adr/0007-stream.md"].replaces' \
+    "docs/archive/adr/0003-queue.md" "the successor's replaces names the new path"
+  teardown
+}
+
+# _ar_two_status_fixture: two committed status candidates, an issue and a
+# plan, so a batch moves into two new directories.
+_ar_two_status_fixture() {
+  _ar_doc docs/issues/r.md "---\nstatus: Resolved\n---\n# R\n"
+  _ar_doc docs/plans/p.md "---\nstatus: Completed\n---\n# P\n"
+  printf '%s\n' "docs/issues/r.md::issue" "docs/plans/p.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  git add docs/.doc-index.json
+  git commit -q -m docs
+}
+
+test_archive_apply_rollback_on_move_entry_failure() {
+  echo "test: when move-entry fails, archive --apply puts the files back and removes the directories it created"
+  setup
+  _ar_two_status_fixture
+  # move-entry refuses a symbolic link as the index (it would replace it).
+  mv docs/.doc-index.json docs/real-index.json
+  ln -s real-index.json docs/.doc-index.json
+  cp docs/real-index.json "$TEST_DIR/idx.before"
+  local staged_before
+  staged_before=$(git status --porcelain -- docs/issues docs/plans docs/archive)
+  _ar_run --apply
+  assert_eq "1" "$AR_RC" "exits 1"
+  assert_contains "$AR_OUT" "symbolic link" "move-entry's error is shown"
+  assert_file_exists docs/issues/r.md "the issue is back"
+  assert_file_exists docs/plans/p.md "the plan is back"
+  assert_true "docs/archive/ (created by the run) is gone" test ! -e docs/archive
+  assert_exit_code 0 "index bytes unchanged" cmp -s "$TEST_DIR/idx.before" docs/real-index.json
+  assert_eq "$staged_before" "$(git status --porcelain -- docs/issues docs/plans docs/archive)" "git status as before"
+  mkdir -p docs/archive/plans
+  _ar_run --apply
+  assert_eq "1" "$AR_RC" "again exits 1"
+  assert_true "docs/archive/plans/, there before, stays" test -d docs/archive/plans
+  assert_true "docs/archive/issues/, created by the run, is gone" test ! -e docs/archive/issues
+  assert_file_exists docs/issues/r.md "the issue is back"
+  teardown
+}
+
+# _ar_fake_git <dir> <mode>: a git first on PATH (in <dir>) that delegates
+# to the real one and counts its "mv" calls. mode term: the second mv
+# signals its parent (doc-tools) with TERM, then runs. mode fail: the second
+# mv and every later one fail without running.
+_ar_fake_git() {
+  local real
+  real=$(command -v git)
+  printf '#!/bin/sh\nif [ "$1" = mv ]; then\n  n=$(cat "%s/count" 2>/dev/null || echo 0)\n  n=$((n + 1))\n  echo "$n" > "%s/count"\n  if [ "%s" = term ] && [ "$n" -eq 2 ]; then kill -TERM "$PPID"; fi\n  if [ "%s" = fail ] && [ "$n" -ge 2 ]; then echo "fake git: mv refused" >&2; exit 1; fi\nfi\nexec "%s" "$@"\n' \
+    "$1" "$1" "$2" "$2" "$real" > "$1/git"
+  chmod +x "$1/git"
+}
+
+test_archive_apply_rollback_on_term() {
+  echo "test: a TERM during the moves undoes the finished moves"
+  setup
+  _ar_two_status_fixture
+  cp docs/.doc-index.json "$TEST_DIR/idx.before"
+  local fake
+  fake=$(harness_mktemp_d archive-fake-git)
+  _ar_fake_git "$fake" term
+  AR_RC=0
+  AR_OUT=$(PATH="$fake:$PATH" CI='' GITHUB_ACTIONS='' "$DOC_TOOLS" archive --apply 2>&1) || AR_RC=$?
+  assert_eq "143" "$AR_RC" "the run ends on the TERM (143)"
+  assert_eq "4" "$(cat "$fake/count")" "both moves ran and both were reversed (4 git mv calls)"
+  assert_file_exists docs/issues/r.md "the issue is back"
+  assert_file_exists docs/plans/p.md "the plan is back"
+  assert_true "docs/archive/ is gone" test ! -e docs/archive
+  assert_exit_code 0 "index bytes unchanged" cmp -s "$TEST_DIR/idx.before" docs/.doc-index.json
+  assert_eq "" "$(git status --porcelain -- docs/issues docs/plans docs/archive)" "no staged rename is left"
+  rm -rf "$fake"
+  teardown
+}
+
+test_archive_apply_unrecoverable_prints_lines() {
+  echo "test: when a reverse git mv fails, archive --apply prints the lines that restore it"
+  setup
+  _ar_two_status_fixture
+  local fake first_old first_new err
+  fake=$(harness_mktemp_d archive-fake-git)
+  _ar_fake_git "$fake" fail
+  AR_RC=0
+  err=$(PATH="$fake:$PATH" CI='' GITHUB_ACTIONS='' "$DOC_TOOLS" archive --apply 2>&1 >/dev/null) || AR_RC=$?
+  assert_eq "1" "$AR_RC" "exits 1"
+  # The first move ran; the second failed, and so did the first's reverse.
+  if [ -e docs/archive/issues/r.md ]; then
+    first_old=docs/issues/r.md first_new=docs/archive/issues/r.md
+  else
+    first_old=docs/plans/p.md first_new=docs/archive/plans/p.md
+  fi
+  assert_contains "$err" "archive: could not undo every move; run these to restore:
+git mv -- $first_new $first_old" "the message and the restoring line"
+  git mv -- "$first_new" "$first_old" >/dev/null 2>&1 || true
+  assert_file_exists "$first_old" "running the line restores the file"
+  rm -rf "$fake"
+  teardown
+}
+
+test_archive_apply_path_with_space() {
+  echo "test: archive --apply moves and re-keys a doc whose path holds a space"
+  setup
+  _ar_doc "docs/issues/a b.md" "---\nstatus: Resolved\n---\n# AB\n"
+  echo "docs/issues/a b.md::issue" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  git add docs/.doc-index.json
+  git commit -q -m docs
+  _ar_run --apply "docs/issues/a b.md"
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_file_exists "docs/archive/issues/a b.md" "the file moved"
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/archive/issues/a b.md"].status' "deprecated" \
+    "re-keyed and deprecated"
+  teardown
+}
+
+test_archive_apply_uncommitted_status_edit() {
+  echo "test: archive --apply moves a doc whose terminal status is only in the working tree"
+  setup
+  _ar_doc docs/issues/u.md "---\nstatus: Open\n---\n# U\n"
+  echo "docs/issues/u.md::issue" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  git add docs/.doc-index.json
+  git commit -q -m docs
+  printf -- '---\nstatus: Resolved\n---\n# U\n' > docs/issues/u.md
+  _ar_run --apply
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_file_exists docs/archive/issues/u.md "the doc moved"
+  assert_contains "$(cat docs/archive/issues/u.md)" "status: Resolved" "with its uncommitted edit"
+  teardown
+}
+
 run_tests() {
   echo "=== doc-tools.sh test suite ==="
   echo ""
@@ -11251,6 +11577,20 @@ run_tests() {
   test_archive_mentions_paths
   test_archive_mentions_not_bare_filename
   test_archive_mentions_exclusions
+  test_archive_mentions_segment_boundary
+  test_archive_mentions_top_level_doc
+  test_archive_ledger_unavailable_no_glob_helper_prefix_mutes
+  test_archive_apply_moves_status_only
+  test_archive_apply_named_quiet
+  test_archive_apply_named_non_candidate_refuses
+  test_archive_apply_blocked
+  test_archive_apply_refuses_in_ci
+  test_archive_apply_keeps_superseded_by
+  test_archive_apply_rollback_on_move_entry_failure
+  test_archive_apply_rollback_on_term
+  test_archive_apply_unrecoverable_prints_lines
+  test_archive_apply_path_with_space
+  test_archive_apply_uncommitted_status_edit
   test_i3_set_code_refs_edits_in_place
   test_i3_set_code_refs_on_a_legacy_entry
   test_i3_set_code_refs_added_ref_never_masks_commits_behind

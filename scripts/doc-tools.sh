@@ -1666,6 +1666,12 @@ _on_exit() {
       *) erc=2 ;;
     esac
   fi
+  # archive --apply: moves the index does not know yet are undone, however
+  # the run ends (I1). A run that got here with 0 still failed.
+  if [ "${_AR_PENDING:-0}" = 1 ]; then
+    _archive_undo || true
+    [ "$rc" -ne 0 ] || rc=1
+  fi
   cleanup
   if [ "$rc" -eq 0 ] && [ "$_EXIT_OK" != 1 ]; then
     rc=1
@@ -2270,12 +2276,23 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   claim not retired, it is the tracker of a claim not retired, or
   docs/spec-claims/gates/<stem>/ (its file's stem, whatever its type)
   holds no final.json. Each candidate's mentions are the tracked files
-  that hold its path or its path below docs/ (docs/archive/, the index and
-  the doc itself left out); the list prints them under Mentioned
-  elsewhere. When ledger ls fails, a doc items.globs matches is no
-  candidate. --json prints the list as JSON; its summary.status and
-  summary.quiet count the unblocked candidates. --json with --apply is a
-  usage error; so is an empty --base.
+  that hold its path or, when that holds a "/", its path below docs/, each
+  where a path segment starts (docs/archive/, the index and the doc itself
+  left out); the list prints them under Mentioned elsewhere. When ledger
+  ls fails, a doc items.globs matches is no candidate (without
+  scripts/ledger/ beside doc-tools.sh, no doc under an items.globs
+  directory is a status candidate). --json prints the list as JSON; its
+  summary.status and summary.quiet count the unblocked candidates. --json
+  with --apply is a usage error; so is an empty --base.
+  --apply moves every unblocked status candidate (blocked ones are listed
+  under Skipped), or exactly the named docs, each of which must be an
+  unblocked candidate of either kind or nothing moves (exit 1): git mv
+  into docs/archive/, then move-entry --stdin and deprecate-entry <new>…
+  as child runs. A failed move or move-entry, or INT/TERM before the index
+  is re-keyed, puts every file back and removes the directories the run
+  created; a reverse git mv that fails is printed as the line to run. It
+  stages only the renames, writes the index, never commits, and refuses
+  (exit 1) when GITHUB_ACTIONS or CI is set.
 set-code-refs|cmd_set_code_refs|repo|refs= stdin null
   <doc_path> --refs <ref>[,<ref>...] | --stdin [--null] < batch
   Replace an indexed doc's code_refs in place (--refs '' leaves none); the
@@ -6730,6 +6747,14 @@ _JQ_ARCHIVE_CANDIDATES='def phrase_hit($s; $p):
     [($phrases["*"] + (if $t != null then ($phrases[$t] // []) else [] end))[]
      | select(phrase_hit($s; .))] | length > 0;
   $lg[0] as $ledger
+  # Without the glob matcher of the ledger ($noglob), the literal directory
+  # of each items.globs entry: the text before its first * ? [, cut back to its last
+  # "/" ("" when it has none, which takes in every doc: the safe side).
+  | (if $noglob == "1" and $ledger != null and $ledger.available != true
+     then [$ledger.item_globs[] | (split("*") | .[0] // "") | (split("?") | .[0] // "")
+           | (split("[") | .[0] // "")
+           | if test("/") then (split("/") | .[:-1] | join("/")) + "/" else "" end]
+     else [] end) as $prefixes
   | ($ig | split("\n") | map(select(. != "") | {key: ., value: true}) | from_entries) as $item_hit
   | ($keys | split("\u0000") | map(select(. != ""))) as $ks
   | (reduce ($st | split("\n")[] | select(. != "") | split("\t")) as $r
@@ -6746,7 +6771,10 @@ _JQ_ARCHIVE_CANDIDATES='def phrase_hit($s; $p):
       | (if $ledger == null then null else $ledger.items[$k] end) as $item
       # On a ledger host whose ledger did not answer, no issue doc is a
       # status candidate, and a doc items.globs matches ($ig) is none.
-      | ($ledger != null and $ledger.available != true and $t == "issue") as $mute
+      # Without the matcher, no doc under an items.globs directory is a
+      # status candidate either; it may still be quiet.
+      | ($ledger != null and $ledger.available != true
+         and ($t == "issue" or any($prefixes[]; . as $p | $k | startswith($p)))) as $mute
       | ($ledger != null and $ledger.available != true and $item_hit[$k] == true) as $unknown_item
       | (if $mute then null
          elif $e.status == "deprecated" then "deprecated in index"
@@ -6780,7 +6808,8 @@ _JQ_ARCHIVE_CANDIDATES='def phrase_hit($s; $p):
 # in the staging area ($ix, stage 0) and in the working tree ($wl paths, $wh
 # hashes), and whose last first-parent change on the base ($lg, git log -z
 # with a NUL before each "<commit>\t<committer time>") is at least $n days
-# before $now. Then the whole --json object.
+# before $now. Then the --json object but its summary and ledger fields,
+# which _JQ_ARCHIVE_BLOCKS adds.
 # shellcheck disable=SC2016  # jq program, not shell expansion
 _JQ_ARCHIVE_QUIET='def tree($s; $type_at; $oid_at; $want):
     $s | split("\u0000") | map(select(. != "") | index("\t") as $i
@@ -6813,10 +6842,7 @@ _JQ_ARCHIVE_QUIET='def tree($s; $type_at; $oid_at; $want):
      base_date: (if $bct == "" then null else ($bct | tonumber | todate | .[0:10]) end),
      quiet_days: $n, quiet_available: ($reason == ""),
      quiet_unavailable_reason: (if $reason == "" then null else $reason end),
-     candidates: $c,
-     summary: {status: ($c | map(select(.reason == "status")) | length),
-               quiet: ($c | map(select(.reason == "quiet")) | length),
-               blocked: ($c | map(select(.blocked != null)) | length)}}'
+     candidates: $c}'
 
 # The text list (design: "List output"), from the --json object. Every
 # section is one table: the doc and type columns share one width across the
@@ -6912,9 +6938,12 @@ _archive_candidates_json() {
   : > "$ig"
   # When the ledger did not answer, its items are the docs items.globs
   # matches (the ledger's own matcher, scripts/ledger/glob.sh): none of them
-  # is judged by its text.
+  # is judged by its text. Without the matcher (a vendored copy with no
+  # ledger/ beside it), the jq program mutes each glob's directory instead.
+  local noglob=0
+  [ -f "$SCRIPT_DIR/ledger/glob.sh" ] || noglob=1
   if [ "$(jq '. != null and .available != true' "$ledger")" = true ] && [ -s "$keyfile" ] \
-     && [ -f "$SCRIPT_DIR/ledger/glob.sh" ]; then
+     && [ "$noglob" = 0 ]; then
     local iglobs="$_SCRATCH/archive-item-globs" ikeys="$_SCRATCH/archive-item-keys"
     jq -r '.item_globs[] | select(test("\n") | not)' "$ledger" > "$iglobs" || _die "cannot read items.globs"
     jq -rRs 'split("\u0000")[] | select(. != "" and (test("\n") | not))' "$keyfile" > "$ikeys" \
@@ -6927,7 +6956,7 @@ _archive_candidates_json() {
       { gx_match($0); if (GX_MN) print }' "$ikeys" > "$ig" || : > "$ig"
   fi
   jq -n --slurpfile idx "$snap" --rawfile keys "$keyfile" --rawfile st "$stfile" --slurpfile lg "$ledger" \
-    --rawfile ig "$ig" --argjson phrases "$phrases" "$_JQ_ARCHIVE_CANDIDATES" > "$first" \
+    --rawfile ig "$ig" --arg noglob "$noglob" --argjson phrases "$phrases" "$_JQ_ARCHIVE_CANDIDATES" > "$first" \
     || _die "cannot list the archive candidates"
 
   # The quiet rule. The base: --base, else what origin/HEAD points at, else
@@ -7033,7 +7062,16 @@ _archive_ledger_json() {
   if ! { [ -f "$SCRIPT_DIR/ledger/config.jq" ] \
          && jq -nc --argjson h "$(cat -- docs/ledger/config.json 2>/dev/null)" \
               -f "$SCRIPT_DIR/ledger/config.jq" > "$lcfg" 2>/dev/null; }; then
-    echo '{"items":{"globs":["docs/issues/*.md"],"archive_globs":[]},"legacy":"docs/ledger/legacy.json"}' > "$lcfg"
+    # Without config.jq: the config's own lists where it has them, else
+    # the defaults.
+    # shellcheck disable=SC2016  # jq program, not shell expansion
+    jq -c 'def strs($v; $d): if ($v | type) == "array" then [$v[] | strings] else $d end;
+        (if type == "object" then . else {} end) as $c
+        | (if ($c.items | type) == "object" then $c.items else {} end) as $i
+        | {items: {globs: strs($i.globs; ["docs/issues/*.md"]), archive_globs: strs($i.archive_globs; [])},
+           legacy: (if ($c.legacy | type) == "string" then $c.legacy else "docs/ledger/legacy.json" end)}' \
+      docs/ledger/config.json > "$lcfg" 2>/dev/null \
+      || echo '{"items":{"globs":["docs/issues/*.md"],"archive_globs":[]},"legacy":"docs/ledger/legacy.json"}' > "$lcfg"
   fi
   # The map files' string values: a legacy value is an item's key or path
   # (or an {"archived": anchor}); finalized.json maps keys to keys.
@@ -7056,10 +7094,11 @@ _archive_ledger_json() {
 
 # What blocks each candidate of the listed object ($1), with the index
 # snapshot ($2) and the ledger's object ($3, _archive_ledger_json): print the
-# --json object with "blocked" filled, the summary counted again,
+# --json object with "blocked" filled, the summary,
 # ledger_available and ledger_unavailable_reason. The first reason that
-# applies, in this order: destination exists (on disk or as an index key), not tracked by git,
-# destination not in items.archive_globs (a ledger item), path named in a
+# applies, in this order: destination exists (on disk or as an index
+# key), not tracked by git, destination not in items.archive_globs (a
+# ledger item), path named in a
 # ledger map, spec claims not retired (a sidecar's doc), tracker of an
 # unretired claim, claims gate open (gates/<stem>/ of the doc's file stem,
 # whatever its type, with no final.json).
@@ -7155,12 +7194,15 @@ _archive_blocks() {
 }
 
 # Each candidate's mentions (design: "Mentions (M2)"), from the listed
-# object ($list) and one `git grep -F -o -z` pass ($gg: "<file>\0<match>\n"
+# object ($list) and one `git grep -E -o -z` pass ($gg: "<file>\0<match>\n"
 # per match; a match holds no NUL or newline, a file name no NUL). A match is
-# a candidate's path or its path below docs/; a full path is taken before
-# another candidate's path below docs/. git grep takes the leftmost match,
-# so a shorter pattern inside a longer one counts once, for the longer one's
-# candidate. docs/archive/, the index and the doc itself are left out.
+# a candidate's path, or its path below docs/ when that holds a "/" (a bare
+# file name over-matches), where a path segment starts: at the line's start
+# or after one of _AR_BOUNDARY's characters, which the match then begins
+# with. A full path is taken before another candidate's path below docs/:
+# git grep takes the leftmost match, the longer at one start, so a shorter
+# pattern inside a longer one counts once, for the longer one's candidate.
+# docs/archive/, the index and the doc itself are left out.
 # shellcheck disable=SC2016  # jq program, not shell expansion
 _JQ_ARCHIVE_MENTIONS='($list[0].candidates | map(.doc)) as $ds
   | (reduce $ds[] as $d ({}; .[$d[5:]] = $d) | reduce $ds[] as $d (.; .[$d] = $d)) as $owner
@@ -7170,27 +7212,229 @@ _JQ_ARCHIVE_MENTIONS='($list[0].candidates | map(.doc)) as $ds
      | ($t[$i] | split("\n")) as $cur
      | select(($cur | length) > 1)
      | (if $i == 1 then $t[0] else ($t[$i - 1] | split("\n") | .[1:] | join("\n")) end) as $file
-     | {file: $file, doc: $owner[$cur[0]]}
+     # A match that starts with its boundary character: its owner is past it.
+     | {file: $file, doc: ($owner[$cur[0]] // $owner[$cur[0][1:]])}
      | select(.doc != null and .file != .doc and .file != "docs/.doc-index.json"
               and (.file | startswith("docs/archive/") | not))]
   | group_by(.doc) | map({key: .[0].doc, value: (map(.file) | unique)}) | from_entries as $m
   | $list[0] | .candidates |= map(.mentions = ($m[.doc] // []))'
 
+# The characters after which a path segment starts (besides a line's start):
+# a slash, opening brackets and quotes, a code span's backtick, <, =, :, a
+# comma, |, a space and a tab.
+_AR_BOUNDARY=$'/([{"\'`<=:,| \t'
+
+# The mention patterns, one extended regular expression per line: each
+# candidate's path, and its path below docs/ when that holds a "/", with
+# every ERE special character escaped, after (^|[<boundary>]).
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ARCHIVE_MENTION_PATTERNS='def ere: explode
+    | map(. as $c | if any(46, 91, 93, 40, 41, 42, 43, 63, 123, 125, 124, 94, 36, 92; . == $c)
+                    then [92, $c] else [$c] end)
+    | add | implode;
+  ("(^|[" + $b + "])") as $pre
+  | .candidates[].doc | select(test("\n") | not)
+  | ., (.[5:] | select(test("/"))) | $pre + ere'
+
 # Fill each candidate's mentions in the listed object ($1); print the object.
 _archive_mentions() {
   local list="$1" pats="$_SCRATCH/archive-mention-patterns" gg="$_SCRATCH/archive-mention-hits" rc=0
   : > "$gg"
-  # A doc whose name holds a newline cannot be a fixed-string pattern.
-  jq -r '.candidates[].doc | select(test("\n") | not) | ., .[5:]' "$list" > "$pats" \
+  # A doc whose name holds a newline cannot be a pattern line.
+  jq -r --arg b "$_AR_BOUNDARY" "$_JQ_ARCHIVE_MENTION_PATTERNS" "$list" > "$pats" \
     || _die "cannot read the archive candidates"
   if [ -s "$pats" ]; then
-    # The user's grep settings cannot change the output's shape.
-    git -c grep.lineNumber=false -c grep.column=false -c grep.fullName=true -c submodule.recurse=false \
-      grep --no-color -I -F -o -z -f "$pats" > "$gg" || rc=$?
+    # The user's grep settings cannot change the output's shape; LC_ALL=C
+    # matches bytes, whatever the files' encoding.
+    LC_ALL=C git -c grep.lineNumber=false -c grep.column=false -c grep.fullName=true -c submodule.recurse=false \
+      grep --no-color -I -E -o -z -f "$pats" > "$gg" || rc=$?
     [ "$rc" -le 1 ] || _die "cannot search the tracked files for mentions"
   fi
   jq -n --slurpfile list "$list" --rawfile gg "$gg" "$_JQ_ARCHIVE_MENTIONS" \
     || _die "cannot list the archive candidates"
+}
+
+# --- archive --apply (design: "Apply") ---
+#
+# The moves of a run not yet re-keyed in the index. While _AR_PENDING is 1,
+# however the run ends (a failure's exit, a _die, INT or TERM through
+# _traps), _on_exit calls _archive_undo before cleanup (I1). Each move and
+# each directory is recorded before it is made, so one cut short by a signal
+# is undone too.
+_AR_PENDING=0
+_AR_OLD=()
+_AR_NEW=()
+_AR_DIRS=()          # the directories this run created, shallowest first (M3)
+
+# Reverse the recorded moves, last first: each whose file is at its new
+# path and not at its old one. Then remove the directories this run
+# created, deepest first, when empty. A reverse that fails is printed as the
+# git mv line still to run. Never exits; returns 1 when a line was printed.
+_archive_undo() {
+  local i="${#_AR_NEW[@]}" o n left=()
+  _AR_PENDING=0
+  while [ "$i" -gt 0 ]; do
+    i=$((i - 1))
+    o="${_AR_OLD[$i]}" n="${_AR_NEW[$i]}"
+    if { [ -e "$n" ] || [ -L "$n" ]; } && [ ! -e "$o" ] && [ ! -L "$o" ]; then
+      git mv -- "$n" "$o" >/dev/null 2>&1 || left+=("$(printf 'git mv -- %q %q' "$n" "$o")")
+    fi
+  done
+  i="${#_AR_DIRS[@]}"
+  while [ "$i" -gt 0 ]; do
+    i=$((i - 1))
+    rmdir -- "${_AR_DIRS[$i]}" 2>/dev/null || true
+  done
+  [ ${#left[@]} -gt 0 ] || return 0
+  echo "archive: could not undo every move; run these to restore:" >&2
+  printf '%s\n' "${left[@]}" >&2
+  return 1
+}
+
+# The batch from the candidate list (the --json object) and the named docs
+# ($ARGS.positional, normalized; none for a plain --apply):
+#   {errors: [lines], moves: [{old, new, mentions}], skipped: [{doc, why}]}
+# Named: each must be a candidate of either kind and unblocked, or the batch
+# fails. Plain: every status candidate; a blocked one is skipped. A path
+# holding a tab or a newline cannot be a move-entry --stdin pair.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ARCHIVE_SELECT='def why: if .blocked != null then .blocked
+      elif (.doc + .dest | test("[\t\n]")) then "its path holds a tab or a newline"
+      else null end;
+  (.candidates | map({key: .doc, value: .}) | from_entries) as $c
+  | (reduce $ARGS.positional[] as $n ([]; if any(.[]; . == $n) then . else . + [$n] end)) as $named
+  | if ($named | length) > 0 then
+      {errors: [$named[] as $n
+                | if $c[$n] == null then "archive: '\''\($n)'\'' is not an archive candidate"
+                  elif ($c[$n] | why) != null then "archive: '\''\($n)'\'' cannot be moved: \($c[$n] | why)"
+                  else empty end],
+       moves: [$named[] | $c[.] | select(. != null and why == null) | {old: .doc, new: .dest, mentions}],
+       skipped: []}
+    else
+      [.candidates[] | select(.reason == "status")] as $s
+      | {errors: [],
+         moves: [$s[] | select(why == null) | {old: .doc, new: .dest, mentions}],
+         skipped: [$s[] | select(why != null) | {doc, why: why}]}
+    end'
+
+# The report of a finished batch, from the selection.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ARCHIVE_REPORT='def pad($n): . + (" " * ($n - length));
+  (.skipped | map(.doc | length) | max // 0) as $w
+  | (.moves | map(select((.mentions | length) > 0))) as $m
+  | (["Archived \(.moves | length) doc(s)"]
+     + [.moves[] | "  \(.old) → \(.new)"]
+     + (if (.skipped | length) > 0
+        then ["", "Skipped (blocked):"] + [.skipped[] | "  " + (.doc | pad($w)) + "  " + .why]
+        else [] end)
+     + (if ($m | length) > 0
+        then ["", "Mentioned elsewhere (fix these links after moving):"]
+             + [$m[] | "  " + .old + ": " + (.mentions | join(", "))]
+        else [] end))
+  | join("\n")'
+
+# archive --apply [<doc>…]: preflight (the candidate list, whose blocked
+# reasons are the checks: tracked, destination free on disk and in the
+# index, archive_globs), git mv each doc, then re-key and deprecate through
+# move-entry --stdin and deprecate-entry, each run as a child under this
+# interpreter, so its exits cannot end this run before the rollback. This
+# run takes no index lock of its own and never writes the index.
+_archive_apply() {
+  local wanted=() p
+  for p in "$@"; do
+    _norm_path "$p" "doc path" || exit 1
+    wanted+=("$_NORM")
+  done
+  set --
+  _scratch_init
+  local list="$_SCRATCH/archive.json" sel="$_SCRATCH/archive-select.json"
+  _archive_candidates_json > "$list"
+  jq -c "$_JQ_ARCHIVE_SELECT" "$list" --args ${wanted[@]+"${wanted[@]}"} > "$sel" \
+    || _die "cannot select the docs to archive"
+  if [ "$(jq '.errors | length' "$sel")" -gt 0 ]; then
+    jq -r '.errors[]' "$sel" >&2
+    echo "archive: nothing was moved." >&2
+    exit 1
+  fi
+  local olds=() news=() o n
+  while IFS= read -r -d '' o && IFS= read -r -d '' n; do
+    olds+=("$o")
+    news+=("$n")
+  done < <(jq -j '.moves[] | .old + "\u0000" + .new + "\u0000"' "$sel")
+  if [ ${#olds[@]} -eq 0 ]; then
+    jq -r "$_JQ_ARCHIVE_REPORT" "$sel" || _die "cannot render the archive report"
+    return 0
+  fi
+
+  # Step 2: the moves. From the first directory made until move-entry has
+  # re-keyed the index, _on_exit undoes them.
+  local self="$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" err="$_SCRATCH/archive-child.err" \
+    pairfile="$_SCRATCH/archive-pairs" i=0 d up rc=0
+  local made=()
+  _AR_OLD=() _AR_NEW=() _AR_DIRS=()
+  _AR_PENDING=1
+  while [ "$i" -lt "${#olds[@]}" ]; do
+    o="${olds[$i]}" n="${news[$i]}"
+    # The directories mkdir -p is about to create, shallowest first.
+    d="${n%/*}" made=()
+    while [ -n "$d" ] && [ ! -d "$d" ]; do
+      made=("$d" ${made[@]+"${made[@]}"})
+      up="${d%/*}"
+      [ "$up" != "$d" ] || break
+      d="$up"
+    done
+    _AR_DIRS+=(${made[@]+"${made[@]}"})
+    mkdir -p -- "${n%/*}" || { echo "archive: cannot create ${n%/*}; undoing the moves." >&2; exit 1; }
+    _AR_OLD+=("$o")
+    _AR_NEW+=("$n")
+    if ! git mv -- "$o" "$n" >/dev/null 2>"$err"; then
+      cat "$err" >&2
+      echo "archive: git mv $o failed; undoing the moves." >&2
+      exit 1
+    fi
+    i=$((i + 1))
+  done
+
+  # Step 3: re-key the index in one batch, all or nothing. A signal while
+  # the child runs is held until its result is recorded, so a re-keyed index
+  # is never paired with undone moves.
+  : > "$pairfile"
+  i=0
+  while [ "$i" -lt "${#olds[@]}" ]; do
+    printf '%s\t%s\n' "${olds[$i]}" "${news[$i]}" >> "$pairfile"
+    i=$((i + 1))
+  done
+  _signals_defer
+  "$BASH" "$self" move-entry --stdin < "$pairfile" > /dev/null 2> "$err" || rc=$?
+  if [ "$rc" = 0 ]; then _AR_PENDING=0; fi
+  if [ "$rc" = 0 ] && [ -n "$_INDEX_SIG" ]; then
+    echo "archive: interrupted after the index keys followed the files; to deprecate them, run:" >&2
+    printf '%q' "$self" >&2
+    printf ' %q' deprecate-entry "${news[@]}" >&2
+    printf '\n' >&2
+  fi
+  _signals_restore
+  if [ "$rc" != 0 ]; then
+    cat "$err" >&2
+    echo "archive: move-entry failed (exit $rc); undoing the moves. The index is unchanged." >&2
+    exit 1
+  fi
+
+  # Step 4: deprecate the new keys (each keeps its superseded_by). The
+  # files and keys already agree, so a failure is not undone.
+  rc=0
+  "$BASH" "$self" deprecate-entry "${news[@]}" > /dev/null 2> "$err" || rc=$?
+  if [ "$rc" != 0 ]; then
+    cat "$err" >&2
+    printf 'archive: the files moved and the index keys followed, but deprecate-entry failed (exit %s); run:\n' "$rc" >&2
+    printf '%q' "$self" >&2
+    printf ' %q' deprecate-entry "${news[@]}" >&2
+    printf '\n' >&2
+    exit 1
+  fi
+
+  # Step 5: the report.
+  jq -r "$_JQ_ARCHIVE_REPORT" "$sel" || _die "cannot render the archive report"
 }
 
 cmd_archive() {
@@ -7206,8 +7450,14 @@ cmd_archive() {
     _usage_error archive "--base takes a ref (got an empty value)"
   fi
   if _opt_seen apply; then
-    echo "archive: --apply not implemented" >&2
-    exit 1
+    # C1: CI never moves files, whatever else is set. Checked before
+    # anything is read.
+    if [ -n "${GITHUB_ACTIONS:-}" ] || [ -n "${CI:-}" ]; then
+      echo "archive: --apply refuses to run in CI (GITHUB_ACTIONS or CI is set); CI never moves files" >&2
+      exit 1
+    fi
+    _archive_apply "$@"
+    return 0
   fi
   [ $# -eq 0 ] || _usage_error archive "doc paths are taken only with --apply"
 
