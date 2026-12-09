@@ -247,6 +247,8 @@ Mentioned elsewhere (fix these links after moving):
 - The header names the base commit and its committer date (M4). A local `origin/main` that has not been fetched
   lately makes the quiet rule older than it looks.
 - Each section is printed only when it has rows.
+- The text list cuts a status text (the status section's and the quiet section's) past 60 characters, ending it in
+  `…`, so one long status cannot push the destination column off the screen. `--json` keeps the whole text.
 - Nothing found prints `No archive candidates.`
 - Blocked candidates (destination taken, not tracked by git, outside `archive_globs`) are listed under
   `Blocked`, each with its reason. A plain `--apply` skips them and reports them.

@@ -11127,6 +11127,32 @@ test_archive_mentions_many_candidates() {
   teardown
 }
 
+test_archive_text_cuts_long_status() {
+  echo "test: archive's text list cuts a long status to 60 characters and keeps the destination column aligned"
+  setup
+  local long="Resolved after a long review that ran over three weeks and many commits, with notes on each one of them"
+  _ar_doc docs/issues/long.md "---\nstatus: $long\n---\n# L\n"
+  _ar_doc docs/issues/s1.md "---\nstatus: Resolved\n---\n# S1\n"
+  _ar_doc docs/issues/s2.md "---\nstatus: Closed\n---\n# S2\n"
+  printf '%s\n' "docs/issues/long.md::issue" "docs/issues/s1.md::issue" "docs/issues/s2.md::issue" \
+    | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[] | select(.doc == "docs/issues/long.md") | .detail | length > 60' \
+    "true" "--json keeps the whole status"
+  _ar_run
+  assert_contains "$AR_OUT" "  docs/issues/long.md  issue  ${long:0:59}… → docs/archive/issues/long.md" \
+    "the long status is cut to 60 characters, the last an ellipsis"
+  local rows cols widths
+  rows=$(printf '%s\n' "$AR_OUT" | grep '→ docs/archive/')
+  assert_eq "3" "$(printf '%s\n' "$rows" | wc -l | tr -d ' ')" "three status rows"
+  # The ellipsis is one character in three bytes: count it as one.
+  cols=$(printf '%s\n' "$rows" | sed 's/…/./' | awk '{ print index($0, "→") }' | sort -u | wc -l | tr -d ' ')
+  assert_eq "1" "$cols" "the destination column starts at one place on every row"
+  widths=$(printf '%s\n' "$rows" | sed 's/…/./' | awk '{ if (length($0) > m) m = length($0) } END { print m }')
+  assert_true "every row stays within 140 columns ($widths)" test "$widths" -le 140
+  teardown
+}
+
 test_archive_ledger_unavailable_no_glob_helper_prefix_mutes() {
   echo "test: when ledger ls fails and scripts/ledger/ is not beside doc-tools.sh, docs under an items.globs directory are no status candidates"
   setup
@@ -11842,6 +11868,7 @@ run_tests() {
   test_archive_mentions_top_level_doc
   test_archive_mentions_both_ends
   test_archive_mentions_many_candidates
+  test_archive_text_cuts_long_status
   test_archive_ledger_unavailable_no_glob_helper_prefix_mutes
   test_archive_apply_moves_status_only
   test_archive_apply_named_quiet

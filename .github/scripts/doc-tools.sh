@@ -2282,8 +2282,9 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   standing alone as a path: no path character ([A-Za-z0-9._/-]) right
   before it, past a leading ./ or ../ (or, for its repository path, one /),
   and none right after it, past one "." (docs/archive/, the index and the
-  doc itself left out); the list prints them under Mentioned elsewhere.
-  When ledger ls fails, a doc items.globs matches is no candidate (without
+  doc itself left out); the list prints them under Mentioned elsewhere, and
+  cuts a status text past 60 characters (--json keeps it whole). When
+  ledger ls fails, a doc items.globs matches is no candidate (without
   scripts/ledger/ beside doc-tools.sh, no doc under an items.globs
   directory is a status candidate). --json prints the list as JSON; its
   summary.status and summary.quiet count the unblocked candidates. --json
@@ -6856,6 +6857,8 @@ _JQ_ARCHIVE_QUIET='def tree($s; $type_at; $oid_at; $want):
 # sections; a section pads its other columns to its own widest.
 # shellcheck disable=SC2016  # jq program, not shell expansion
 _JQ_ARCHIVE_TEXT='def pad($n): . + (" " * ($n - length));
+  # Status text cut to $n characters, the last one an ellipsis (--json keeps it whole).
+  def cut($n): if length > $n then .[0:($n - 1)] + "…" else . end;
   # Rows (arrays of strings) as lines: each column but the last padded to
   # its widest (at least $w[i]), column i joined to the one before by
   # $sep[i - 1].
@@ -6879,11 +6882,11 @@ _JQ_ARCHIVE_TEXT='def pad($n): . + (" " * ($n - length));
           + $note
           + (if ($s | length) > 0
              then ["", "By status (\($s | length)) — `archive --apply` moves these:"]
-                  + [$s | map([.doc, (.doc_type // "—"), .detail, "→ " + .dest]) | table($w; ["  ", "  ", " "])]
+                  + [$s | map([.doc, (.doc_type // "—"), (.detail | cut(60)), "→ " + .dest]) | table($w; ["  ", "  ", " "])]
              else [] end)
           + (if ($q | length) > 0
              then ["", "Landed and quiet, no terminal status (\($q | length)) — move only by name (`archive --apply <doc>`):"]
-                  + [$q | map([.doc, (.doc_type // "—"), (.detail // "—"),
+                  + [$q | map([.doc, (.doc_type // "—"), (.detail // "—" | cut(60)),
                                "last change \(.last_change.date) (\(.last_change.commit)), \(.last_change.days) days"])
                         | table($w; ["  ", "  ", "  "])]
              else [] end)
