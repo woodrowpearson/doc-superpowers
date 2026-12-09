@@ -1847,11 +1847,69 @@ test_attested_range_unexplained() {
     "hand-stamped and an old attestation that no longer explains: unexplained; edited, attested, nothing moved, not re-stamped, record, archived, deprecated: not"
   assert_json_field "$out" '.unexplained_count' "2" "unexplained_count 2"
   assert_json_field "$out" '.unexplained[0] | tojson' \
-    "{\"doc\":\"docs/hand.md\",\"doc_type\":\"architecture\",\"last_verified\":\"2026-12-05T10:00:00Z\",\"refs\":[{\"ref\":\"new/\",\"from\":null,\"to\":\"$o1\"},{\"ref\":\"old/\",\"from\":\"$l1\",\"to\":null},{\"ref\":\"src/\",\"from\":\"$o1\",\"to\":\"$o2\"}]}" \
-    "each item: doc, doc_type, last_verified, the changed refs sorted (added, removed, moved)"
+    "{\"doc\":\"docs/hand.md\",\"doc_type\":\"architecture\",\"last_verified\":\"2026-12-05T10:00:00Z\",\"refs\":[{\"ref\":\"new/\",\"from\":null,\"to\":\"$o1\"},{\"ref\":\"src/\",\"from\":\"$o1\",\"to\":\"$o2\"}]}" \
+    "each item: doc, doc_type, last_verified, the moved refs sorted (an added id no dropped ref had, a changed id; the dropped old/ never)"
   assert_json_field "$out" '.unexplained[1].refs | tojson' "[{\"ref\":\"lib/\",\"from\":null,\"to\":\"$l1\"}]" \
     "kept: only the ref that changed"
   assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/attested.md" "the attested stamp is listed as attested"
+  teardown
+}
+
+# A ref renamed (move-entry: key changed, id kept) or dropped (set-code-refs)
+# moves no content, so a plain re-verify of the citing doc needs no reason and
+# is never an unexplained stamp. A renamed ref whose content also changed is.
+test_attested_range_rename_and_drop_not_unexplained() {
+  echo "test: attested --range: a plain re-verify after move-entry or set-code-refs dropping a ref is not unexplained; a real move is"
+  setup
+  mkdir -p lib
+  echo "# B" > docs/b.md
+  echo "# C" > docs/c.md
+  echo "x" > lib/x.js
+  git add -A && git commit -m "add docs" --quiet
+  printf 'docs/architecture.md:src/:architecture\ndocs/b.md:docs/architecture.md,src/:architecture\ndocs/c.md:src/,lib/:architecture\n' \
+    | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  # An older last_verified at the base, so the re-verify below changes it.
+  jq '.docs |= map_values(.last_verified = "2026-12-01T10:00:00Z")' docs/.doc-index.json \
+    > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  git add -A && git commit -m "base index" --quiet
+  git checkout -q -b topic
+
+  # One: rename a cited doc, repoint, re-verify the citing doc plainly.
+  git mv docs/architecture.md docs/arch2.md
+  "$DOC_TOOLS" move-entry docs/architecture.md docs/arch2.md >/dev/null 2>&1
+  local rc=0
+  "$DOC_TOOLS" update-index docs/b.md >/dev/null 2>&1 || rc=$?
+  assert_eq "0" "$rc" "fixture: the plain re-verify after a rename needs no reason"
+  # Two: drop a ref, re-verify plainly.
+  "$DOC_TOOLS" set-code-refs docs/c.md --refs src/ >/dev/null 2>&1
+  rc=0
+  "$DOC_TOOLS" update-index docs/c.md >/dev/null 2>&1 || rc=$?
+  assert_eq "0" "$rc" "fixture: the plain re-verify after a drop needs no reason"
+  git add -A && git commit -m "rename, drop, re-verify" --quiet
+
+  local base_json head_json out
+  base_json=$(git show main:docs/.doc-index.json)
+  head_json=$(cat docs/.doc-index.json)
+  assert_eq "false" "$(jq -n --argjson b "$base_json" --argjson h "$head_json" \
+    '[$b.docs["docs/b.md"], $h.docs["docs/b.md"], $b.docs["docs/c.md"], $h.docs["docs/c.md"]]
+     | (.[0].last_verified == .[1].last_verified) or (.[0].code_oids == .[1].code_oids)
+       or (.[2].last_verified == .[3].last_verified) or (.[2].code_oids == .[3].code_oids)')" \
+    "fixture: both citing docs' last_verified and code_oids changed, their content_hash did not"
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1)
+  assert_json_field "$out" '.unexplained_count' "0" "renamed and dropped refs: no unexplained stamp"
+  assert_json_field "$out" '.count' "0" "…and nothing attested"
+  teardown
+
+  # Three (positive control): a renamed ref whose content also changed,
+  # re-stamped with no reason, is still listed, with that ref alone.
+  setup
+  _avb_range '{"docs/h.md": e("sha256:aa"; {"old/": o1, "src/": l1}; t1)}' \
+    '{"docs/h.md": e("sha256:aa"; {"new/": o2, "src/": l1}; t2)}'
+  local o2=2222222222222222222222222222222222222222
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1)
+  assert_json_field "$out" '.unexplained | map(.doc) | join(",")' "docs/h.md" "a real move with no reason: listed"
+  assert_json_field "$out" '.unexplained[0].refs | tojson' "[{\"ref\":\"new/\",\"from\":null,\"to\":\"$o2\"}]" \
+    "…with the moved ref only (not the dropped old/, not the unchanged src/)"
   teardown
 }
 
@@ -12893,6 +12951,7 @@ run_tests() {
   test_attested_range_inert_at_head
   test_attested_range_renamed_doc
   test_attested_range_unexplained
+  test_attested_range_rename_and_drop_not_unexplained
   test_attested_range_errors
   test_attested_range_edges
   test_check_freshness_attested_on_legacy_entry

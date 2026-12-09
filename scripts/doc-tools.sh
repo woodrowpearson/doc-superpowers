@@ -2486,8 +2486,9 @@ attested|cmd_attested|repo|range= tree=
   differ from the base entry's (or the base has none in force; a doc
   renamed in the range lists as new; at alone is not compared). It also
   lists unexplained stamps: an entry in both whose last_verified changed,
-  content_hash did not, and code_oids did, with no new attestation in
-  force, each with the refs whose ids changed. Output: {range, count,
+  content_hash did not, and a ref's recorded id changed (a renamed or
+  dropped ref not counted), with no new attestation in force, each with
+  those refs. Output: {range, count,
   attested: [{doc, doc_type, reason, at, refs: [{ref, from, to}]}],
   unexplained_count, unexplained: [{doc, doc_type, last_verified, refs}]},
   each list sorted by doc. Exits 0 on a readable index (a count of 0
@@ -5773,7 +5774,16 @@ cmd_move_entry() {
   # The batch is one simultaneous rename, so
   # a chain a→b, b→c maps every old path through $m once, never twice.
   # shellcheck disable=SC2016  # jq program, not shell expansion
-  _index_apply '$mv[0] as $m
+  _index_apply '
+    # rekey($m): an object keyed by ref path (code_oids, attested.refs) with
+    # each moved key renamed; a key the object already holds for the new path
+    # (unmoved) keeps its own value.
+    def rekey($m): [to_entries[]
+        | {k: (if $m[.key] != null then $m[.key].new else .key end),
+           v: .value, moved: ($m[.key] != null)}] as $p
+      | reduce $p[] as $e ({};
+          if has($e.k) and $e.moved then . else .[$e.k] = $e.v end);
+    $mv[0] as $m
     | .docs |= (to_entries
                | map(if $m[.key] != null
                      then {key: $m[.key].new, value: (.value + {content_hash: $m[.key].hash})}
@@ -5799,22 +5809,14 @@ cmd_move_entry() {
              else . end)
           | (if (.code_oids | type) == "object"
                 and any(.code_oids | keys[]; $m[.] != null)
-             then .code_oids |= ([to_entries[]
-                    | {k: (if $m[.key] != null then $m[.key].new else .key end),
-                       v: .value, moved: ($m[.key] != null)}] as $p
-                  | reduce $p[] as $e ({};
-                      if has($e.k) and $e.moved then . else .[$e.k] = $e.v end))
+             then .code_oids |= rekey($m)
              else . end)
           # attested.refs is keyed by ref path like code_oids, and its keys
           # move the same way (an own key for the new path wins), so a renamed
           # ref keeps its attestation. An entry without the object is untouched.
           | (if (.attested | type) == "object" and (.attested.refs | type) == "object"
                 and any(.attested.refs | keys[]; $m[.] != null)
-             then .attested.refs |= ([to_entries[]
-                    | {k: (if $m[.key] != null then $m[.key].new else .key end),
-                       v: .value, moved: ($m[.key] != null)}] as $p
-                  | reduce $p[] as $e ({};
-                      if has($e.k) and $e.moved then . else .[$e.k] = $e.v end))
+             then .attested.refs |= rekey($m)
              else . end)
         end)' \
     --slurpfile mv "$map"
@@ -8040,9 +8042,11 @@ cmd_status() {
 # renamed in the range is new) had none in force or one differing in reason,
 # content_hash or refs (at is not compared: a re-verify moves it). Unexplained
 # (range only): an entry in both, eligible at the head, whose last_verified
-# changed, content_hash did not, and code_oids did, and that is not listed as
-# attested; its refs are the code_oids keys whose ids differ (null where a
-# side has none). Both lists sorted by doc.
+# changed, content_hash did not, and a ref moved, and that is not listed as
+# attested. A head ref moved when the base has the key with another id, or
+# lacks the key and its id is not one a dropped base key had (a rename keeps
+# the id); a dropped ref never moved. Its refs are the moved ones (from null
+# where the base lacks the key). Both lists sorted by doc.
 # shellcheck disable=SC2016  # jq program, not shell expansion
 _JQ_ATTESTED_REPORT='
   def eligible($k; $e):
@@ -8068,12 +8072,17 @@ _JQ_ATTESTED_REPORT='
            | select(eligible($k; $e) and ($b | type) == "object")
            | select($e.last_verified != $b.last_verified
                     and $e.content_hash == $b.content_hash
-                    and oids($e) != oids($b)
                     and ($listed[$k] | not))
            | oids($e) as $ho | oids($b) as $bo
+           | [$bo | to_entries[] | select(.key as $x | $ho | has($x) | not) | .value] as $gone
+           | [$ho | keys[] | . as $r
+              | select(if $bo | has($r) then $bo[$r] != $ho[$r]
+                       else $ho[$r] != null
+                            and ([$gone[] | select(. == $ho[$r])] | length) == 0 end)
+              | {ref: $r, from: $bo[$r], to: $ho[$r]}] as $moved
+           | select($moved | length > 0)
            | {doc: $k, doc_type: ($e.doc_type // null), last_verified: $e.last_verified,
-              refs: [$ho + $bo | keys[] | select($ho[.] != $bo[.])
-                     | {ref: ., from: $bo[.], to: $ho[.]}]}]
+              refs: $moved}]
           | sort_by(.doc)
      end) as $un
   | {range: $range, count: ($att | length), attested: $att,
