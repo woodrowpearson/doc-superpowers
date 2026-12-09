@@ -4782,10 +4782,85 @@ test_move_entry_attested_refs_own_key_wins() {
   jq '.docs["docs/workflows.md"].attested.refs["docs/arch-renamed.md"] = {from: null, to: "2222222222222222222222222222222222222222"}' \
     docs/.doc-index.json > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
   git mv docs/architecture.md docs/arch-renamed.md
+  git commit -m "rename" --quiet
   "$DOC_TOOLS" move-entry docs/architecture.md docs/arch-renamed.md >/dev/null 2>&1
   assert_json_field "$(cat docs/.doc-index.json)" \
     '.docs["docs/workflows.md"].attested.refs | to_entries | map("\(.key)=\(.value.to)") | join(",")' \
     "docs/arch-renamed.md=2222222222222222222222222222222222222222" "the own key wins, no stray key"
+  teardown
+}
+
+test_move_entry_stdin_batch_repoints_attested_refs() {
+  echo "test: move-entry --stdin, two moves in one batch: an attested entry's refs key and a plain entry's code_oids key both follow"
+  setup
+  echo "# W" > docs/workflows.md
+  echo "# G" > docs/guide.md
+  echo "# N" > docs/notes.md
+  git add -A && git commit -m "add" --quiet
+  printf 'docs/architecture.md:src/:architecture\ndocs/notes.md:src/:notes\ndocs/workflows.md:docs/architecture.md,src/:workflows\ndocs/guide.md:docs/notes.md,src/:guide\n' \
+    | "$DOC_TOOLS" build-index 2>/dev/null
+  "$DOC_TOOLS" update-index docs/workflows.md docs/guide.md >/dev/null 2>&1
+  jq '.docs["docs/workflows.md"] |= (.attested = {reason: "a cited page was renamed", at: .last_verified,
+        content_hash: .content_hash,
+        refs: {"docs/architecture.md": {from: "1111111111111111111111111111111111111111",
+                                        to: .code_oids["docs/architecture.md"]}}})' \
+    docs/.doc-index.json > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  local before json out want_att want_oid
+  before=$(cat docs/.doc-index.json)
+  want_att=$(printf '%s' "$before" | jq -c '.docs["docs/workflows.md"].attested.refs["docs/architecture.md"]')
+  want_oid=$(printf '%s' "$before" | jq -r '.docs["docs/guide.md"].code_oids["docs/notes.md"]')
+  git mv docs/architecture.md docs/arch-renamed.md
+  git mv docs/notes.md docs/notes-renamed.md
+  git commit -m "rename" --quiet
+  printf 'docs/architecture.md\tdocs/arch-renamed.md\ndocs/notes.md\tdocs/notes-renamed.md\n' \
+    | "$DOC_TOOLS" move-entry --stdin >/dev/null 2>&1
+  json=$(cat docs/.doc-index.json)
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs | keys | join(",")' \
+    "docs/arch-renamed.md" "attested entry: the refs key names the new path, the old one is gone"
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs["docs/arch-renamed.md"] | tojson' \
+    "$want_att" "attested entry: the moved ref keeps its {from, to}"
+  assert_json_field "$json" '.docs["docs/guide.md"].code_oids | has("docs/notes.md")' "false" \
+    "plain entry: the old code_oids key is gone"
+  assert_json_field "$json" '.docs["docs/guide.md"].code_oids["docs/notes-renamed.md"]' "$want_oid" \
+    "plain entry: its id moved to the new key"
+  assert_json_field "$json" '.docs["docs/guide.md"] | has("attested")' "false" "plain entry: gains no attested"
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/workflows.md"].attested.refs | map(.ref) | join(",")' \
+    "docs/arch-renamed.md" "check-freshness still reports the entry attested, under the new ref"
+  assert_json_field "$out" '.summary.attested' "1" "summary.attested 1"
+  teardown
+}
+
+test_move_entry_stdin_chain_repoints_attested_refs_once() {
+  echo "test: move-entry --stdin chain a->b, b->c maps each attested ref key once, as for code_oids"
+  setup
+  echo "# B" > docs/b.md
+  echo "# W" > docs/workflows.md
+  git add -A && git commit -m "add" --quiet
+  printf 'docs/architecture.md:src/:architecture\ndocs/b.md:src/:guide\ndocs/workflows.md:docs/architecture.md,docs/b.md:workflows\n' \
+    | "$DOC_TOOLS" build-index 2>/dev/null
+  jq '.docs["docs/workflows.md"] |= (
+        .code_oids["docs/architecture.md"] = "aaaa000000000000000000000000000000000000"
+        | .code_oids["docs/b.md"] = "bbbb000000000000000000000000000000000000"
+        | .attested = {reason: "two cited pages were renamed", at: "2026-12-08T10:00:00Z",
+                       content_hash: .content_hash,
+                       refs: {"docs/architecture.md": {from: "1111111111111111111111111111111111111111",
+                                                       to: "aaaa000000000000000000000000000000000000"},
+                              "docs/b.md": {from: "2222222222222222222222222222222222222222",
+                                            to: "bbbb000000000000000000000000000000000000"}}})' \
+    docs/.doc-index.json > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  git mv docs/b.md docs/c.md
+  git mv docs/architecture.md docs/b.md
+  git commit -m "rename" --quiet
+  printf 'docs/architecture.md\tdocs/b.md\ndocs/b.md\tdocs/c.md\n' | "$DOC_TOOLS" move-entry --stdin >/dev/null 2>&1
+  local json
+  json=$(cat docs/.doc-index.json)
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs | keys | join(",")' "docs/b.md,docs/c.md" \
+    "a -> b and b -> c, each once"
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs["docs/b.md"] | "\(.from) \(.to)"' \
+    "1111111111111111111111111111111111111111 aaaa000000000000000000000000000000000000" "a's {from, to} travels to b"
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs["docs/c.md"] | "\(.from) \(.to)"' \
+    "2222222222222222222222222222222222222222 bbbb000000000000000000000000000000000000" "b's {from, to} travels to c"
   teardown
 }
 
@@ -4795,6 +4870,7 @@ test_move_entry_keeps_a_moved_entrys_attested_in_force() {
   local before out
   before=$(jq -c '.docs["docs/architecture.md"].attested' docs/.doc-index.json)
   git mv docs/architecture.md docs/arch-renamed.md
+  git commit -m "rename" --quiet
   "$DOC_TOOLS" move-entry docs/architecture.md docs/arch-renamed.md >/dev/null 2>&1
   assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/arch-renamed.md"].attested | tojson' \
     "$before" "the object travels with the entry unchanged"
@@ -12882,6 +12958,8 @@ run_tests() {
   test_move_entry_repoints_attested_refs
   test_move_entry_attested_refs_own_key_wins
   test_move_entry_keeps_a_moved_entrys_attested_in_force
+  test_move_entry_stdin_batch_repoints_attested_refs
+  test_move_entry_stdin_chain_repoints_attested_refs_once
   test_audit_merges_finds_a_silent_revert
   test_audit_merges_clean_through_the_driver
   test_audit_merges_reports_a_refusal
