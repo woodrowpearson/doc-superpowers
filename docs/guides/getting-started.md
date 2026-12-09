@@ -305,6 +305,7 @@ For code review and commit review integration, see `references/integration-patte
 | `/doc-superpowers update [scope] [--report=<path>]` | Execute doc updates from an audit report (default: this session's audit, else the freshness check) |
 | `/doc-superpowers diagram [scope]` | Regenerate architecture and workflow diagrams |
 | `/doc-superpowers sync` | Sync doc index with filesystem |
+| `/doc-superpowers archive` | List the docs ready for `docs/archive/` (a finished status, or a plan landed and quiet for 30 days) and move the ones you name (`doc-tools.sh archive --apply <doc>…`) |
 | `/doc-superpowers hooks install [--git] [--claude] [--ci] [--all] [--ledger] [--ledger-claude] [--search] [--search-gate] [--workflows=<csv\|all\|none>] [--force] [--base-branch NAME] [--cron EXPR] [--ci-strict[=true\|false]] [--marketplace-url URL]` | Install workflow hooks (CI: the shell workflows by default, the rest by name; choices recorded; the ledger sets and doc-search's `--search` and `--search-gate` opt-ins, never in `--all`) |
 | `/doc-superpowers hooks status [--git] [--claude] [--ci] [--all] [--ledger] [--ledger-claude] [--search] [--search-gate] [--json] [--check]` | Show installed hooks (`--check`: each committed CI copy and the `--search` launcher against what `install` writes now; exit 1 on drift) |
 | `bash "$DOC_SUPERPOWERS_ROOT/scripts/hooks/install.sh" upgrade [--to vX.Y.Z] [--check]` | Move a checkout install to a release tag (`--check`: exit 1 when behind); a plugin install updates with `claude plugin update doc-superpowers` |

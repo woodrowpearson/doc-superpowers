@@ -145,7 +145,7 @@ Every write action (`init`, `update`, `sync`, `release`, `spec-generate`) must s
 
 ### Archive Conventions
 
-Superseded and deleted docs are moved to `docs/archive/{type}/`:
+Superseded, finished and deleted docs are moved to `docs/archive/`, the path below `docs/` kept (`docs/plans/a.md` → `docs/archive/plans/a.md`):
 
 | Archive Directory | Contents |
 |-------------------|----------|
@@ -156,13 +156,13 @@ Superseded and deleted docs are moved to `docs/archive/{type}/`:
 
 Archived docs retain their original filenames. Their `.doc-index.json` entries are re-keyed and deprecated.
 
-**Archive model (decided in sweep 05ea982 I-3).** Archival needs the user's yes first (see [Safety Rules](#safety-rules); in a CI run nobody answers, so the move is reported instead). Then it is three steps, all through `doc-tools.sh`:
+**Archive model (decided in sweep 05ea982 I-3).** Archival needs the user's yes first (see [Safety Rules](#safety-rules); in a CI run nobody answers, so the move is reported instead). `doc-tools.sh archive` finds the candidates (a status terminal for the doc's type, or a plan or audit report landed and quiet on the base) and `archive --apply <doc>…` runs the three steps below for the named docs, undoing a failed move; a later failure is reported with its recovery commands (it refuses in CI; `references/doc-spec.md` → *Archiving*). By hand it is three steps, all through `doc-tools.sh`:
 
 1. `git mv docs/<type>/<name>.md docs/archive/<type>/<name>.md`
 2. `doc-tools.sh move-entry <old> <new>` re-keys the entry, preserving all of its metadata, and repoints the other entries that cite it. For a batch, use `move-entry --stdin` with one `<old><TAB><new>` line per doc: one index write, and nothing written if any pair is bad.
 3. `doc-tools.sh deprecate-entry <new> [--superseded-by <successor>]`
 
-There is no `archived_at` field. The `docs/archive/` path and the `deprecated` status already record the archival, and git holds its date. PR #16's Option B, an `archive-entry` verb that stamps `archived_at`, was not needed once batch `move-entry` existed. A consumer's `*archive_doc*` script keeps its own policy (what is eligible, where it moves) and uses these verbs for the index. An archived doc is a record doc, so it is never reported stale.
+There is no `archived_at` field. The `docs/archive/` path and the `deprecated` status already record the archival, and git holds its date. PR #16's Option B, an `archive-entry` verb that stamps `archived_at`, was not needed once batch `move-entry` existed; the `archive` verb stamps nothing either, and writes the index only through `move-entry --stdin` and `deprecate-entry`. A consumer's `*archive_doc*` script keeps its own policy (what is eligible, where it moves) and uses these verbs for the index. An archived doc is a record doc, so it is never reported stale.
 
 ## Testing
 

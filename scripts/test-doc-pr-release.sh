@@ -5401,4 +5401,272 @@ test_cite_resolve_continuation_stops_at_a_paragraph
 test_cite_resolve_invalid_range
 test_cite_resolve_usage_and_cannot_run
 
+# ============================================================================
+# archive-report.sh and the schedule's archive step (report only, D8)
+# ============================================================================
+echo
+echo "=== archive-report.sh ==="
+
+AR_STEP="$STEPS_DIR/archive-report.sh"
+
+# The archive --json result the stub prints: one status candidate, one quiet
+# candidate, one blocked candidate (invented docs).
+AR_JSON_SOME='{"base":"origin/main","base_commit":"1a2b3c4","base_date":"2026-06-12","quiet_available":true,"quiet_unavailable_reason":null,"quiet_days":30,"ledger_available":null,"ledger_unavailable_reason":null,
+"summary":{"status":1,"quiet":1,"blocked":1},
+"candidates":[
+ {"doc":"docs/plans/2026-01-02-widget-plan.md","doc_type":"plan","reason":"status","status":"Completed","detail":"Completed","dest":"docs/archive/plans/2026-01-02-widget-plan.md","last_change":null,"blocked":null,"mentions":[]},
+ {"doc":"docs/plans/2026-01-03-gadget-audit.md","doc_type":"audit","reason":"quiet","status":null,"detail":null,"dest":"docs/archive/plans/2026-01-03-gadget-audit.md","last_change":{"commit":"5d6e7f8","date":"2026-02-01","days":95},"blocked":null,"mentions":[]},
+ {"doc":"docs/plans/2026-01-04-sprocket-plan.md","doc_type":"plan","reason":"status","status":"Done","detail":"Done","dest":"docs/archive/plans/2026-01-04-sprocket-plan.md","last_change":null,"blocked":"destination exists","mentions":[]}]}'
+# Quiet candidates only, one whose status text holds an @-mention (invented).
+AR_JSON_QUIET='{"base":"origin/main","base_commit":"1a2b3c4","base_date":"2026-06-12","quiet_available":true,"quiet_unavailable_reason":null,"quiet_days":30,"ledger_available":null,"ledger_unavailable_reason":null,
+"summary":{"status":0,"quiet":1,"blocked":0},
+"candidates":[
+ {"doc":"docs/plans/2026-01-05-gizmo-plan.md","doc_type":"plan","reason":"quiet","status":"Draft, ask @someone","detail":"Draft, ask @someone","dest":"docs/archive/plans/2026-01-05-gizmo-plan.md","last_change":{"commit":"9a8b7c6","date":"2026-02-02","days":94},"blocked":null,"mentions":[]}]}'
+AR_JSON_NONE='{"base":"origin/main","base_commit":"1a2b3c4","base_date":"2026-06-12","quiet_available":false,"quiet_unavailable_reason":"shallow clone","quiet_days":30,"ledger_available":null,"ledger_unavailable_reason":null,"summary":{"status":0,"quiet":0,"blocked":0},"candidates":[]}'
+
+# _ar_repo <json> <exit>: a directory with a doc index and a stub
+# .github/scripts/doc-tools.sh that records its arguments in .stub-args and
+# prints <json>, exiting <exit>. Echoes the path.
+_ar_repo() {
+  local dir
+  dir=$(harness_mktemp_d ar-repo)
+  mkdir -p "$dir/docs" "$dir/.github/scripts"
+  printf '{"version":3,"docs":{}}\n' > "$dir/docs/.doc-index.json"
+  printf '%s' "$1" > "$dir/stub.json"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" > .stub-args\ncat stub.json\nexit %s\n' "$2" > "$dir/.github/scripts/doc-tools.sh"
+  chmod +x "$dir/.github/scripts/doc-tools.sh"
+  printf '%s' "$dir"
+}
+
+test_archive_report_candidates() {
+  echo "Test: archive-report.sh — candidates: status ok, count (status + quiet), the report file, summary rows, exit 0"
+  local repo out rc sum
+  repo=$(_ar_repo "$AR_JSON_SOME" 0)
+  out="$(harness_mktemp_d step)/out"
+  sum="$out.summary"
+  : > "$sum"
+  rc=0
+  run_installed "$repo" "$out" BASE_REF=origin/main GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0" "$rc" "exits 0"
+  assert_eq "archive --json --base origin/main" "$(cat "$repo/.stub-args" 2>/dev/null)" "runs doc-tools.sh archive --json --base \$BASE_REF"
+  assert_eq "ok|2|$out.tmp/archive.json" "$(_out "$out" status)|$(_out "$out" count)|$(_out "$out" report)" \
+    "status ok, count 2 (the blocked one does not count), report \$RUNNER_TEMP/archive.json"
+  assert_eq "$AR_JSON_SOME" "$(cat "$out.tmp/archive.json" 2>/dev/null)" "the report file holds the verb's result"
+  assert_eq "" "$(_out_bad_lines "$out")" "every step output is one key=value line"
+  local s
+  s=$(cat "$sum")
+  assert_contains "$s" "### Archive candidates" "the summary has the heading"
+  assert_contains "$s" '- `docs/plans/2026-01-02-widget-plan.md` — status: Completed' "…a status row: doc, reason, detail"
+  assert_contains "$s" '- `docs/plans/2026-01-03-gadget-audit.md` — quiet: last change 2026-02-01, 95 days ago' "…a quiet row with its last change"
+  assert_not_contains "$s" "sprocket" "…no row for the blocked candidate"
+  assert_contains "$s" "1 blocked candidate(s)" "…which is counted"
+  assert_contains "$s" 'Run locally: `doc-tools.sh archive`' "…the local list"
+  assert_contains "$s" 'doc-tools.sh archive --apply <docs>' "…and the --apply line"
+  assert_contains "$s" '`doc-tools.sh archive --apply` (the status candidates)' "…with the plain --apply clause (a status candidate is listed)"
+  assert_contains "$s" "**2 candidate(s)** (1 by status, 1 quiet), listed only: nothing is moved here." "…the count line"
+}
+
+test_archive_report_quiet_only_mention() {
+  echo "Test: archive-report.sh — quiet candidates only: no plain --apply clause; an @ in a status text never mentions anyone"
+  local repo out rc sum s zw
+  zw=$(printf '\342\200\213')
+  repo=$(_ar_repo "$AR_JSON_QUIET" 0)
+  out="$(harness_mktemp_d step)/out"
+  sum="$out.summary"
+  : > "$sum"
+  rc=0
+  run_installed "$repo" "$out" BASE_REF=origin/main GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0|ok|1" "$rc|$(_out "$out" status)|$(_out "$out" count)" "exits 0, status ok, count 1"
+  s=$(cat "$sum")
+  assert_contains "$s" "- \`docs/plans/2026-01-05-gizmo-plan.md\` — quiet: Draft, ask @${zw}someone; last change 2026-02-02, 94 days ago" \
+    "the status text's @ is followed by a zero-width space"
+  assert_not_contains "$s" "@someone" "…so it never reads as a mention"
+  assert_contains "$s" 'then `doc-tools.sh archive --apply <docs>` (a quiet candidate moves only by name).' "…the named --apply line"
+  assert_not_contains "$s" '(the status candidates)' "…and no plain --apply clause without a status candidate"
+}
+
+test_archive_report_none() {
+  echo "Test: archive-report.sh — no candidates: count 0, the summary says none (and why quiet is unavailable)"
+  local repo out rc sum s
+  repo=$(_ar_repo "$AR_JSON_NONE" 0)
+  out="$(harness_mktemp_d step)/out"
+  sum="$out.summary"
+  : > "$sum"
+  rc=0
+  run_installed "$repo" "$out" BASE_REF= GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0|ok|0" "$rc|$(_out "$out" status)|$(_out "$out" count)" "exits 0, status ok, count 0"
+  assert_eq "archive --json" "$(cat "$repo/.stub-args" 2>/dev/null)" "an empty BASE_REF passes no --base (the verb's default)"
+  s=$(cat "$sum")
+  assert_contains "$s" "### Archive candidates" "the summary has the heading"
+  assert_contains "$s" "No archive candidates." "…and says there are none"
+  assert_contains "$s" "quiet: unavailable (shallow clone)" "…and why the quiet rule did not run"
+  assert_not_contains "$s" "--apply" "…with no --apply line"
+}
+
+test_archive_report_error() {
+  echo "Test: archive-report.sh — the verb exits 1 (or 2, or prints no JSON): status error, no count, the summary says so, exit 0"
+  local repo out rc sum
+  repo=$(_ar_repo "$AR_JSON_SOME" 1)
+  out="$(harness_mktemp_d step)/out"
+  sum="$out.summary"
+  : > "$sum"
+  rc=0
+  run_installed "$repo" "$out" BASE_REF=origin/main GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0|error|" "$rc|$(_out "$out" status)|$(_out "$out" count)" "exit 1 from the verb: exits 0, status error, no count"
+  assert_contains "$(cat "$sum")" "could not list archive candidates" "…the summary says so"
+  assert_contains "$(cat "$out.log")" "::warning::" "…with a ::warning::"
+  repo=$(_ar_repo "$AR_JSON_SOME" 2)
+  rc=0
+  run_installed "$repo" "$out" BASE_REF=origin/main GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0|error" "$rc|$(_out "$out" status)" "exit 2 from the verb: status error, exits 0"
+  repo=$(_ar_repo 'not json' 0)
+  rc=0
+  run_installed "$repo" "$out" BASE_REF=origin/main GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0|error|" "$rc|$(_out "$out" status)|$(_out "$out" count)" "output that is not archive --json: status error, no count"
+  repo=$(_ar_repo "$AR_JSON_SOME" 0)
+  rm -f "$repo/docs/.doc-index.json"
+  rc=0
+  run_installed "$repo" "$out" BASE_REF=origin/main GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0|ok|0" "$rc|$(_out "$out" status)|$(_out "$out" count)" "no doc index: status ok, count 0 (nothing to list)"
+  assert_true "…and the verb is not run" test ! -e "$repo/.stub-args"
+}
+
+# A candidate whose doc path and status text are workflow commands (invented):
+# the step may print them to the run's summary, never at a log line's start.
+AR_JSON_CMDS='{"base":"origin/main","base_commit":"1a2b3c4","base_date":"2026-06-12","quiet_available":true,"quiet_unavailable_reason":null,"quiet_days":30,"ledger_available":null,"ledger_unavailable_reason":null,
+"summary":{"status":1,"quiet":0,"blocked":0},
+"candidates":[
+ {"doc":"docs/plans/::warning::y.md","doc_type":"plan","reason":"status","status":"::error::x","detail":"::error::x\n::error::nl","dest":"docs/archive/plans/::warning::y.md","last_change":null,"blocked":null,"mentions":[]}]}'
+
+test_archive_report_no_workflow_command_from_doc_text() {
+  echo "Test: archive-report.sh — a doc path or status text that is a workflow command never starts a log line"
+  local repo out rc sum cmds
+  repo=$(_ar_repo "$AR_JSON_CMDS" 0)
+  out="$(harness_mktemp_d step)/out"
+  sum="$out.summary"
+  : > "$sum"
+  rc=0
+  run_installed "$repo" "$out" BASE_REF=origin/main GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0|ok|1" "$rc|$(_out "$out" status)|$(_out "$out" count)" "exits 0, status ok, count 1"
+  cmds=$(grep '^::' "$out.log" || true)
+  assert_eq "" "$cmds" "the log (stdout and stderr) has no line starting with ::"
+  assert_contains "$(cat "$sum")" '- `docs/plans/::warning::y.md` — status: ::error::x ::error::nl' \
+    "…while the doc path and the status text do reach the summary (its newline folded to a space)"
+
+  # The error path: the verb prints ::error::z on its own stderr and exits 1.
+  # That stderr is the verb's, not this step's: a runner logs it as it is,
+  # and the step does not (and cannot) filter it. So this asserts that the
+  # step adds no :: line of its own besides its fixed
+  # ::warning::doc-superpowers: line, and copies none of it into the summary.
+  repo=$(harness_mktemp_d ar-repo)
+  mkdir -p "$repo/docs" "$repo/.github/scripts"
+  printf '{"version":3,"docs":{}}\n' > "$repo/docs/.doc-index.json"
+  printf '#!/bin/sh\necho "::error::z" >&2\nexit 1\n' > "$repo/.github/scripts/doc-tools.sh"
+  chmod +x "$repo/.github/scripts/doc-tools.sh"
+  : > "$sum"
+  rc=0
+  run_installed "$repo" "$out" BASE_REF=origin/main GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0|error" "$rc|$(_out "$out" status)" "the verb fails: exits 0, status error"
+  cmds=$(grep '^::' "$out.log" | grep -v -x '::error::z' | grep -v '^::warning::doc-superpowers: ' || true)
+  assert_eq "" "$cmds" "…the only :: lines are the verb's own stderr and the step's fixed warning"
+  assert_contains "$(cat "$out.log")" "::warning::doc-superpowers: could not list archive candidates" "…which is there"
+  assert_not_contains "$(cat "$sum")" "::error::z" "…and the verb's stderr is not copied into the summary"
+}
+
+test_archive_report_real_verb() {
+  echo "Test: archive-report.sh — against the vendored doc-tools.sh in an installed repository: a Completed plan is listed"
+  local repo out rc sum
+  repo=$(installed_repo --ci) || { assert_true "fixture" false; return 0; }
+  (
+    cd "$repo" || exit 1
+    mkdir -p docs/plans
+    printf '# Old plan\n\n**Status**: Completed\n' > docs/plans/2026-01-02-old-plan.md
+    git add -A && git commit -q -m docs
+    printf 'docs/plans/2026-01-02-old-plan.md::plan\n' | PATH="$BASH_PATH" .github/scripts/doc-tools.sh build-index >/dev/null 2>&1
+    git add -A && git commit -q -m index
+  ) || { assert_true "fixture" false; return 0; }
+  out="$(harness_mktemp_d step)/out"
+  sum="$out.summary"
+  : > "$sum"
+  rc=0
+  run_installed "$repo" "$out" BASE_REF=HEAD GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0|ok|1" "$rc|$(_out "$out" status)|$(_out "$out" count)" "exits 0, status ok, count 1"
+  assert_contains "$(cat "$sum")" '- `docs/plans/2026-01-02-old-plan.md` — status: Completed' "the summary lists it"
+  assert_true "nothing moved" test -f "$repo/docs/plans/2026-01-02-old-plan.md"
+}
+
+test_schedule_archive_step() {
+  echo "Test: doc-freshness-schedule.yml — the archive step after claims; the create and close conditions and the permissions unchanged (D8)"
+  yaml_unavailable "schedule_archive_step" && return 0
+  local json step
+  json=$(_yaml_json "$TEMPLATE_DIR/doc-freshness-schedule.yml")
+  step=$(jq -c '.jobs["audit-freshness"].steps as $s
+    | ($s | to_entries | map(select(.value.id == "claims")) | .[0].key) as $c
+    | ($s | to_entries | map(select(.value.name == "Create or update issue")) | .[0].key) as $cr
+    | ($s | to_entries | map(select(.value.id == "archive")) | .[0])
+    | if . == null then empty else .value + {after_claims: (.key > $c), before_create: (.key < $cr)} end' <<<"$json")
+  assert_true "a step with id archive" test -n "$step"
+  [ -n "$step" ] || return 0
+  assert_eq "List archive candidates|.github/scripts/doc-superpowers-steps/archive-report.sh|true|true|origin/__BASE_BRANCH__" \
+    "$(jq -r '"\(.name)|\(.run)|\(.after_claims)|\(.before_create)|\(.env.BASE_REF)"' <<<"$step")" \
+    "List archive candidates runs archive-report.sh (one line), after claims, before the issue, BASE_REF origin/__BASE_BRANCH__"
+  assert_eq "null" "$(jq -c '.if // null' <<<"$step")" "…on every run"
+  assert_eq "(steps.freshness.outputs.status == 'ok' && steps.freshness.outputs.count != '0') || steps.claims.outputs.status == 'findings'" \
+    "$(jq -r '.jobs[].steps[] | select(.name == "Create or update issue") | .if' <<<"$json")" "the create condition is unchanged"
+  assert_eq "(steps.freshness.outputs.status == 'ok' && steps.freshness.outputs.count == '0' && (steps.claims.outputs.status == 'disabled' || steps.claims.outputs.status == 'ok')) || (steps.freshness.outputs.status == 'no-index' && steps.claims.outputs.status == 'ok')" \
+    "$(jq -r '.jobs[].steps[] | select(.name == "Close issue if all clear") | .if' <<<"$json")" "the close condition is unchanged"
+  assert_not_contains "$(jq -c '.jobs[].steps[] | select(.name == "Close issue if all clear")' <<<"$json")" "archive" \
+    "the close step does not read the archive step"
+  assert_eq '{"contents":"read","issues":"write"}' "$(jq -cS '.jobs["audit-freshness"].permissions' <<<"$json")" \
+    "permissions unchanged: contents read, issues write"
+  local cenv
+  cenv=$(jq -c '.jobs[].steps[] | select(.name == "Create or update issue") | .env' <<<"$json")
+  assert_eq '${{ steps.archive.outputs.status }}|${{ steps.archive.outputs.report }}' \
+    "$(jq -r '"\(.ARCHIVE_STATUS)|\(.ARCHIVE_REPORT)"' <<<"$cenv")" "the create step is passed ARCHIVE_STATUS and ARCHIVE_REPORT"
+}
+
+test_schedule_issue_body_archive_section() {
+  echo "Test: doc-freshness-schedule.yml's issue body — ### Archive candidates with candidates, nothing without, the error line on error"
+  yaml_unavailable "schedule_issue_body_archive_section" && return 0
+  node_unavailable "schedule_issue_body_archive_section" && return 0
+  local dir body
+  dir=$(harness_mktemp_d issue-body)
+  printf '%s' '{"summary":{"stale":1,"missing":1},"docs":{"docs/a.md":{"status":"stale","reason":"code changed","commits_behind":3},"docs/b.md":{"status":"missing"}}}' > "$dir/report.json"
+  printf '%s' "$AR_JSON_SOME" > "$dir/archive.json"
+  printf '%s' "$AR_JSON_NONE" > "$dir/archive-none.json"
+  body=$(schedule_issue_body "$dir" REPORT="$dir/report.json" CLAIMS_STATUS=disabled ARCHIVE_STATUS=ok ARCHIVE_REPORT="$dir/archive-none.json") || true
+  assert_eq "$SCHEDULE_BODY_310" "$body" "no candidates: the 3.1.0 body, byte for byte"
+  body=$(schedule_issue_body "$dir" REPORT="$dir/report.json" CLAIMS_STATUS=disabled ARCHIVE_STATUS= ARCHIVE_REPORT=) || true
+  assert_eq "$SCHEDULE_BODY_310" "$body" "no archive step output: the 3.1.0 body"
+  body=$(schedule_issue_body "$dir" REPORT="$dir/report.json" CLAIMS_STATUS=disabled ARCHIVE_STATUS=ok ARCHIVE_REPORT="$dir/archive.json") || true
+  assert_contains "$body" $'\n### Archive candidates\n' "candidates: a ### Archive candidates section"
+  assert_contains "$body" '- `docs/plans/2026-01-02-widget-plan.md` — status: Completed' "…the status row"
+  assert_contains "$body" '- `docs/plans/2026-01-03-gadget-audit.md` — quiet: last change 2026-02-01, 95 days ago' "…the quiet row"
+  assert_not_contains "$body" "sprocket" "…no blocked row"
+  assert_contains "$body" 'doc-tools.sh archive --apply <docs>' "…the --apply line"
+  assert_contains "$body" "**1 stale, 1 missing doc(s)** detected:" "…after the freshness report"
+  assert_contains "$body" '`doc-tools.sh archive --apply` (the status candidates)' "…with the plain --apply clause (a status candidate is listed)"
+  assert_contains "$body" "**2 candidate(s)** (1 by status, 1 quiet), listed only: nothing is moved here." "…the summary's count line, word for word"
+  body=$(schedule_issue_body "$dir" REPORT="$dir/report.json" CLAIMS_STATUS=disabled ARCHIVE_STATUS=error ARCHIVE_REPORT=) || true
+  assert_contains "$body" "could not list archive candidates" "error: the section says so"
+  local zw
+  zw=$(printf '\342\200\213')
+  printf '%s' "$AR_JSON_QUIET" > "$dir/archive-quiet.json"
+  body=$(schedule_issue_body "$dir" REPORT="$dir/report.json" CLAIMS_STATUS=disabled ARCHIVE_STATUS=ok ARCHIVE_REPORT="$dir/archive-quiet.json") || true
+  assert_contains "$body" "- \`docs/plans/2026-01-05-gizmo-plan.md\` — quiet: Draft, ask @${zw}someone; last change 2026-02-02, 94 days ago" \
+    "quiet only: the status text's @ is followed by a zero-width space"
+  assert_not_contains "$body" "@someone" "…so it never reads as a mention"
+  assert_not_contains "$body" '(the status candidates)' "…and no plain --apply clause without a status candidate"
+  assert_contains "$body" 'then `doc-tools.sh archive --apply <docs>` (a quiet candidate moves only by name).' "…the named --apply line"
+}
+
+test_archive_report_candidates
+test_archive_report_quiet_only_mention
+test_archive_report_none
+test_archive_report_error
+test_archive_report_no_workflow_command_from_doc_text
+test_archive_report_real_verb
+test_schedule_archive_step
+test_schedule_issue_body_archive_section
+
 print_summary

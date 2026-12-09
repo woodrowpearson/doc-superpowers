@@ -153,7 +153,7 @@ The git hooks are also scoped where scoping is exact: pre-commit (and the Claude
 | Workflow | Runs on | Permissions | Commits / writes |
 |---|---|---|---|
 | `doc-freshness-pr` (default) | PR open/sync | contents: read, pull-requests: write | one PR comment (updated each push); `--ci-strict` fails the check |
-| `doc-freshness-schedule` (default) | weekly cron | contents: read, issues: write | opens/updates/closes an audit issue (with `docs/spec-claims/`: also for spec-claims findings) |
+| `doc-freshness-schedule` (default) | weekly cron | contents: read, issues: write | opens/updates/closes an audit issue (with `docs/spec-claims/`: also for spec-claims findings); lists archive candidates in the run's summary and, while the issue is open, in the issue (never moves a doc) |
 | `doc-audit-update` (AI) | push to a non-base branch that leaves indexed docs stale or missing (not Dependabot's) | contents: write | **a checked step commits `docs/` and indexed docs to that branch** — the doc updates and the audit report itself (`docs/plans/<date>-audit-report.md`), one per run that finds work |
 | `doc-review-pr` (AI) | PR open/sync touching indexed docs or their code; `@claude` PR comments by members | contents: read, pull-requests + issues: write | PR comments only (its tools edit no file — see *What an AI job's agent can reach*) |
 | `doc-release` (AI) | push to `release/**` | contents + pull-requests: write | a checked step commits the release files to a new branch and opens a PR |
@@ -238,7 +238,7 @@ others install only when named:
 | Workflow | Trigger | Purpose |
 |---|---|---|
 | `doc-freshness-pr.yml` | PR open/sync | One PR comment listing the docs the diff leaves stale or missing (updated every push; STRICT fails the check) |
-| `doc-freshness-schedule.yml` | Weekly cron | Keeps one audit issue open while docs are stale or missing, or spec claims have findings; closes it after a clean check |
+| `doc-freshness-schedule.yml` | Weekly cron | Keeps one audit issue open while docs are stale or missing, or spec claims have findings; closes it after a clean check. Its `List archive candidates` step (`archive-report.sh`, after the claims step, on every run) runs the vendored `doc-tools.sh archive --json --base origin/<base branch>`, keeps the result in `$RUNNER_TEMP` and writes only `status` (`ok` or `error`), `count` and `report` to step outputs. Every week it lists the unblocked candidates in the run's step summary (up to 200, with the `archive` / `archive --apply <docs>` lines to run locally; the plain `archive --apply` line only when a status candidate is listed). The issue gains an *Archive candidates* section only while it is open for stale docs or claims: the section never opens the issue, keeps it open or closes it, and the close step does not read it. Report only: nothing moves (`archive --apply` refuses under `CI` / `GITHUB_ACTIONS`). The step always exits 0; when the verb cannot run, the summary and the section say "could not list archive candidates". A status text's `@` is followed by a zero-width space, so a doc's own words never mention anyone |
 | `doc-audit-update.yml` | Push to a branch other than the base branch (`--base-branch`) leaving indexed docs stale or missing | AI-powered audit + update on feature branches |
 | `doc-review-pr.yml` | PR open/sync touching indexed docs; `@claude` PR comment | AI-powered PR doc review (a fixed-prompt job), and tag mode for `@claude` |
 | `doc-release.yml` | Push to `release/**` | AI-powered release-notes drafting, opened as a PR |
@@ -311,6 +311,7 @@ jobs' scope gate `freshness-check.sh`, the spec-claims check
 `claims-check.sh`, the ledger publisher `ledger-publish.sh` (with
 `docs/ledger/config.json` it fails before `doc-tools.sh` runs when the
 ledger helper set is not vendored; without it, the verb's inert line),
+the archive lister `archive-report.sh`,
 the index resolver `index-resolve.sh` (with the merge driver
 `merge-doc-index.sh` and the cite relocator `cite-resolve.sh` beside it),
 auth selection, the pinned plugin

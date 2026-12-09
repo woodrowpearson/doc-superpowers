@@ -14,8 +14,9 @@ import math
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from pathspec import PathSpec
@@ -51,6 +52,15 @@ DEFAULTS: dict[str, Any] = {
     "search": {
         "default_limit": 10,
         "terminal_statuses": ["deprecated", "superseded", "archived"],
+        # Words terminal for one doc type only (`DocMeta.doc_type`), beside the flat list. A project's entry for a
+        # type replaces that type's list; `[]` clears it.
+        "terminal_statuses_by_type": {
+            "adr": ["rejected", "withdrawn"],
+            "design-spec": ["rejected", "abandoned", "withdrawn"],
+            "plan": ["completed", "complete", "done", "finished", "implemented", "abandoned", "cancelled", "canceled"],
+            "audit": ["completed", "done", "closed"],
+            "issue": ["fixed", "resolved", "done", "completed", "closed", "obsolete", "wontfix"],
+        },
         "rescan_seconds": 5,
     },
     "required": False,  # true: doc-search is a gate in this repository (it must be ready)
@@ -171,6 +181,8 @@ class SearchCfg:
     default_limit: int
     terminal_statuses: tuple[str, ...]
     rescan_seconds: float
+    # doc type -> its own terminal words; read-only
+    terminal_statuses_by_type: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: MappingProxyType({}))
 
 
 @dataclass(frozen=True)
@@ -267,6 +279,8 @@ def _reject_unknown(given: Mapping[str, Any], known: Mapping[str, Any], prefix: 
             _reject_unknown(value, CLOUD_DEFAULTS, "cloud.")
         elif dotted == "cloud.code" and isinstance(value, dict):
             _reject_unknown(value, CLOUD_CODE_DEFAULTS, "cloud.code.")
+        elif dotted == "search.terminal_statuses_by_type":
+            continue  # its keys are doc types, any name a project uses
         elif dotted == "docs.types" and isinstance(value, list):
             for i, rule in enumerate(value):
                 if isinstance(rule, dict):
@@ -390,7 +404,20 @@ def _search(section: Mapping[str, Any]) -> SearchCfg:
         default_limit=_int(section["default_limit"], "search.default_limit", minimum=1, maximum=MAX_LIMIT),
         terminal_statuses=_str_list(section["terminal_statuses"], "search.terminal_statuses"),
         rescan_seconds=_seconds(section["rescan_seconds"], "search.rescan_seconds", zero=True),
+        terminal_statuses_by_type=_by_type(section["terminal_statuses_by_type"], "search.terminal_statuses_by_type"),
     )
+
+
+def _by_type(value: Any, key: str) -> Mapping[str, tuple[str, ...]]:
+    """An object of doc type to a string list (`[]` allowed), read-only."""
+    if not isinstance(value, dict):
+        raise ConfigError(f"{key} must be an object of doc type to an array of non-empty strings")
+    out: dict[str, tuple[str, ...]] = {}
+    for doc_type, words in value.items():
+        if not doc_type:
+            raise ConfigError(f"{key} must not have an empty doc type")
+        out[doc_type] = _str_list(words, f"{key}.{doc_type}")
+    return MappingProxyType(out)
 
 
 def _requires(value: Any) -> tuple[int, int, int] | None:

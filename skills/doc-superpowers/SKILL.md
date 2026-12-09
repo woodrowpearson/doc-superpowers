@@ -27,6 +27,7 @@ flowchart TD
 | `update` | Apply fixes from an audit report | `--report=<path>`, this session's audit, or `check-freshness`; optional `[scope]` |
 | `diagram` | Regenerate Mermaid diagrams | Existing docs, optional `[scope]` |
 | `sync` | Sync doc index with filesystem | `docs/.doc-index.json` |
+| `archive` | List the docs ready for `docs/archive/` (a terminal status, or a plan or audit report landed and quiet); move the ones the user names | `docs/.doc-index.json`; the list takes `--base <ref>`, `--quiet-days <N>` |
 | `setup` | Set this repository up in one pass: fixed safe defaults, every write shown first, the team's choice recorded | none; `--dry-run`, `--list`, `--set <id>=<value>`, `--yes`, `--apply`, `--build`, `--for-team`, `--link-bin` |
 | `help` | One-screen help: every feature and command, the same text as the terminal's | optional `[topic]`: `setup`, `search`, `hooks`, `ci`, `ledger`, `claims`, `release`, `writing` |
 | `hooks` | Install git/Claude/CI hooks | `--git`, `--claude`, `--ci`, `--all`; the opt-in sets — the work ledger's `--ledger`, `--ledger-claude`, doc-search's MCP server `--search` and its readiness gate `--search-gate` (never in `--all`) |
@@ -65,7 +66,7 @@ flowchart TD
 /doc-superpowers setup | help [topic]
 /doc-superpowers ledger <verb> [args] | ledger file [<title>] | ledger declare [--range <a>..<b> | --pr <n>] [--items <item>…]
 
-Actions: init | audit | review-pr | update | diagram | sync | hooks | setup | help | release | spec-generate | spec-inject | spec-verify | ledger
+Actions: init | audit | review-pr | update | diagram | sync | archive | hooks | setup | help | release | spec-generate | spec-inject | spec-verify | ledger
 Scopes:  all | one scope from Detect Scopes (application, api-contracts, data-layer, …)
 ```
 
@@ -189,7 +190,7 @@ Every change to `docs/.doc-index.json` goes through exactly one verb. Never hand
 |---|---|---|
 | New doc (on disk, not in the index: `untracked`) | `add-entry` — pipe its mapping line `<doc>:<refs>:<type>` | `update-index` (reports it not indexed, exit 1) · `build-index` (refuses a non-empty index; `--force` re-records every entry with no baseline reset, keeping only deprecations) |
 | Doc moved or renamed | `git mv`, then `move-entry <old> <new>` (`move-entry --stdin` for many) | `remove-entry` + `add-entry` (drops its baseline, deprecation and links) |
-| Doc archived | `git mv` into `docs/archive/<type>/`, then `move-entry <old> <new>`, then `deprecate-entry <new>` (a `superseded_by` the doc already has is kept) | leaving the old key `missing` · `deprecate-entry <old>` after the move (exits 1: the old key is gone) |
+| Doc archived | `archive --apply <doc>…` — it does the `git mv` into `docs/archive/` (the path below `docs/` kept), `move-entry --stdin`, then `deprecate-entry <new>` (a `superseded_by` the doc already has is kept), undoing a failed move; a later failure is reported with its recovery commands; the *archive* action. By hand, for a doc the verb does not list: `git mv`, then `move-entry <old> <new>`, then `deprecate-entry <new>` | leaving the old key `missing` · `deprecate-entry <old>` after the move (exits 1: the old key is gone) |
 | Doc deleted | `git rm`, then `remove-entry <doc>` | leaving the old key `missing` |
 | Doc edited and read against its code | `update-index <doc>` — a baseline reset | running it on a doc nobody read against its code |
 | Doc's code refs changed | `set-code-refs <doc> --refs a,b` (literal paths), then `update-index` after reading | hand-editing `code_refs` |
@@ -203,7 +204,7 @@ Moving, archiving, deleting, superseding and undeprecating a doc need the user's
 
 **Index writers** (`build-index`, `update-index`, `add-entry`, `remove-entry`, `move-entry`, `set-code-refs`, `set-doc-type`, `upgrade-entries`, `deprecate-entry`, `undeprecate-entry`) are safe to run concurrently: they serialize on `docs/.doc-index.json.lock` and replace the index atomically, so parallel agents may each call `update-index`. A run that changes nothing writes nothing (no `generated_at` bump). The incremental writers report only the entries they actually changed; `update-index` reports `Refreshed` (something recorded changed), `Re-verified` (only `last_verified` was stamped) or `Unchanged` (already re-baselined this second). An `Unchanged` line is not a failure, and neither is `remove-entry`'s `SKIP` for a path already absent (exit 0); `update-index`, `deprecate-entry` and `upgrade-entries` report and skip a path that is not indexed, apply the rest, then exit 1. A 0-byte or malformed index makes every index verb exit non-zero — restore it from git or rebuild with `build-index`. An index that is a symbolic link is refused by every writer.
 
-**Who may re-baseline.** Only `update-index` writes `last_verified`: run it only for a doc you actually read against its code. The stored `status` is `deprecated` or absent — `current` and `stale` are always computed by `check-freshness`. **Record docs** — `doc_type` `plan`, `issue`, `audit` or `design-spec`, or any path under `docs/archive/` — describe a point in time and are never reported stale (`check-freshness` reports them `current` with `"record": true`). Retype an entry with `set-doc-type <doc> <type>` (an index from before v3 typed design specs `spec`: they read as living docs until retyped `design-spec`). To archive a doc: `git mv` it into `docs/archive/<type>/`, then `move-entry` (or `move-entry --stdin` for many), then `deprecate-entry` on the new path.
+**Who may re-baseline.** Only `update-index` writes `last_verified`: run it only for a doc you actually read against its code. The stored `status` is `deprecated` or absent — `current` and `stale` are always computed by `check-freshness`. **Record docs** — `doc_type` `plan`, `issue`, `audit` or `design-spec`, or any path under `docs/archive/` — describe a point in time and are never reported stale (`check-freshness` reports them `current` with `"record": true`). Retype an entry with `set-doc-type <doc> <type>` (an index from before v3 typed design specs `spec`: they read as living docs until retyped `design-spec`). To archive a doc: the *archive* action (`"$DOC_TOOLS" archive` lists, `archive --apply <doc>…` moves the named docs and re-keys and deprecates them); by hand, `git mv` it into `docs/archive/`, then `move-entry` (or `move-entry --stdin` for many), then `deprecate-entry` on the new path.
 
 **Command line.** Options may appear anywhere, and `--opt VALUE` equals `--opt=VALUE` (`deprecate-entry docs/old.md --superseded-by docs/new.md` deprecates `docs/old.md` only). `--help` on any subcommand prints its usage and exits 0; `doc-tools.sh --help` lists every subcommand. An option a subcommand does not take exits **2** and changes nothing, as do the wrong number of arguments and a repository subcommand run outside a git work tree or below its top level (a `claims` or `ledger` verb has its own codes: a usage error exits **3**, exit 1 means findings, and 2 that the check could not run, a run outside the work tree or below its top level included). Exit 1 means the operation failed or was refused (`set-implementation` and `fragments validate` exit 2 for a malformed value or a missing file; `doc-tools.sh --help` lists the exceptions).
 
@@ -341,6 +342,7 @@ flowchart TD
     R -->|design doc, plan or spec work| P[spec-* actions]
     R -->|PR review| H[review-pr]
     R -->|index out of step with docs/| S[sync]
+    R -->|finished, superseded or<br>closed docs to retire| X[archive]
     R -->|diagrams only| L[diagram]
     R -->|apply an audit's findings| J[update]
     R -->|anything else| M[audit]
@@ -484,7 +486,7 @@ Update is the **write counterpart** to audit's analysis (audit edits no doc; its
    - Create/edit docs per plan; a new doc → `add-entry`
    - Apply naming conventions (SPEC-{CAT}-NNN, ADR-NNN)
    - Set `replaces`/`superseded_by` for superseded docs with `doc-tools.sh deprecate-entry <old> --superseded-by <new>` (it writes both; never hand-edit the index)
-   - Move deleted docs to `docs/archive/{type}/` — only with the user's yes (**Confirm before moving docs**): `git mv`, then `doc-tools.sh move-entry <old> <new>` (`move-entry --stdin` for a batch of `<old><TAB><new>` lines), then `deprecate-entry <new>`
+   - Move retired docs to `docs/archive/` — only with the user's yes (**Confirm before moving docs**): `"$DOC_TOOLS" archive --apply <doc>…` for indexed docs under `docs/` (it moves, re-keys and deprecates them together); otherwise `git mv`, then `doc-tools.sh move-entry <old> <new>` (`move-entry --stdin` for a batch of `<old><TAB><new>` lines), then `deprecate-entry <new>`
    - Keep the `<!-- Generated by doc-superpowers -->` marker on generated files (an older one with a date and commit may stay as it is; freshness lives in the doc-index, not the marker)
 
    **DIAGRAM**: Regenerate affected diagrams in co-located directories.
@@ -504,7 +506,8 @@ Update is the **write counterpart** to audit's analysis (audit edits no doc; its
    if "$DOC_TOOLS" status "$R" >/dev/null 2>&1; then "$DOC_TOOLS" move-entry "$R" "$A"; fi
    ```
    `git mv` only when git tracks it, `move-entry` only when the index lists it (`status` exits 1 for a doc the index lacks). Shell variables do not survive between tool calls, so the block sets `DOC_TOOLS` itself: left unset, the `status` probe would fail silently and leave the entry `missing`.
-8. Human reviews diffs before committing. In a doc-superpowers CI workflow, the workflow's checked commit step commits instead (its consent row in `references/hooks.md` says what it may commit).
+8. **Archive candidates** — run the `archive` flow (*`archive`* below, steps 1–5) as a step: list, ask, then `archive --apply <doc>…` for the docs the user named. In a doc-superpowers CI workflow it only lists: put the list in the output and never run `--apply` (it refuses there anyway).
+9. Human reviews diffs before committing. In a doc-superpowers CI workflow, the workflow's checked commit step commits instead (its consent row in `references/hooks.md` says what it may commit).
 
 ### `diagram` — Regenerate Architecture Diagrams
 
@@ -538,9 +541,26 @@ Update is the **write counterpart** to audit's analysis (audit edits no doc; its
    - **`stale`**: its code moved on. Content fixes belong to `update`: list it, and never `update-index` a doc you did not read against its code.
 3. Call `doc-tools.sh update-index` for the docs you read against their code, and only those.
 4. Update `docs/specs/README.md` and `docs/adr/README.md` indexes.
-5. **Check CLAUDE.md currency** — Compare CLAUDE.md sections against actual filesystem. If stale, update per `references/doc-spec.md` CLAUDE.md update rules. Sync is the natural place to catch CLAUDE.md drift that accumulated across multiple doc changes. In a doc-superpowers CI workflow, report what it needs instead of editing it (the commit step accepts only `docs/` and the indexed docs).
-6. **Check README.md currency** — Compare what README.md says the project does (features, commands, usage examples) against the project itself. If stale, update per `references/doc-spec.md` README.md update rules. Sync is the natural place to catch README.md drift alongside CLAUDE.md. In a doc-superpowers CI workflow, report it instead, as for CLAUDE.md.
-7. Unless this is a doc-superpowers CI workflow (the installer is neither shipped nor granted there — skip this step), run `"$ROOT/scripts/hooks/install.sh" status` and append a one-line summary: `Hooks: N/5 git, N/3 claude, N/11 ci` — with `docs/ledger/config.json`, add the ledger sets from their own sections: `, ledger N/3 git, N/2 claude`
+5. **Archive candidates** — run the `archive` flow (*`archive`* below, steps 1–5) as a step: list, ask, then `archive --apply <doc>…` for the docs the user named. In a doc-superpowers CI workflow it only lists: put the list in the output and never run `--apply` (it refuses there anyway).
+6. **Check CLAUDE.md currency** — Compare CLAUDE.md sections against actual filesystem. If stale, update per `references/doc-spec.md` CLAUDE.md update rules. Sync is the natural place to catch CLAUDE.md drift that accumulated across multiple doc changes. In a doc-superpowers CI workflow, report what it needs instead of editing it (the commit step accepts only `docs/` and the indexed docs).
+7. **Check README.md currency** — Compare what README.md says the project does (features, commands, usage examples) against the project itself. If stale, update per `references/doc-spec.md` README.md update rules. Sync is the natural place to catch README.md drift alongside CLAUDE.md. In a doc-superpowers CI workflow, report it instead, as for CLAUDE.md.
+8. Unless this is a doc-superpowers CI workflow (the installer is neither shipped nor granted there — skip this step), run `"$ROOT/scripts/hooks/install.sh" status` and append a one-line summary: `Hooks: N/5 git, N/3 claude, N/11 ci` — with `docs/ledger/config.json`, add the ledger sets from their own sections: `, ledger N/3 git, N/2 claude`
+
+### `archive` — Retire Finished Docs
+
+Finds the indexed docs under `docs/` that are ready for `docs/archive/` and moves the ones the user names. `"$DOC_TOOLS" archive --help` has the whole rule; `references/doc-spec.md` → *Archiving* has the phrase table, the quiet rule, the config and the exit codes. Two kinds of candidate:
+- **By status**: the index has the entry `deprecated`, or its status text is terminal for its `doc_type` (a `Resolved` issue, a `Completed` plan, a `Superseded` or `Rejected` ADR; an `Implemented` spec or an `Accepted` ADR is living and never listed). On a ledger host the ledger's own derived status decides for its items.
+- **Landed and quiet**: a plan or audit report (or a doc with `superseded_by` and no terminal status) that is the same on the base, at HEAD and in the working tree, and whose last change on the base is at least 30 days old (`--quiet-days`, `--base`). A weaker reason: these move only by name.
+
+A candidate that cannot move safely is listed under `Blocked` with its reason (the destination taken, not tracked by git, outside the ledger's `items.archive_globs`, named in a ledger map, or held by unretired spec claims or an open claims gate). Nothing moves without `--apply`.
+
+1. Run `"$DOC_TOOLS" archive` and show its output as it is. `No archive candidates.`: say so and stop.
+2. Ask one question with the choices: move the status candidates; move these named docs (any mix of status and quiet candidates); move nothing. When quiet candidates are listed, say plainly that the age rule cannot see a plan another branch or machine is still using.
+3. On a yes, run `"$DOC_TOOLS" archive --apply <doc>…` naming exactly the docs shown and agreed to — never a plain `--apply`, so the yes covers exactly the list shown (a plain `--apply`, which moves every unblocked status candidate, is for a person at a terminal). A named doc that is not a candidate, or is blocked, refuses the whole batch: exit 1, nothing moved. Exit 1 after a move started puts every file back and leaves the index unchanged; when the verb prints recovery commands instead (an index it could not read back, a `deprecate-entry` that failed), show them to the user and run none without a yes. Exit 130 or 143: interrupted, the signal held until the batch had finished (moves, re-key, deprecation, report) — run `"$DOC_TOOLS" archive` again to see where things stand.
+4. For each mention the verb reports (`Mentioned elsewhere`), update the link to the new path — each is an edit to the mentioning doc, under the normal `update` rules — then show the diff.
+5. Commit nothing unless the user asks. The verb stages only its renames and writes the index.
+
+In a CI run (`GITHUB_ACTIONS` or `CI` set) the flow only lists: show the candidates in the output and never run `--apply`, which refuses there anyway (exit 1). The scheduled freshness workflow lists the same candidates every week (`references/hooks.md`).
 
 ### `release` — Draft Release Notes Entry
 

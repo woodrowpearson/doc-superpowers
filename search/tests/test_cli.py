@@ -157,9 +157,11 @@ def test_init_writes_once(git_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     assert done.code == 0 and done.err == ""
     written = (fresh.root / CONFIG_REL).read_text()
-    # the defaults, nothing widened, without the three gate keys (test_init_leaves_the_gate_keys_out)
+    # the defaults, nothing widened, without the three gate keys and search.terminal_statuses_by_type
+    # (test_init_leaves_the_gate_keys_out)
     omitted = ("required", "requires", "security_floor")
     expected = {key: value for key, value in DEFAULTS.items() if key not in omitted}
+    expected["search"] = {k: v for k, v in expected["search"].items() if k != "terminal_statuses_by_type"}
     assert written == json.dumps(expected, indent=2) + "\n"
     assert json.loads(written)["docs"]["include"] == ["docs/**/*.md", "*.md"]
     assert done.lines[-1] == "corpus: 3 files would be indexed"
@@ -205,9 +207,13 @@ def test_init_leaves_the_gate_keys_out(git_repo, monkeypatch: pytest.MonkeyPatch
 
     written = json.loads((fresh.root / CONFIG_REL).read_text())
     assert "required" not in written and "requires" not in written and "security_floor" not in written
+    # an older plugin rejects it too, and absent the repository follows the default per-type lists
+    assert "terminal_statuses_by_type" not in written["search"]
     cfg = load_config(fresh.root, {})
     assert cfg is not None
     assert cfg.required is False and cfg.requires is None and cfg.security_floor is False
+    default_issue = DEFAULTS["search"]["terminal_statuses_by_type"]["issue"]
+    assert cfg.search.terminal_statuses_by_type["issue"] == tuple(default_issue)
 
 
 # --- query -----------------------------------------------------------------------------------------------

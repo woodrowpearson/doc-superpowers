@@ -13,6 +13,8 @@ Terminal:   doc-superpowers hooks install --ci [--workflows=<csv|all|none>]
 Skill:      /doc-superpowers hooks install --ci
 Workflows:  11 templates.
   shell, no secret:  doc-freshness-pr  doc-freshness-schedule (the default 2)
+                     (the weekly one also lists archive candidates, report
+                     only: CI never moves a doc)
                      doc-ledger-publish (opt-in; for a ledger host)
                      doc-security-schedule (opt-in: weekly, fails when the
                      doc-search requires is below the newest security release)

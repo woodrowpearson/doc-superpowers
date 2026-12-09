@@ -27,6 +27,7 @@ flowchart LR
   C -->|update| G["Audit report or check-freshness → Write fixes"]
   C -->|diagram| H["Check Mermaid blocks → Regenerate"]
   C -->|sync| I["Reconcile the index with docs/"]
+  C -->|archive| AR["List archive candidates → Move the named docs"]
   C -->|spec-generate| SG["Parse design doc → Formal specs"]
   C -->|spec-inject| SI["Inject spec tasks / Track drift"]
   C -->|spec-verify| SV["Compliance check / Review findings"]
@@ -36,6 +37,7 @@ flowchart LR
   G --> J
   H --> J
   I --> J
+  AR --> J
   SG --> J
   SI --> J
   SV --> J
@@ -299,7 +301,8 @@ Update is the **write counterpart** to audit's read-only analysis. It consumes a
 5. Sync README.md — if README.md exists, update what it says about the project's own features, commands and usage (catches capability changes from this update cycle). In a doc-superpowers CI workflow, report it instead, as for CLAUDE.md
 6. **Verification gate**: Run `doc-tools.sh check-freshness` to confirm all updated docs are current
 7. **Archive the applied report** (when the input was a report file) into `docs/archive/plans/`, so no later `update` applies it again (`git mv` when git tracks it, `move-entry` when the index lists it); skipped in a doc-superpowers CI workflow
-8. Human reviews diffs before committing (in a CI workflow, its checked commit step commits)
+8. **Archive candidates** — the `archive` flow as a step (*Process: `archive`*): list, ask, then `archive --apply <doc>…` for the docs the user named; in a doc-superpowers CI workflow it only lists
+9. Human reviews diffs before committing (in a CI workflow, its checked commit step commits)
 
 ## Process: `diagram` — Regenerate Diagrams
 
@@ -330,9 +333,24 @@ Update is the **write counterpart** to audit's read-only analysis. It consumes a
    - **`stale`** → list it for `update`; never `update-index` a doc nobody read against its code
 3. Run `doc-tools.sh update-index` for the docs read against their code in step 2, and only those. No project script runs unasked (*Safety Rules*)
 4. Update `docs/specs/README.md` and `docs/adr/README.md` indexes
-5. Check CLAUDE.md currency — compare sections against actual filesystem; update if stale per `references/doc-spec.md` rules. In a doc-superpowers CI workflow, report what it needs instead of editing it
-6. Check README.md currency — compare what it says about the project's own features, commands and usage against the project itself; update if stale per `references/doc-spec.md` rules. In a doc-superpowers CI workflow, report it instead, as for CLAUDE.md
-7. Unless this is a doc-superpowers CI workflow (the installer is neither shipped nor granted there), run `"$ROOT/scripts/hooks/install.sh" status` and append a one-line summary: `Hooks: N/5 git, N/3 claude, N/11 ci` — with `docs/ledger/config.json`, plus the ledger sets from their own sections: `, ledger N/3 git, N/2 claude`
+5. **Archive candidates** — the `archive` flow as a step (*Process: `archive`*): list, ask, then `archive --apply <doc>…` for the docs the user named; in a doc-superpowers CI workflow it only lists
+6. Check CLAUDE.md currency — compare sections against actual filesystem; update if stale per `references/doc-spec.md` rules. In a doc-superpowers CI workflow, report what it needs instead of editing it
+7. Check README.md currency — compare what it says about the project's own features, commands and usage against the project itself; update if stale per `references/doc-spec.md` rules. In a doc-superpowers CI workflow, report it instead, as for CLAUDE.md
+8. Unless this is a doc-superpowers CI workflow (the installer is neither shipped nor granted there), run `"$ROOT/scripts/hooks/install.sh" status` and append a one-line summary: `Hooks: N/5 git, N/3 claude, N/11 ci` — with `docs/ledger/config.json`, plus the ledger sets from their own sections: `, ledger N/3 git, N/2 claude`
+
+## Process: `archive` — Retire Finished Docs
+
+`doc-tools.sh archive` lists the indexed docs under `docs/` that are ready for `docs/archive/`: `status` candidates (deprecated in the index, or a status text terminal for the doc's type, such as a `Resolved` issue or a `Completed` plan; on a ledger host the ledger's derived status decides for its items) and `quiet` candidates (a plan or audit report landed on the base, unchanged since, and quiet for 30 days, which move only by name). A candidate that cannot move safely is listed as blocked with its reason. The rules, the phrase table, `docs/archive/config.json` and the exit codes are in `references/doc-spec.md` → *Archiving*. The same flow runs as a step at the end of `sync` and `update`.
+
+### Steps
+
+1. Run `"$DOC_TOOLS" archive` and show its output as it is; with no candidates, say so and stop
+2. Ask one question: move the status candidates, move these named docs (any mix), or move nothing. With quiet candidates listed, say that the age rule cannot see a plan another branch or machine still uses
+3. On a yes, run `"$DOC_TOOLS" archive --apply <doc>…` naming exactly the docs shown and agreed to, never a plain `--apply`, so the yes covers exactly that list. The batch is `git mv` into `docs/archive/` (the path below `docs/` kept), one `move-entry --stdin`, then `deprecate-entry` on the new paths; a failed move, or a re-key that left the index unchanged, puts the files back, a later failure is reported with its recovery commands, and an interrupt is held until the batch has finished, moves, re-key, deprecation and report included (exit 130 / 143)
+4. Fix each link the verb lists under `Mentioned elsewhere` to the new path, under the normal `update` rules, and show the diff
+5. Commit nothing unless the user asks
+
+In a CI run (`GITHUB_ACTIONS` or `CI` set) the flow only lists: `archive --apply` refuses there (exit 1). The weekly `doc-freshness-schedule` lists the same candidates in its run summary through `archive-report.sh`.
 
 ## Process: `setup` and `help`
 
@@ -455,7 +473,7 @@ The AI templates are **runnable and bounded**: each PR-triggered one passes `git
 | Template | Trigger | Purpose | Permissions / Commits |
 |----------|---------|---------|-----------------------|
 | `doc-freshness-pr.yml` | PR to main | Runs `doc-tools.sh check-freshness --code-refs-from` on the PR's changed files; one marker comment lists the stale and missing docs (updated, to "none" too, on each push); `--ci-strict` fails the check | `contents: read`, `pull-requests: write`; the PR comment only |
-| `doc-freshness-schedule.yml` | Cron (weekly, configurable), or manual dispatch | Scheduled full freshness audit across all indexed docs; opens/updates one tracking issue, closes it only after a clean check. With `docs/spec-claims/` it also re-runs the spec claims (`claims-check.sh scheduled`), whose findings keep the issue open under `### Spec claims` | `contents: read`, `issues: write`; the tracking issue only |
+| `doc-freshness-schedule.yml` | Cron (weekly, configurable), or manual dispatch | Scheduled full freshness audit across all indexed docs; opens/updates one tracking issue, closes it only after a clean check. With `docs/spec-claims/` it also re-runs the spec claims (`claims-check.sh scheduled`), whose findings keep the issue open under `### Spec claims`. Every run lists the archive candidates (`archive-report.sh`) in the run's step summary, and under `### Archive candidates` while the issue is open; report only, it never opens, keeps open or closes the issue | `contents: read`, `issues: write`; the tracking issue only |
 
 | `doc-ledger-publish.yml` (opt-in by name) | Every 30 minutes, or manual dispatch | `ledger-publish.sh` runs the vendored `doc-tools.sh ledger publish`: renders the work-ledger views from the base and pushes one commit to the views branch, and with in-flight awareness on prunes stale in-flight refs; does nothing without `docs/ledger/config.json`; with it, fails when the ledger helper set is not vendored. `--workflows=all` skips it without the config (a note line). One run at a time | `contents: write`, `pull-requests: read`, `issues: read`; the views branch and in-flight refs only |
 | `doc-index-resolve.yml` (opt-in by name; never through `--workflows=all`) | Push to the base branch, or manual dispatch (one pull request) | `index-resolve.sh` merges the base into each open same-repository PR whose only conflicts are `docs/.doc-index.json` and the cite line numbers of indexed docs, with the index merge driver vendored beside it, when nothing else conflicts; `cite-resolve.sh`, beside it, recomputes each such doc's cites against the merged code, and the step re-records those docs (`update-index` in a hook-free worktree, keeping the newer `last_verified`) and checks them current, no index entry is dropped and no workflow file comes in; pushes the merge with a lease, dispatches `--resolve-test-workflow`, and keeps one marked PR comment; a PR it cannot merge gets a comment with the local fix; forks and PRs labelled `no-index-resolve` are left out | `contents`, `pull-requests`, `actions: write`; pushes merge commits to PR branches |
@@ -840,6 +858,7 @@ Claims are enabled when `docs/spec-claims/` exists. The chunk gate and the final
 | `/doc-superpowers update [--report=<path>] [scope]` | Apply the fixes of the audit report named by `--report`, else this session's audit, else discovery's `check-freshness` list |
 | `/doc-superpowers diagram [scope]` | Regenerate architecture and workflow diagrams |
 | `/doc-superpowers sync` | Sync doc index with filesystem |
+| `/doc-superpowers archive` | List the docs ready for `docs/archive/` and move exactly the ones the user names (`doc-tools.sh archive --apply <doc>…`); in CI it only lists |
 | `/doc-superpowers hooks install [--git] [--claude] [--ci] [--all] [--ledger] [--ledger-claude] [--search] [--search-gate]` | Install workflow hooks into target project (the ledger and doc-search sets: opt-in, never in `--all`) |
 | `/doc-superpowers hooks status [--git] [--claude] [--ci] [--all] [--ledger] [--ledger-claude] [--search] [--search-gate]` | Show installed hooks per tier, and each opt-in set |
 | `/doc-superpowers hooks uninstall [--git] [--claude] [--ci] [--all] [--ledger] [--ledger-claude] [--search] [--search-gate]` | Remove installed hooks |
@@ -859,7 +878,7 @@ Claims are enabled when `docs/spec-claims/` exists. The chunk gate and the final
 
 | Script | What it does | Used by |
 |--------|--------------|---------|
-| `scripts/doc-tools.sh` (23 subcommands, `claims`, `ledger`, `writing` and `diagram` among them) — index writers: `build-index`, `update-index`, `add-entry`, `remove-entry`, `move-entry`, `set-code-refs`, `set-doc-type`, `upgrade-entries`, `deprecate-entry`, `undeprecate-entry` | Write `docs/.doc-index.json` under its lock, one verb per kind of change (SKILL.md *Index-write routing*). Only `update-index` re-baselines a doc, and only one read against its code; `set-doc-type` retypes an entry in place, e.g. when a doc becomes a record; `upgrade-entries` fills pre-v3 entries' `code_oids` without a baseline reset; `move-entry` also repoints other entries' links and `code_refs` to the moved doc; the read-only `audit-merges` replays index merges through the driver to find silent reverts | `init`, `update`, `sync`, `spec-generate`, `spec-inject` |
+| `scripts/doc-tools.sh` (24 subcommands, `claims`, `ledger`, `writing`, `diagram` and `archive` among them) — index writers: `build-index`, `update-index`, `add-entry`, `remove-entry`, `move-entry`, `set-code-refs`, `set-doc-type`, `upgrade-entries`, `deprecate-entry`, `undeprecate-entry` | Write `docs/.doc-index.json` under its lock, one verb per kind of change (SKILL.md *Index-write routing*). Only `update-index` re-baselines a doc, and only one read against its code; `set-doc-type` retypes an entry in place, e.g. when a doc becomes a record; `upgrade-entries` fills pre-v3 entries' `code_oids` without a baseline reset; `move-entry` also repoints other entries' links and `code_refs` to the moved doc; the read-only `audit-merges` replays index merges through the driver to find silent reverts; `archive` lists the docs ready for `docs/archive/` and, with `--apply`, moves them through `move-entry --stdin` and `deprecate-entry` | `init`, `update`, `sync`, `archive`, `spec-generate`, `spec-inject` |
 | `scripts/doc-tools.sh` — read-only checks: `check-freshness`, `status`, `implementation-status` | Report freshness (`status`: one doc's; `check-freshness`: all, or scoped by `--tree` / `--code-refs-from`) or an ADR's or SPEC's realization state | Discovery, `audit`, `review-pr`, `update`, `sync`, `spec-*`, the hooks and CI |
 | `scripts/doc-tools.sh` — `set-implementation` | Writes one entry of an ADR's `Implementation:` or a SPEC's `Realized-by:` block; `update-index` records the entries in the index | No flow above calls it |
 | `scripts/doc-tools.sh` — `bump-version`, `check-version`, `fragments list` / `validate` / `merge` | Write and verify the version in the manifests the project has; list, validate and merge the per-PR release-notes fragments | `release` (steps 3, 8, 9); the CI release templates |
@@ -871,7 +890,7 @@ Claims are enabled when `docs/spec-claims/` exists. The chunk gate and the final
 | `scripts/hooks/install.sh`, `scripts/hooks/state.sh` | The installer for the three tiers and the work ledger's two opt-in sets; `state.sh` (sourced by the installer only) records the CI tier's choices in `.claude/doc-superpowers/installed.json`. `status --check` is the drift check (each committed CI copy and the `--search` launcher against what `install` writes now); `upgrade` moves a checkout install to a release tag and writes the release-notes cache doc-search's `check` reads | `hooks`, `sync` (its `status` summary) |
 | `scripts/hooks/git/*`, `scripts/hooks/claude/*` | The 5 git hook scripts and the 3 Claude Code hook scripts the installer renders, the ledger's 3 git legs (`ledger-pre-commit`, `ledger-pre-push`, `ledger-post-commit`, rendered as marked blocks) and 2 Claude scripts (`ledger-session-notices.sh`, `ledger-state-watch.sh`), and `hook-lib.sh` | The installed hooks |
 | `scripts/merge-doc-index.sh` | The custom git merge driver for `docs/.doc-index.json`, registered by `install --git` | git, during merge, rebase and revert |
-| `scripts/hooks/ci/doc-superpowers-steps/*.sh` | The `run:` step bodies of the CI templates: `install-jq.sh`, `freshness-check.sh`, `resolve-auth.sh`, `prepare-agent.sh`, `commit-changes.sh`, `pr-guard.sh`, `precheck.sh`, `sentinel-check.sh`, `write-context.sh`, `verify-fragment.sh`, `claims-check.sh`, `ledger-publish.sh`, `index-resolve.sh`, `cite-resolve.sh`, `fetch-release-notes.sh`, `security-floor.sh` | The installed workflows |
+| `scripts/hooks/ci/doc-superpowers-steps/*.sh` | The `run:` step bodies of the CI templates: `install-jq.sh`, `freshness-check.sh`, `resolve-auth.sh`, `prepare-agent.sh`, `commit-changes.sh`, `pr-guard.sh`, `precheck.sh`, `sentinel-check.sh`, `write-context.sh`, `verify-fragment.sh`, `claims-check.sh`, `ledger-publish.sh`, `index-resolve.sh`, `cite-resolve.sh`, `fetch-release-notes.sh`, `security-floor.sh`, `archive-report.sh` | The installed workflows |
 | `scripts/hooks/ci/doc-pr-release/*.sh` | The producer's helpers: `extract-context.sh`, `update-pr-body.sh`, `commit-and-push.sh`, and the shared `fragment-lib.sh` | `doc-pr-release.yml`; `doc-spec-verify.yml`'s claims job also runs `update-pr-body.sh` (its `spec-claims` section) when the helpers are installed |
 
 ## Agentic Workflow: doc-superpowers (Self-Reference)
@@ -951,7 +970,7 @@ The phases are the three of the pipeline flowchart above.
 | Gate | Phase | User Action | Output |
 |------|-------|-------------|--------|
 | Audit report review | After audit writes report to docs/plans/ | Review findings, decide to update | Decision to run update |
-| Doc move confirmation | Before `init` or `update` migrates flat docs, `update` archives or deletes one, or `spec-generate` supersedes one | Approve the list of what moves where | Docs moved, or (in CI, or without a yes) left in place and reported |
+| Doc move confirmation | Before `init` or `update` migrates flat docs, `update` archives or deletes one, `archive` moves the docs the user names, or `spec-generate` supersedes one | Approve the list of what moves where | Docs moved, or (in CI, or without a yes) left in place and reported |
 | Ledger bootstrap review | `init` step 12b (ledger opt-in): after the first `ledger init --report`, and again before `--accept` | Edit the proposed registry (`docs/ledger/ledgers.proposed.json`); after the second report (`--registry` the proposal) fill the decisions file; open items' decisions are the user's alone | `ledger init --accept` applies exactly what was decided; undecided open items stay `unassigned` |
 | Init commit offer | `init` step 13, after generation | Accept or decline committing the docs, the index and CLAUDE.md / README.md | Commit made, or the verification gate stays open |
 | `hooks --ci` consent | Before `hooks install --ci` | Review each workflow's permissions and commits, what an AI job's agent can reach, and the recommendation to protect the base branch and `release/**`; name the workflows agreed to | Only the workflows agreed to are installed |
