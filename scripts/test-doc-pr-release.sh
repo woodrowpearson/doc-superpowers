@@ -5417,10 +5417,15 @@ AR_JSON_SOME='{"base":"origin/main","base_commit":"1a2b3c4","base_date":"2026-06
  {"doc":"docs/plans/2026-01-02-widget-plan.md","doc_type":"plan","reason":"status","status":"Completed","detail":"Completed","dest":"docs/archive/plans/2026-01-02-widget-plan.md","last_change":null,"blocked":null,"mentions":[]},
  {"doc":"docs/plans/2026-01-03-gadget-audit.md","doc_type":"audit","reason":"quiet","status":null,"detail":null,"dest":"docs/archive/plans/2026-01-03-gadget-audit.md","last_change":{"commit":"5d6e7f8","date":"2026-02-01","days":95},"blocked":null,"mentions":[]},
  {"doc":"docs/plans/2026-01-04-sprocket-plan.md","doc_type":"plan","reason":"status","status":"Done","detail":"Done","dest":"docs/archive/plans/2026-01-04-sprocket-plan.md","last_change":null,"blocked":"destination exists","mentions":[]}]}'
+# Quiet candidates only, one whose status text holds an @-mention (invented).
+AR_JSON_QUIET='{"base":"origin/main","base_commit":"1a2b3c4","base_date":"2026-06-12","quiet_available":true,"quiet_unavailable_reason":null,"quiet_days":30,"ledger_available":null,"ledger_unavailable_reason":null,
+"summary":{"status":0,"quiet":1,"blocked":0},
+"candidates":[
+ {"doc":"docs/plans/2026-01-05-gizmo-plan.md","doc_type":"plan","reason":"quiet","status":"Draft, ask @someone","detail":"Draft, ask @someone","dest":"docs/archive/plans/2026-01-05-gizmo-plan.md","last_change":{"commit":"9a8b7c6","date":"2026-02-02","days":94},"blocked":null,"mentions":[]}]}'
 AR_JSON_NONE='{"base":"origin/main","base_commit":"1a2b3c4","base_date":"2026-06-12","quiet_available":false,"quiet_unavailable_reason":"shallow clone","quiet_days":30,"ledger_available":null,"ledger_unavailable_reason":null,"summary":{"status":0,"quiet":0,"blocked":0},"candidates":[]}'
 
 # _ar_repo <json> <exit>: a directory with a doc index and a stub
-# .github/scripts/doc-tools.sh that records its arguments in .git-args and
+# .github/scripts/doc-tools.sh that records its arguments in .stub-args and
 # prints <json>, exiting <exit>. Echoes the path.
 _ar_repo() {
   local dir
@@ -5457,6 +5462,27 @@ test_archive_report_candidates() {
   assert_contains "$s" "1 blocked candidate(s)" "…which is counted"
   assert_contains "$s" 'Run locally: `doc-tools.sh archive`' "…the local list"
   assert_contains "$s" 'doc-tools.sh archive --apply <docs>' "…and the --apply line"
+  assert_contains "$s" '`doc-tools.sh archive --apply` (the status candidates)' "…with the plain --apply clause (a status candidate is listed)"
+  assert_contains "$s" "**2 candidate(s)** (1 by status, 1 quiet), listed only: nothing is moved here." "…the count line"
+}
+
+test_archive_report_quiet_only_mention() {
+  echo "Test: archive-report.sh — quiet candidates only: no plain --apply clause; an @ in a status text never mentions anyone"
+  local repo out rc sum s zw
+  zw=$(printf '\342\200\213')
+  repo=$(_ar_repo "$AR_JSON_QUIET" 0)
+  out="$(harness_mktemp_d step)/out"
+  sum="$out.summary"
+  : > "$sum"
+  rc=0
+  run_installed "$repo" "$out" BASE_REF=origin/main GITHUB_STEP_SUMMARY="$sum" -- "$AR_STEP" || rc=$?
+  assert_eq "0|ok|1" "$rc|$(_out "$out" status)|$(_out "$out" count)" "exits 0, status ok, count 1"
+  s=$(cat "$sum")
+  assert_contains "$s" "- \`docs/plans/2026-01-05-gizmo-plan.md\` — quiet: Draft, ask @${zw}someone; last change 2026-02-02, 94 days ago" \
+    "the status text's @ is followed by a zero-width space"
+  assert_not_contains "$s" "@someone" "…so it never reads as a mention"
+  assert_contains "$s" 'then `doc-tools.sh archive --apply <docs>` (a quiet candidate moves only by name).' "…the named --apply line"
+  assert_not_contains "$s" '(the status candidates)' "…and no plain --apply clause without a status candidate"
 }
 
 test_archive_report_none() {
@@ -5506,7 +5532,7 @@ test_archive_report_error() {
 }
 
 test_archive_report_real_verb() {
-  echo "Test: archive-report.sh — against the vendored doc-tools.sh in an installed repository: a deprecated doc is listed"
+  echo "Test: archive-report.sh — against the vendored doc-tools.sh in an installed repository: a Completed plan is listed"
   local repo out rc sum
   repo=$(installed_repo --ci) || { assert_true "fixture" false; return 0; }
   (
@@ -5577,11 +5603,23 @@ test_schedule_issue_body_archive_section() {
   assert_not_contains "$body" "sprocket" "…no blocked row"
   assert_contains "$body" 'doc-tools.sh archive --apply <docs>' "…the --apply line"
   assert_contains "$body" "**1 stale, 1 missing doc(s)** detected:" "…after the freshness report"
+  assert_contains "$body" '`doc-tools.sh archive --apply` (the status candidates)' "…with the plain --apply clause (a status candidate is listed)"
+  assert_contains "$body" "**2 candidate(s)** (1 by status, 1 quiet), listed only: nothing is moved here." "…the summary's count line, word for word"
   body=$(schedule_issue_body "$dir" REPORT="$dir/report.json" CLAIMS_STATUS=disabled ARCHIVE_STATUS=error ARCHIVE_REPORT=) || true
   assert_contains "$body" "could not list archive candidates" "error: the section says so"
+  local zw
+  zw=$(printf '\342\200\213')
+  printf '%s' "$AR_JSON_QUIET" > "$dir/archive-quiet.json"
+  body=$(schedule_issue_body "$dir" REPORT="$dir/report.json" CLAIMS_STATUS=disabled ARCHIVE_STATUS=ok ARCHIVE_REPORT="$dir/archive-quiet.json") || true
+  assert_contains "$body" "- \`docs/plans/2026-01-05-gizmo-plan.md\` — quiet: Draft, ask @${zw}someone; last change 2026-02-02, 94 days ago" \
+    "quiet only: the status text's @ is followed by a zero-width space"
+  assert_not_contains "$body" "@someone" "…so it never reads as a mention"
+  assert_not_contains "$body" '(the status candidates)' "…and no plain --apply clause without a status candidate"
+  assert_contains "$body" 'then `doc-tools.sh archive --apply <docs>` (a quiet candidate moves only by name).' "…the named --apply line"
 }
 
 test_archive_report_candidates
+test_archive_report_quiet_only_mention
 test_archive_report_none
 test_archive_report_error
 test_archive_report_real_verb

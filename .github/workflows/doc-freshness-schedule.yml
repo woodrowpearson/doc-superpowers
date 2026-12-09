@@ -129,18 +129,22 @@ jobs:
               const cands = (a.candidates || []).filter(c => c.blocked == null);
               if ((a.summary.status || 0) + (a.summary.quiet || 0) > 0 && cands.length) {
                 const cut = s => s.length > 120 ? s.slice(0, 119) + '…' : s;
+                // A status text is the doc's own words: a zero-width space
+                // after each "@" so it never mentions anyone (as the summary).
                 const arows = cands.map(c => {
-                  const d = [c.detail ? cut(String(c.detail).replace(/[\r\n]+/g, ' ')) : null,
+                  const d = [c.detail ? cut(String(c.detail).replace(/[\r\n]+/g, ' ')).replace(/@/g, '@\u200b') : null,
                     c.last_change ? `last change ${c.last_change.date}, ${c.last_change.days} days ago` : null]
                     .filter(Boolean).join('; ') || '—';
                   return `- \`${c.doc}\` — ${c.reason}: ${d}`;
                 });
                 const alisted = arows.slice(0, 200);
                 archive.push('### Archive candidates', '',
-                  `**${cands.length} doc(s)** ready for \`docs/archive/\` (${a.summary.status} by status, ${a.summary.quiet} quiet), listed only:`,
+                  `**${cands.length} candidate(s)** (${a.summary.status} by status, ${a.summary.quiet} quiet), listed only: nothing is moved here.`,
                   '', ...alisted,
                   ...(arows.length > alisted.length ? ['', `…and ${arows.length - alisted.length} more: run the list locally.`] : []),
-                  '', 'Run locally: `doc-tools.sh archive`, then `doc-tools.sh archive --apply` (the status candidates) or `doc-tools.sh archive --apply <docs>` (the named ones; a quiet candidate moves only by name).',
+                  '', a.summary.status > 0
+                    ? 'Run locally: `doc-tools.sh archive`, then `doc-tools.sh archive --apply` (the status candidates) or `doc-tools.sh archive --apply <docs>` (the named ones; a quiet candidate moves only by name).'
+                    : 'Run locally: `doc-tools.sh archive`, then `doc-tools.sh archive --apply <docs>` (a quiet candidate moves only by name).',
                   '');
               }
             }

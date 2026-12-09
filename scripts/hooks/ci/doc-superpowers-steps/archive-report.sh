@@ -89,12 +89,15 @@ out count "$count"
 out report "$report"
 
 # The section: a note for each rule that could not run, then one row per
-# unblocked candidate (up to $SHOW), then the commands to run locally.
+# unblocked candidate (up to $SHOW), then the commands to run locally. A
+# status text is the doc's own words: each "@" in it is followed by a
+# zero-width space (U+200B), so it never mentions anyone (the issue body
+# does the same).
 # shellcheck disable=SC2016  # jq program
 section=$(jq -r --argjson show "$SHOW" '
   def cut($n): if length > $n then .[0:$n - 1] + "…" else . end;
   def row: "- `\(.doc)` — \(.reason): "
-    + ([(.detail // empty | tostring | gsub("[\r\n]+"; " ") | cut(120)),
+    + ([(.detail // empty | tostring | gsub("[\r\n]+"; " ") | cut(120) | gsub("@"; "@\u200b")),
         (.last_change // empty | "last change \(.date), \(.days) days ago")]
        | if length == 0 then "—" else join("; ") end);
   [.candidates[] | select(.blocked == null)] as $c
@@ -110,9 +113,10 @@ section=$(jq -r --argjson show "$SHOW" '
      end)
   + (if $nb > 0 then ["", "\($nb) blocked candidate(s): the local list says why."] else [] end)
   + ["", "Run locally: `doc-tools.sh archive`"]
-  + (if ($c | length) > 0
+  + (if ($c | length) == 0 then []
+     elif .summary.status > 0
      then ["then `doc-tools.sh archive --apply` (the status candidates) or `doc-tools.sh archive --apply <docs>` (the named ones; a quiet candidate moves only by name)."]
-     else [] end)
+     else ["then `doc-tools.sh archive --apply <docs>` (a quiet candidate moves only by name)."] end)
   + [""]
   | .[]' "$report" 2>/dev/null) || error "cannot read the archive result as archive --json output"
 summary "$section"
