@@ -1318,6 +1318,34 @@ _JQ_FRESH_RESULTS='
            end)}]
     | from_entries;'
 
+# jq (after $_JQ_FRESH_RESULTS): the doc sources of each result. A code_refs
+# entry that is itself an index key is a doc the entry is derived from. Input:
+# the results object; $idx: the snapshot's .docs. Adds, never changes status:
+# sources_changed (stale, non-record: the moved refs that are index keys;
+# reason becomes "sources_changed" when every moved ref is one) and
+# sources_retired (current or stale, non-record: refs whose entry is
+# deprecated or lives under docs/archive/). A key is absent when empty.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_DOC_LINKS='
+  def doc_links($idx):
+    with_entries(
+      .key as $k | .value as $r
+      | if ($r.record // false) or ($r.status != "stale" and $r.status != "current") then .
+        else
+          (if $r.status == "stale" then
+             [($r.code_refs_changed // [])[] | select(. as $c | $idx | has($c))] as $sc
+             | (if ($sc | length) > 0 then {sources_changed: $sc} else {} end)
+               + (if ($sc | length) > 0 and ($sc | length) == (($r.code_refs_changed // []) | length)
+                  then {reason: "sources_changed"} else {} end)
+           else {} end) as $chg
+          | ([($idx[$k].code_refs // []) | if type == "array" then .[] else empty end
+              | select(type == "string") | . as $c
+              | select($idx | has($c))
+              | select(($idx[$c] | type) == "object"
+                       and (($idx[$c].status == "deprecated") or ($c | startswith("docs/archive/"))))] ) as $ret
+          | .value = $r + $chg + (if ($ret | length) > 0 then {sources_retired: $ret} else {} end)
+        end);'
+
 # The pre-v3 verdict of an entry without code_oids: stale when the newest
 # commit touching the refs (git pathspecs, as before v3) is not the stored
 # code_commit. Into _F_STATUS, _F_REASON, _F_BEHIND ("" = null) and
@@ -2253,6 +2281,13 @@ check-freshness|cmd_check_freshness|repo|code-refs+ code-refs-from=* tree=
   back to the working copy's index and docs, with a note on stderr. An
   entry without code_oids (pre-v3) keeps the old commit comparison, at
   HEAD, until update-index re-baselines it.
+  A code_refs entry that is itself an indexed doc is a doc source. A stale
+  live doc whose moved refs include indexed docs lists them as
+  sources_changed, and its reason is "sources_changed" when every moved ref
+  is one; a current or stale live doc citing a deprecated or archived doc
+  lists it as sources_retired. summary.sources_changed and
+  summary.sources_retired count the docs with each. Status is never changed
+  and staleness is not transitive.
   --code-refs limits the report to docs whose code_refs share a path
   segment with a listed path: src/m1 matches refs src/m1, src/m1/a.js and
   src/, never src/m10. It takes every following argument up to the next
@@ -2500,7 +2535,7 @@ status|cmd_status|repo|tree=
   [--tree <tree-ish>] <doc_path>
   Freshness of one doc (read-only, JSON): the same verdict check-freshness
   reports for it (with the same --tree, read from that one snapshot), plus
-  its path.
+  its path, with sources_changed and sources_retired when it has them.
 attested|cmd_attested|repo|range= tree=
   [--range <base>...<head>] [--tree <tree-ish>]
   List attested stamps (read-only, JSON). An attested stamp is someone's
@@ -4989,9 +5024,9 @@ cmd_check_freshness() {
   # shellcheck disable=SC2016  # jq program, not shell expansion
   jq -n -R --arg checked_at "$checked_at" --arg repo_head "$_HEAD" \
     --rawfile fs "$fs_paths" --slurpfile idx "$snap" \
-    "$_JQ_REC_FIELDS$_JQ_FRESH_RESULTS"'
-    results as $docs
-    | $idx[0].docs as $all
+    "$_JQ_REC_FIELDS$_JQ_FRESH_RESULTS$_JQ_DOC_LINKS"'
+    $idx[0].docs as $all
+    | (results | doc_links($all)) as $docs
     | [$fs | split("\n")[] | select(. != "") | . as $p | select($all | has($p) | not)] as $untracked
     | def count($s): [$docs[] | select(.status == $s)] | length;
     {
@@ -4999,7 +5034,9 @@ cmd_check_freshness() {
       repo_head: (if $repo_head == "" then null else $repo_head end),
       summary: {current: count("current"), stale: count("stale"), missing: count("missing"),
                 deprecated: count("deprecated"), untracked: ($untracked | length),
-                attested: ([$docs[] | select(.status == "current" and has("attested"))] | length)},
+                attested: ([$docs[] | select(.status == "current" and has("attested"))] | length),
+                sources_changed: ([$docs[] | select(has("sources_changed"))] | length),
+                sources_retired: ([$docs[] | select(has("sources_retired"))] | length)},
       untracked_docs: $untracked,
       docs: $docs
     }' < "$results"
@@ -8304,8 +8341,8 @@ cmd_status() {
   # two can never disagree about a doc (the old inline copy did).
   _freshness_scan "$snap" "$doc_path" "" "$results"
   # shellcheck disable=SC2016  # jq program, not shell expansion
-  out=$(jq -n -R --arg p "$doc_path" "$_JQ_REC_FIELDS$_JQ_FRESH_RESULTS"'
-    results | if has($p) then {path: $p} + .[$p] else empty end' < "$results") \
+  out=$(jq -n -R --arg p "$doc_path" --slurpfile idx "$snap" "$_JQ_REC_FIELDS$_JQ_FRESH_RESULTS$_JQ_DOC_LINKS"'
+    results | doc_links($idx[0].docs) | if has($p) then {path: $p} + .[$p] else empty end' < "$results") \
     || _die "cannot render the status of '$doc_path'"
   if [ -z "$out" ]; then
     echo "ERROR: '$doc_path' not found in index." >&2
