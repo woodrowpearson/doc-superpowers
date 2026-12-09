@@ -320,7 +320,8 @@ All checks run before anything moves.
 4. **Deprecate:** run `deprecate-entry <new>...` on the moved docs, also as a child process. It keeps each existing `superseded_by`. After a
    successful `move-entry` every new key exists, so this cannot report a missing key. If it fails anyway, the verb
    prints the command to re-run and exits 1, without reversing: the files and keys already agree.
-5. **Report** `Archived N doc(s)`, the moves, and the mentions left to fix.
+5. **Report** `Archived N doc(s)`, the moves, and the mentions left to fix. A mentioning file the same batch moved is
+   named at its new path: it still names the moved doc.
 
 The verb stages only what `git mv` stages, writes the index file and never commits. A status candidate with
 uncommitted edits can be moved: that is the common case of a user who has just set `status: Resolved`.

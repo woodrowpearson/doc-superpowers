@@ -2298,7 +2298,8 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   created; a reverse git mv that fails is printed as the line to run, and
   an index that cannot be read back is reported with the commands to
   finish, nothing undone. INT/TERM are held from the first move to the
-  end of the run, then end it (130/143). It stages only the renames,
+  end of the run, then end it (130/143). Its report names a mentioning
+  file the same batch moved at its new path. It stages only the renames,
   writes the index, never commits, and refuses (exit 1) when
   GITHUB_ACTIONS or CI is set.
 set-code-refs|cmd_set_code_refs|repo|refs= stdin null
@@ -7423,7 +7424,9 @@ _JQ_ARCHIVE_SELECT='def why: if .blocked != null then .blocked
 # shellcheck disable=SC2016  # jq program, not shell expansion
 _JQ_ARCHIVE_REPORT='def pad($n): . + (" " * ($n - length));
   (.skipped | map(.doc | length) | max // 0) as $w
-  | (.moves | map(select((.mentions | length) > 0))) as $m
+  | (reduce .moves[] as $v ({}; .[$v.old] = $v.new)) as $mv
+  # A mentioning file the batch moved is named at its new path.
+  | (.moves | map(select((.mentions | length) > 0) | .mentions |= (map($mv[.] // .) | unique))) as $m
   | (["Archived \(.moves | length) doc(s)"]
      + [.moves[] | "  \(.old) → \(.new)"]
      + (if (.skipped | length) > 0

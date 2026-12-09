@@ -11235,6 +11235,24 @@ test_archive_apply_named_quiet() {
   teardown
 }
 
+test_archive_apply_report_names_moved_mentions_at_new_paths() {
+  echo "test: archive --apply reports a mentioning file the same batch moved at its new path"
+  setup
+  _ar_doc docs/issues/a.md "---\nstatus: Resolved\n---\n# A\n\nSee docs/issues/b.md.\n"
+  _ar_doc docs/issues/b.md "---\nstatus: Resolved\n---\n# B\n\nSee [a](../issues/a.md).\n"
+  _ar_doc docs/guides/g.md "# G\n\nSee docs/issues/a.md.\n"
+  printf '%s\n' "docs/issues/a.md::issue" "docs/issues/b.md::issue" "docs/guides/g.md::guide" \
+    | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  git add docs/.doc-index.json
+  git commit -q -m "two issues that name each other"
+  _ar_run --apply --base main
+  assert_eq "0" "$AR_RC" "exits 0"
+  assert_contains "$AR_OUT" "Mentioned elsewhere (fix these links after moving):
+  docs/issues/a.md: docs/archive/issues/b.md, docs/guides/g.md
+  docs/issues/b.md: docs/archive/issues/a.md" "each is named at the other's new path; an unmoved file keeps its path"
+  teardown
+}
+
 test_archive_apply_named_non_candidate_refuses() {
   echo "test: archive --apply naming a doc that is no candidate moves nothing"
   setup
@@ -11872,6 +11890,7 @@ run_tests() {
   test_archive_ledger_unavailable_no_glob_helper_prefix_mutes
   test_archive_apply_moves_status_only
   test_archive_apply_named_quiet
+  test_archive_apply_report_names_moved_mentions_at_new_paths
   test_archive_apply_named_non_candidate_refuses
   test_archive_apply_blocked
   test_archive_apply_refuses_in_ci
