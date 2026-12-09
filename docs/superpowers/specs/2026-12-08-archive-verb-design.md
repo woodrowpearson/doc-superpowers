@@ -289,10 +289,12 @@ All checks run before anything moves.
 2. **Move the files.**
    - `mkdir -p` each destination directory, remembering each directory it creates, then `git mv <old> <new>` for
      each doc.
-   - (A1, replacing I1's "the trap fires → reverse") INT and TERM are deferred for the whole critical section, from
-     the first `git mv` to the index read-back in step 3. A signal causes no rollback: the batch runs on to a
-     consistent state, then the verb prints `archive: interrupt deferred until the move was consistent` and exits
-     128+n (130 for INT, 143 for TERM), a status distinct from a refusal's 1.
+   - (A1, replacing I1's "the trap fires → reverse") INT and TERM are deferred for the whole critical section: from
+     before the first destination directory is created and the first `git mv`, through the re-key and its index
+     read-back (step 3), `deprecate-entry` (step 4) and the report (step 5), or through the undo of a failed batch,
+     to the end of the run. A signal causes no rollback: the batch runs on to its end, then the verb prints
+     `archive: interrupt deferred until the move was consistent` and exits 128+n (130 for INT, 143 for TERM), a
+     status distinct from a refusal's 1.
    - If a move fails, the finished moves are reversed in reverse order, the directories this run created are
      removed when empty (M3), and the verb exits 1.
    - If a reverse `git mv` fails, the verb prints the exact `git mv` lines still to run and exits 1.

@@ -15,7 +15,7 @@ doc-superpowers is a Claude Code skill that treats documentation as a first-clas
 - **Updates** stale docs with agent-verified changes (`update`)
 - **Regenerates** architecture and workflow diagrams (`diagram`)
 - **Syncs** doc indexes with the filesystem (`sync`)
-- **Archives** finished docs (`archive`, `doc-tools.sh archive`): lists the indexed docs whose status is terminal for their type (a `Resolved` issue, a `Completed` plan, a `Superseded` ADR) and the plans and audit reports that landed on the base and have been quiet for 30 days, then moves the ones you name into `docs/archive/` with the index re-keyed and deprecated, all or nothing; CI only lists them
+- **Archives** finished docs (`archive`, `doc-tools.sh archive`): lists the indexed docs whose status is terminal for their type (a `Resolved` issue, a `Completed` plan, a `Superseded` ADR) and the plans and audit reports that landed on the base and have been quiet for 30 days, then moves the ones you name into `docs/archive/` with the index re-keyed and deprecated, undoing a failed move; a later failure is reported with its recovery commands; CI only lists them
 - **Sets a repository up** in one pass (`setup`): fixed safe defaults, every write shown before it is made, the team's choice recorded so each contributor's clone can reproduce it
 - **Installs** opt-in workflow hooks for automated freshness monitoring (`hooks`)
 - **Tracks specifications** through implementation with formal spec lifecycle (`spec-generate`, `spec-inject`, `spec-verify`)

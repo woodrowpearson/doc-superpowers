@@ -27,6 +27,7 @@ flowchart LR
   C -->|update| G["Audit report or check-freshness → Write fixes"]
   C -->|diagram| H["Check Mermaid blocks → Regenerate"]
   C -->|sync| I["Reconcile the index with docs/"]
+  C -->|archive| AR["List archive candidates → Move the named docs"]
   C -->|spec-generate| SG["Parse design doc → Formal specs"]
   C -->|spec-inject| SI["Inject spec tasks / Track drift"]
   C -->|spec-verify| SV["Compliance check / Review findings"]
@@ -36,6 +37,7 @@ flowchart LR
   G --> J
   H --> J
   I --> J
+  AR --> J
   SG --> J
   SI --> J
   SV --> J
@@ -344,7 +346,7 @@ Update is the **write counterpart** to audit's read-only analysis. It consumes a
 
 1. Run `"$DOC_TOOLS" archive` and show its output as it is; with no candidates, say so and stop
 2. Ask one question: move the status candidates, move these named docs (any mix), or move nothing. With quiet candidates listed, say that the age rule cannot see a plan another branch or machine still uses
-3. On a yes, run `"$DOC_TOOLS" archive --apply <doc>…` naming exactly the docs shown and agreed to, never a plain `--apply`, so the yes covers exactly that list. The batch is all or nothing: `git mv` into `docs/archive/` (the path below `docs/` kept), one `move-entry --stdin`, then `deprecate-entry` on the new paths; a failure puts the files back, and an interrupt is held until the batch is consistent (exit 130 / 143)
+3. On a yes, run `"$DOC_TOOLS" archive --apply <doc>…` naming exactly the docs shown and agreed to, never a plain `--apply`, so the yes covers exactly that list. The batch is `git mv` into `docs/archive/` (the path below `docs/` kept), one `move-entry --stdin`, then `deprecate-entry` on the new paths; a failed move, or a re-key that left the index unchanged, puts the files back, a later failure is reported with its recovery commands, and an interrupt is held until the batch has finished, moves, re-key, deprecation and report included (exit 130 / 143)
 4. Fix each link the verb lists under `Mentioned elsewhere` to the new path, under the normal `update` rules, and show the diff
 5. Commit nothing unless the user asks
 

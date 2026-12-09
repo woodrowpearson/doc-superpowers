@@ -2256,37 +2256,36 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   optional docs/archive/config.json, {"terminal": {"<type>": [phrases]},
   "quiet_days": N}, replaces a listed type's phrases (the shared ones
   always apply; a "*" list adds to them, replacing none); an invalid one
-  exits 1. A plan or audit entry that is not
-  a status candidate, or any entry with superseded_by and no terminal
-  text, is a quiet candidate when it is the same at the base, at HEAD,
-  staged and in the working tree, and its last first-parent change on the
-  base is at least N days old (--quiet-days, else the config's
-  quiet_days, else 30). The base is --base, else what origin/HEAD points
-  at, else origin/main. A missing base, a shallow clone or git older than
-  2.31 lists no quiet candidate and says why. Quiet candidates move only
-  by name. A candidate's destination is docs/archive/ plus its path below
-  docs/. On a ledger host (docs/ledger/config.json) the ledger decides for
-  its items (ledger ls, offline): an item is a candidate only by status,
-  exactly when its derived status is superseded, won't fix, closed or
-  shipped and it is not archived; when ledger ls fails, the list says so
-  and no issue doc is a status candidate. Reading the ledger builds its
-  cache under the git directory, as every ledger verb does: the one
-  write a list makes, never in the work tree. A candidate is
-  listed under Blocked, with its reason, when its destination exists (on
-  disk or as an index key), git does not track it, it is a ledger item
-  whose destination no items.archive_globs matches, a ledger map (legacy
-  or finalized) names its path, a docs/spec-claims/ sidecar for it holds a
-  claim not retired, it is the tracker of a claim not retired, or
-  docs/spec-claims/gates/<stem>/ (its file's stem, whatever its type)
-  holds no final.json. Each candidate's mentions are the tracked files
+  exits 1. A plan or audit entry that is not a status candidate, or any
+  entry with superseded_by and no terminal text, is a quiet candidate
+  when it is the same at the base, at HEAD, staged and in the working
+  tree, and its last first-parent change on the base is at least N days
+  old (--quiet-days, else the config's quiet_days, else 30). The base is
+  --base, else what origin/HEAD points at, else origin/main. A missing base,
+  a shallow clone or git older than 2.31 lists no quiet candidate and says
+  why. Quiet candidates move only by name. A candidate's destination is
+  docs/archive/ plus its path below docs/. On a ledger host
+  (docs/ledger/config.json) the ledger decides for its items (ledger ls,
+  offline): an item is a candidate only by status, exactly when its derived
+  status is superseded, won't fix, closed or shipped and it is not archived;
+  when ledger ls fails, the list says so and no issue doc is a status
+  candidate. Reading the ledger builds its cache under the git directory, as
+  every ledger verb does: the one write a list makes, never in the work
+  tree. A candidate is listed under Blocked, with its reason, when its
+  destination exists (on disk or as an index key), git does not track it, it
+  is a ledger item whose destination no items.archive_globs matches, a
+  ledger map (legacy or finalized) names its path, a docs/spec-claims/
+  sidecar for it holds a claim not retired, it is the tracker of a claim not
+  retired, or docs/spec-claims/gates/<stem>/ (its file's stem, whatever its
+  type) holds no final.json. Each candidate's mentions are the tracked files
   that hold its path or, when that holds a "/", its path below docs/, each
   where a path segment starts (docs/archive/, the index and the doc itself
-  left out); the list prints them under Mentioned elsewhere. When ledger
-  ls fails, a doc items.globs matches is no candidate (without
-  scripts/ledger/ beside doc-tools.sh, no doc under an items.globs
-  directory is a status candidate). --json prints the list as JSON; its
-  summary.status and summary.quiet count the unblocked candidates. --json
-  with --apply is a usage error; so is an empty --base.
+  left out); the list prints them under Mentioned elsewhere. When ledger ls
+  fails, a doc items.globs matches is no candidate (without scripts/ledger/
+  beside doc-tools.sh, no doc under an items.globs directory is a status
+  candidate). --json prints the list as JSON; its summary.status and
+  summary.quiet count the unblocked candidates. --json with --apply is a
+  usage error; so is an empty --base.
   --apply moves every unblocked status candidate (blocked ones are listed
   under Skipped), or exactly the named docs, each of which must be an
   unblocked candidate of either kind or nothing moves (exit 1): git mv
@@ -2295,10 +2294,10 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   unchanged, puts every file back and removes the directories the run
   created; a reverse git mv that fails is printed as the line to run, and
   an index that cannot be read back is reported with the commands to
-  finish, nothing undone. INT/TERM are held until the batch is consistent,
-  then end the run (130/143). It
-  stages only the renames, writes the index, never commits, and refuses
-  (exit 1) when GITHUB_ACTIONS or CI is set.
+  finish, nothing undone. INT/TERM are held from the first move to the
+  end of the run, then end it (130/143). It stages only the renames,
+  writes the index, never commits, and refuses (exit 1) when
+  GITHUB_ACTIONS or CI is set.
 set-code-refs|cmd_set_code_refs|repo|refs= stdin null
   <doc_path> --refs <ref>[,<ref>...] | --stdin [--null] < batch
   Replace an indexed doc's code_refs in place (--refs '' leaves none); the

@@ -156,7 +156,7 @@ Superseded, finished and deleted docs are moved to `docs/archive/`, the path bel
 
 Archived docs retain their original filenames. Their `.doc-index.json` entries are re-keyed and deprecated.
 
-**Archive model (decided in sweep 05ea982 I-3).** Archival needs the user's yes first (see [Safety Rules](#safety-rules); in a CI run nobody answers, so the move is reported instead). `doc-tools.sh archive` finds the candidates (a status terminal for the doc's type, or a plan or audit report landed and quiet on the base) and `archive --apply <doc>…` runs the three steps below for the named docs, all or nothing (it refuses in CI; `references/doc-spec.md` → *Archiving*). By hand it is three steps, all through `doc-tools.sh`:
+**Archive model (decided in sweep 05ea982 I-3).** Archival needs the user's yes first (see [Safety Rules](#safety-rules); in a CI run nobody answers, so the move is reported instead). `doc-tools.sh archive` finds the candidates (a status terminal for the doc's type, or a plan or audit report landed and quiet on the base) and `archive --apply <doc>…` runs the three steps below for the named docs, undoing a failed move; a later failure is reported with its recovery commands (it refuses in CI; `references/doc-spec.md` → *Archiving*). By hand it is three steps, all through `doc-tools.sh`:
 
 1. `git mv docs/<type>/<name>.md docs/archive/<type>/<name>.md`
 2. `doc-tools.sh move-entry <old> <new>` re-keys the entry, preserving all of its metadata, and repoints the other entries that cite it. For a batch, use `move-entry --stdin` with one `<old><TAB><new>` line per doc: one index write, and nothing written if any pair is bad.
