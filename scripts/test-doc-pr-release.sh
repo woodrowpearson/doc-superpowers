@@ -5778,19 +5778,27 @@ test_freshness_gate_lists_attested_stamps() {
   # PR-controlled keys, reasons and refs never start a log line with "::"
   # (the runner would read a workflow command): the verb's lists, canned.
   jq -n '{range: "x...y", count: 1,
-    attested: [{doc: "::error::x", doc_type: null, reason: "r\n::warning::y", at: "2026-12-05T10:00:00Z",
-                refs: [{ref: "::notice::z\n::error::w", from: null, to: null}]}],
-    unexplained_count: 1,
+    attested: [{doc: "::error::x", doc_type: null, reason: "r\n::error::x\r::warning::y\u007f", at: "2026-12-05T10:00:00Z",
+                refs: [{ref: "::notice::z\n::error::w\r::warning::p", from: null, to: null}]},
+               {doc: "docs/a\r::error::x", doc_type: null, reason: "r ::error::x", at: "2026-12-05T10:00:00Z", refs: []},
+               {doc: "docs/b ::error::x", doc_type: null, reason: "r", at: "2026-12-05T10:00:00Z", refs: []}],
+    unexplained_count: 2,
     unexplained: [{doc: "::warning::u\n::error::v", doc_type: null, last_verified: "2026-12-05T10:00:00Z",
-                   refs: [{ref: "::error::r", from: null, to: null}]}]}' > "$wrap.json"
+                   refs: [{ref: "::error::r", from: null, to: null}]},
+                  {doc: "docs/u\r::warning::p\u007f", doc_type: null, last_verified: "2026-12-05T10:00:00Z",
+                   refs: [{ref: "src/\r::error::x", from: null, to: null}]}]}' > "$wrap.json"
   # shellcheck disable=SC2016  # the wrapper's own expansions
   printf '#!/bin/sh\n[ "$1" = attested ] && { cat "%s"; exit 0; }\nexec "%s/.github/scripts/doc-tools.sh" "$@"\n' "$wrap.json" "$repo" > "$wrap"
   rc=0
   run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=0 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
   assert_eq "0|::error::x" "$rc|$(jq -r '.attested[0].doc' "$(_out "$out" report)")" "injection fixture: the lists reach the report unchanged"
   assert_contains "$(cat "$out.log")" "Attested in this change" "…and the log sections are printed"
-  assert_eq "" "$(grep -n '^[[:space:]]*::' "$out.log" || true)" \
-    "no log line starts with :: (a key, reason or ref beginning ::, or after a newline, stays data)"
+  assert_eq "" "$(tr '\r' '\n' < "$out.log" | grep -n '^[[:space:]]*::' || true)" \
+    "no log line starts with :: (a key, reason or ref beginning ::, or after a newline or a carriage return, stays data)"
+  assert_eq "0" "$(LC_ALL=C tr -cd '\000-\010\013-\037\177' < "$out.log" | wc -c | tr -d ' ')" \
+    "no control character but newline and tab reaches the log (U+0000-U+001F and U+007F print as ?)"
+  assert_contains "$(cat "$out.log")" "  - docs/b"$'\xe2\x80\xa8'"::error::x: reason" \
+    "U+2028 (not a runner line break) stays inside its labelled line, harmless"
 
   # Audit and scope modes run no attested verb.
   rc=0
@@ -5889,6 +5897,13 @@ test_pr_comment_lists_attested_stamps() {
     "a long reason: capped at 200 characters and …, inside one code span, the backtick replaced"
 }
 
+# _cc_cmd_lines <log>: the log's lines, split at \r as well as \n (the runner
+# ends a line at either), that start with "::", less the step's own
+# ::error::doc-superpowers: line.
+_cc_cmd_lines() {
+  tr '\r' '\n' < "$1" | grep '^[[:space:]]*::' | grep -v '^::error::doc-superpowers: ' || true
+}
+
 test_commit_changes_refuses_attestations() {
   echo "Test: commit-changes.sh — an attested stamp added or changed by the agent refuses the commit; a removed or unchanged one does not"
   local dir clone out rc head cc="$STEPS_DIR/commit-changes.sh"
@@ -5923,8 +5938,16 @@ test_commit_changes_refuses_attestations() {
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "an added attested under the key ::error::x: refused"
   assert_contains "$(cat "$out.log")" "::error::x" "…naming the key"
-  assert_eq "" "$(grep '^[[:space:]]*::' "$out.log" | grep -v '^::error::doc-superpowers: ' || true)" \
-    "…and no line but the step's own ::error:: starts with ::"
+  assert_eq "" "$(_cc_cmd_lines "$out.log")" "…and no line but the step's own ::error:: starts with ::"
+  _cc_reset "$dir"
+
+  # The same with a carriage return in the key (the runner ends a line there too).
+  jq '.docs["docs/k\r::error::x"] ={code_refs: [], attested: {reason: "agent", at: "2026-12-06T10:00:00Z", content_hash: "sha256:bb", refs: {}}}' \
+    "$clone/docs/.doc-index.json" > "$clone/docs/.x" && mv "$clone/docs/.x" "$clone/docs/.doc-index.json"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "an added attested under a key holding \\r::error::: refused"
+  assert_eq "" "$(_cc_cmd_lines "$out.log")" "…and split at \\r too, no line but the step's own ::error:: starts with ::"
   _cc_reset "$dir"
 
   # A refused path that is a workflow command is printed as data too.
@@ -5932,8 +5955,21 @@ test_commit_changes_refuses_attestations() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "a path ::warning::p outside the allowed set: refused"
-  assert_eq "" "$(grep '^[[:space:]]*::' "$out.log" | grep -v '^::error::doc-superpowers: ' || true)" \
-    "…and no line but the step's own ::error:: starts with ::"
+  assert_eq "" "$(_cc_cmd_lines "$out.log")" "…and no line but the step's own ::error:: starts with ::"
+  _cc_reset "$dir"
+
+  # Paths holding a carriage return: one refused, one allowed (the Changed list).
+  printf 'x\n' > "$clone/x"$'\r'"::warning::p"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "a refused path holding \\r::warning::: refused"
+  assert_eq "" "$(_cc_cmd_lines "$out.log")" "…and split at \\r too, no line but the step's own ::error:: starts with ::"
+  _cc_reset "$dir"
+  printf 'x\n' > "$clone/docs/a"$'\r'"::warning::p"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" --check-only --allow docs/ || rc=$?
+  assert_eq "0|true" "$rc|$(_out "$out" changed)" "an allowed path holding \\r::warning::: listed as changed"
+  assert_eq "" "$(_cc_cmd_lines "$out.log")" "…and split at \\r too, no line of the Changed list starts with ::"
   _cc_reset "$dir"
 
   jq '.docs["docs/e.md"].attested.reason = "changed by the agent"' \
@@ -5957,6 +5993,21 @@ test_commit_changes_refuses_attestations() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "0|true" "$rc|$(_out "$out" committed)" "a removed attested (an edit drops it): committed"
+  _cc_reset "$dir"
+
+  # A key at HEAD holding a carriage return authorizes no path (as one
+  # holding a newline): the path is refused, and printed as data.
+  (
+    cd "$clone" || exit 1
+    jq '.docs["src/k\r::error::x"] = {code_refs: []}' docs/.doc-index.json > docs/.x && mv docs/.x docs/.doc-index.json
+    git add -A && git -c commit.gpgsign=false commit -q -m "a key holding a carriage return" && git push -q origin feature
+  ) >/dev/null 2>&1
+  head=$(git -C "$clone" rev-parse HEAD)
+  printf 'x\n' > "$clone/src/k"$'\r'"::error::x"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" --check-only --allow docs/ --allow-index-keys || rc=$?
+  assert_eq "1" "$rc" "a HEAD key holding \\r authorizes no path: refused"
+  assert_eq "" "$(_cc_cmd_lines "$out.log")" "…and split at \\r too, no line but the step's own ::error:: starts with ::"
 }
 
 test_commit_changes_lets_an_attestation_at_refresh() {
@@ -6000,6 +6051,33 @@ test_commit_changes_lets_an_attestation_at_refresh() {
   rc=0
   run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
   assert_eq "1" "$rc" "a changed ref to alone: refused"
+  _cc_reset "$dir"
+
+  # The rest of the attested object must equal HEAD's too; each with at and
+  # last_verified refreshed beside it, as a re-verify would.
+  local refresh='.docs["docs/e.md"] |= (.last_verified = "2026-12-09T10:00:00Z" | .attested.at = "2026-12-09T10:00:00Z")'
+  _cc_jq "$refresh | .docs[\"docs/e.md\"] |= (.code_oids[\"lib/\"] = \"$o2\" | .attested.refs[\"lib/\"] = {from: \"$o1\", to: \"$o2\"})"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "a ref added to refs: refused"
+  _cc_reset "$dir"
+
+  _cc_jq "$refresh | .docs[\"docs/e.md\"].attested.refs = {}"
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "a ref removed from refs: refused"
+  _cc_reset "$dir"
+
+  _cc_jq "$refresh | .docs[\"docs/e.md\"].attested.refs[\"src/\"].from = \"3333333333333333333333333333333333333333\""
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "a ref's from changed, its to the same: refused"
+  _cc_reset "$dir"
+
+  _cc_jq "$refresh | .docs[\"docs/e.md\"].content_hash = \"sha256:bb\""
+  rc=0
+  run_installed "$clone" "$out" EXPECTED_HEAD="$head" -- "$cc" "${args[@]}" || rc=$?
+  assert_eq "1" "$rc" "the entry's content_hash changed, attested.content_hash the same (inert): refused"
   _cc_reset "$dir"
 
   # A plain update-index re-verify (nothing moved): last_verified and at move together.

@@ -269,7 +269,7 @@ if [ -e "$INDEX_PATH" ]; then
     | docs($w) | to_entries[]
     | select(att(.value) != null and att(.value) != att($H[.key]))
     | select(refreshed(.value; att($H[.key])) | not)
-    | .key | gsub("[\u0000-\u001f]"; "?")') \
+    | .key | gsub("[\u0000-\u001f\u007f]"; "?")') \
     || err "cannot read $INDEX_PATH to check it for attested stamps. Nothing was committed or pushed."
   if [ -n "$stamped" ]; then
     echo "::error::doc-superpowers: the agent added or changed an attested stamp; an unattended run never attests (a human records why a doc is still true). Nothing was committed or pushed:"
@@ -283,7 +283,9 @@ fi
 NL=$'\n'
 KEYS=""
 if [ "$INDEX_KEYS" = 1 ] && g cat-file -e "HEAD:docs/.doc-index.json" 2>/dev/null; then
-  KEYS=$(g show "HEAD:docs/.doc-index.json" | jq -r '(.docs // {}) | keys[] | select(test("\n") | not)') \
+  # A key holding a control character authorizes nothing: a newline would
+  # split the list, and \r (like \n) ends a runner log line.
+  KEYS=$(g show "HEAD:docs/.doc-index.json" | jq -r '(.docs // {}) | keys[] | select(test("[\u0000-\u001f\u007f]") | not)') \
     || err "cannot read the docs/.doc-index.json keys at HEAD"
   KEYS="$NL$KEYS$NL"
 fi
@@ -320,6 +322,14 @@ ignored() {
   return 1
 }
 
+# shown <text>: <text> as printed to the log, every control character
+# (U+0000-U+001F, U+007F; \r and \n among them) a visible "?". The runner
+# ends a line at \r as at \n, so a raw one could start a line with "::",
+# a workflow command. Paths and keys come from the pull request.
+shown() {
+  printf '%s' "$1" | LC_ALL=C tr '\000-\037\177' '?'
+}
+
 # Every change: staged, unstaged, untracked (a rename is a deletion + an addition).
 g status --porcelain=v1 -z --untracked-files=all --no-renames > "$TMP/status" || err "git status failed"
 paths=() bad=""
@@ -330,13 +340,13 @@ while IFS= read -r -d '' entry; do
   elif allowed "$p"; then
     paths+=("$p")
   else
-    bad="$bad$p$NL"
+    bad="$bad$(shown "$p")$NL"
   fi
 done < "$TMP/status"
 
 if [ -n "$bad" ]; then
   echo "::error::doc-superpowers: the agent changed paths this workflow may not commit; nothing was committed or pushed:"
-  # A label before every line (a name may hold a newline): never a workflow command.
+  # A fixed label before every line too (a second layer): never a workflow command.
   printf '%s' "$bad" | sed 's/^/  - /'
   echo "  (allowed: ${ALLOW[*]+${ALLOW[*]}}$([ "$INDEX_KEYS" = 0 ] || printf ' and the docs indexed at HEAD'))"
   exit 1
@@ -348,7 +358,9 @@ if [ "${#paths[@]}" -eq 0 ]; then
   exit 0
 fi
 echo "Changed (all allowed):"
-printf '%s\n' "${paths[@]}" | sed 's/^/  - /'
+for p in "${paths[@]}"; do
+  printf '  - %s\n' "$(shown "$p")"
+done
 if [ "$CHECK_ONLY" = 1 ]; then
   out changed true
   out committed false

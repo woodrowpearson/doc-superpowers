@@ -203,21 +203,23 @@ case "$MODE" in
     echo "$stale stale, $missing missing doc(s)$scope_note."
     # Each line starts with its status label; a key's control characters are
     # replaced, so no key line can begin a workflow command.
-    jq -r '[.docs | to_entries[] | "  \(.value.status): \(.key | gsub("[\u0000-\u001f]"; "?"))"] | .[:200][]' "$report"
+    jq -r '[.docs | to_entries[] | "  \(.value.status): \(.key | gsub("[\u0000-\u001f\u007f]"; "?"))"] | .[:200][]' "$report"
     if [ -n "$attested_err" ]; then
       # One line, never a workflow command (it holds a revision name).
-      echo "Attested stamps: could not run: $(printf '%s' "$attested_err" | tr -d '\000-\037')"
+      echo "Attested stamps: could not run: $(printf '%s' "$attested_err" | LC_ALL=C tr '\000-\037\177' '?')"
     fi
-    # Reasons are untrusted text: each is printed JSON-quoted after a fixed
-    # prefix, so no line it is on starts with "::" (a workflow command).
+    # Docs, reasons and refs are untrusted text: every control character
+    # (U+0000-U+001F, U+007F; the runner ends a line at \r as at \n) prints
+    # as "?", and each line starts with a fixed label, so none can start
+    # with "::" (a workflow command). Reasons are JSON-quoted as well.
     # shellcheck disable=SC2016  # jq program
     jq -r '
-      def clean: tostring | gsub("[\u0000-\u001f]"; "?");
+      def clean: tostring | gsub("[\u0000-\u001f\u007f]"; "?");
       def refs: [.refs[]? | .ref | clean] | join(", ");
       (.attested // []) as $a | (.unexplained // []) as $u
       | (if ($a | length) > 0 then
            ["Attested in this change (a stated reason, not a verification):"]
-           + [$a[:200][] | "  - \(.doc | clean): reason \(.reason | tostring | tojson); refs \(refs)"]
+           + [$a[:200][] | "  - \(.doc | clean): reason \(.reason | clean | tojson); refs \(refs)"]
          else [] end)
       + (if ($u | length) > 0 then
            ["Unexplained stamps (re-stamped with the code moved, the text unchanged and no reason):"]
