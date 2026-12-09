@@ -7270,42 +7270,6 @@ _AR_OLD=()
 _AR_NEW=()
 _AR_DIRS=()          # the directories this run created, shallowest first (M3)
 
-# Reverse the recorded moves, last first: each whose file is at its new
-# path and not at its old one. Then remove the directories this run
-# created, deepest first, when empty. A reverse that fails is printed as the
-# git mv line still to run. Never exits; returns 1 when a line was printed.
-_archive_undo() {
-  local i="${#_AR_NEW[@]}" o n left=()
-  _AR_PENDING=0
-  # On the crash path, too, a Ctrl-C must not cut the undo short (it is
-  # only recorded: the run is ending anyway).
-  [ -n "$_INDEX_SIG" ] || _signals_defer
-  while [ "$i" -gt 0 ]; do
-    i=$((i - 1))
-    o="${_AR_OLD[$i]}" n="${_AR_NEW[$i]}"
-    if { [ -e "$n" ] || [ -L "$n" ]; } && [ ! -e "$o" ] && [ ! -L "$o" ]; then
-      if _run_signal_proof git mv -- "$n" "$o" >/dev/null 2>&1; then
-        :
-      elif ! git --literal-pathspecs ls-files --error-unmatch -- "$n" >/dev/null 2>&1 \
-           && mv -- "$n" "$o" 2>/dev/null; then
-        # A git mv cut short after its rename, before git recorded it.
-        :
-      else
-        left+=("$(printf 'git mv -- %q %q' "$n" "$o")")
-      fi
-    fi
-  done
-  i="${#_AR_DIRS[@]}"
-  while [ "$i" -gt 0 ]; do
-    i=$((i - 1))
-    rmdir -- "${_AR_DIRS[$i]}" 2>/dev/null || true
-  done
-  [ ${#left[@]} -gt 0 ] || return 0
-  echo "archive: could not undo every move; run these to restore:" >&2
-  printf '%s\n' "${left[@]}" >&2
-  return 1
-}
-
 # Run a command with INT and TERM ignored from its start, in a subshell (this
 # run's own traps are untouched). A bash child cannot trap a signal ignored
 # at entry, so a Ctrl-C to the process group cannot cut its index write
@@ -7330,6 +7294,49 @@ _JQ_ARCHIVE_INDEX_STATE='(.docs | if type == "object" then . else error("no docs
        + (if .ho and (.hw | not) then "old key only (not re-keyed)"
           elif .hw and (.ho | not) then "new key only (re-keyed)"
           elif .ho then "both keys" else "neither key" end))'
+
+# --- archive-critical-section: begin (helpers) ---
+# From here to the matching end marker, and in _archive_apply's marked
+# section, every command is a builtin, one of these functions or a
+# _run_signal_proof call: a Ctrl-C to the process group then has no child
+# to kill (test_archive_critical_section_static pins this).
+
+# Reverse the recorded moves, last first: each whose file is at its new
+# path and not at its old one. Then remove the directories this run
+# created, deepest first, when empty. A reverse that fails is printed as the
+# git mv line still to run. Never exits; returns 1 when a line was printed.
+_archive_undo() {
+  local i="${#_AR_NEW[@]}" o n left=()
+  _AR_PENDING=0
+  # On the crash path, too, a Ctrl-C must not cut the undo short (it is
+  # only recorded: the run is ending anyway).
+  [ -n "$_INDEX_SIG" ] || _signals_defer
+  while [ "$i" -gt 0 ]; do
+    i=$((i - 1))
+    o="${_AR_OLD[$i]}" n="${_AR_NEW[$i]}"
+    if { [ -e "$n" ] || [ -L "$n" ]; } && [ ! -e "$o" ] && [ ! -L "$o" ]; then
+      if _run_signal_proof git mv -- "$n" "$o" >/dev/null 2>&1; then
+        :
+      elif ! _run_signal_proof git --literal-pathspecs ls-files --error-unmatch -- "$n" >/dev/null 2>&1 \
+           && _run_signal_proof mv -- "$n" "$o" 2>/dev/null; then
+        # A git mv cut short after its rename, before git recorded it.
+        :
+      else
+        printf -v o 'git mv -- %q %q' "$n" "$o"
+        left+=("$o")
+      fi
+    fi
+  done
+  i="${#_AR_DIRS[@]}"
+  while [ "$i" -gt 0 ]; do
+    i=$((i - 1))
+    _run_signal_proof rmdir -- "${_AR_DIRS[$i]}" 2>/dev/null || true
+  done
+  [ ${#left[@]} -gt 0 ] || return 0
+  echo "archive: could not undo every move; run these to restore:" >&2
+  printf '%s\n' "${left[@]}" >&2
+  return 1
+}
 
 # End archive --apply's critical section: undo the moves if they are still
 # pending, put the exiting traps back, and end the run: with the held
@@ -7358,6 +7365,18 @@ _archive_deprecate_line() {
   printf ' %q' deprecate-entry "$@" >&2
   printf '\n' >&2
 }
+
+# _ar_print_file <file> [<skip>]: the file on stderr past its first <skip>
+# lines, with builtins only.
+_ar_print_file() {
+  local l n=0
+  while IFS= read -r l || [ -n "$l" ]; do
+    n=$((n + 1))
+    [ "$n" -gt "${2:-0}" ] || continue
+    printf '%s\n' "$l" >&2
+  done < "$1"
+}
+# --- archive-critical-section: end (helpers) ---
 
 # The batch from the candidate list (the --json object) and the named docs
 # ($ARGS.positional, normalized; none for a plain --apply):
@@ -7434,6 +7453,7 @@ _archive_apply() {
     return 0
   fi
 
+  # --- archive-critical-section: begin ---
   # The critical section: INT and TERM are held from here to
   # _archive_finish, and every child that writes (git mv, move-entry,
   # deprecate-entry, the read-back) starts with them ignored, so a Ctrl-C
@@ -7457,14 +7477,14 @@ _archive_apply() {
       d="$up"
     done
     _AR_DIRS+=(${made[@]+"${made[@]}"})
-    if ! mkdir -p -- "${n%/*}"; then
+    if ! _run_signal_proof mkdir -p -- "${n%/*}"; then
       echo "archive: cannot create ${n%/*}; undoing the moves." >&2
       _archive_finish 1
     fi
     _AR_OLD+=("$o")
     _AR_NEW+=("$n")
     if ! _run_signal_proof git mv -- "$o" "$n" >/dev/null 2>"$err"; then
-      cat "$err" >&2
+      _ar_print_file "$err"
       echo "archive: git mv $o failed; undoing the moves." >&2
       _archive_finish 1
     fi
@@ -7498,23 +7518,23 @@ _archive_apply() {
     rekeyed)
       _AR_PENDING=0
       if [ "$rc" != 0 ]; then
-        cat "$err" >&2
+        _ar_print_file "$err"
         echo "archive: move-entry exited $rc after re-keying the index; the files and keys agree, so the moves stand." >&2
       fi
       ;;
     unchanged)
-      cat "$err" >&2
+      _ar_print_file "$err"
       echo "archive: move-entry failed (exit $rc); undoing the moves. The index is unchanged." >&2
       _archive_finish 1
       ;;
     *)
       # move-entry is all or nothing, so this should not happen.
       _AR_PENDING=0
-      cat "$err" >&2
+      _ar_print_file "$err"
       if [ "$state" = mixed ]; then
         echo "archive: move-entry exited $rc and left the index neither as it was nor re-keyed; nothing was undone." >&2
         echo "Every file is at its new path. Each pair, with the index keys it holds now:" >&2
-        sed 1d "$statefile" >&2
+        _ar_print_file "$statefile" 1
         echo "To finish, re-key each pair that holds only its old key, then deprecate the new paths:" >&2
       else
         echo "archive: move-entry exited $rc and $INDEX_FILE could not be read afterwards; nothing was undone." >&2
@@ -7549,7 +7569,7 @@ _archive_apply() {
   rc=0
   _run_signal_proof "$BASH" "$self" deprecate-entry "${news[@]}" > /dev/null 2> "$err" || rc=$?
   if [ "$rc" != 0 ]; then
-    cat "$err" >&2
+    _ar_print_file "$err"
     printf 'archive: the files moved and the index keys followed, but deprecate-entry failed (exit %s); run:\n' "$rc" >&2
     _archive_deprecate_line "$self" "${news[@]}"
     _archive_finish 1
@@ -7558,6 +7578,7 @@ _archive_apply() {
   # Step 5: the report, then the end of the section.
   _run_signal_proof jq -r "$_JQ_ARCHIVE_REPORT" "$sel" || echo "archive: cannot render the archive report" >&2
   _archive_finish 0
+  # --- archive-critical-section: end ---
 }
 
 cmd_archive() {

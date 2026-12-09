@@ -4586,6 +4586,75 @@ test_update_index_is_one_batch_pass() {
 
 # Structural guard, cheaper and more durable than racing: the index has one
 # write path, and no trap resumes after INT/TERM.
+# _ar_section_offenders <file>: each line between "archive-critical-section:
+# begin" and "end" markers whose command is not a builtin, an allowed
+# function (each itself builtin-only or proofed) or a _run_signal_proof
+# call, or that holds a $(…) command substitution; printed as
+# "<line>: <command>". Simple commands are found by joining continuation
+# lines, blanking quoted strings and case labels, and splitting on ; && ||
+# and |; leading keywords and assignments are skipped.
+# shellcheck disable=SC2016  # awk program, not shell expansion
+_AR_SECTION_AWK='
+BEGIN {
+  n = split(": [ echo printf read local return exit trap continue break true shift case esac" \
+            " _archive_undo _archive_finish _archive_deprecate_line _ar_print_file" \
+            " _signals_defer _run_signal_proof", w, " ")
+  for (i = 1; i <= n; i++) ok[w[i]] = 1
+  kw["if"] = kw["then"] = kw["elif"] = kw["else"] = kw["fi"] = kw["while"] = kw["do"] = 1
+  kw["done"] = kw["!"] = kw["{"] = kw["}"] = 1
+}
+/archive-critical-section: begin/ { on = 1; next }
+/archive-critical-section: end/ { on = 0; next }
+!on { next }
+{
+  line = $0
+  if (cont != "") { line = cont " " line; ln = cl } else ln = NR
+  if (line ~ /\\$/) { cont = substr(line, 1, length(line) - 1); cl = ln; next }
+  cont = ""
+  sub(/^[ \t]+/, "", line)
+  if (line == "" || line ~ /^#/) next
+  if (line ~ /^[A-Za-z_][A-Za-z0-9_]*\(\) \{$/ || line == "}") next
+  if (line ~ /\$\([^(]/ || line ~ /`/) { print ln ": command substitution"; next }
+  gsub(/"[^"]*"/, "\"\"", line)
+  gsub(/\047[^\047]*\047/, "\047\047", line)
+  if (line ~ /^[^ ()]+\)( |$)/) sub(/^[^ ()]+\)/, "", line)
+  gsub(/;;|&&|\|\||;|\|/, "\n", line)
+  m = split(line, f, "\n")
+  for (j = 1; j <= m; j++) {
+    k = split(f[j], t, /[ \t]+/)
+    for (x = 1; x <= k; x++) {
+      tok = t[x]
+      if (tok == "" || (tok in kw)) continue
+      if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=/) {
+        # An array or an arithmetic value: the rest is no command.
+        if (tok ~ /=\(/ || tok ~ /=\$\(\(/) break
+        continue
+      }
+      if (tok ~ /^[0-9]*[<>]/) break
+      if (!(tok in ok)) print ln ": " tok
+      break
+    }
+  }
+}'
+_ar_section_offenders() {
+  awk "$_AR_SECTION_AWK" "$1"
+}
+
+test_archive_critical_section_static() {
+  echo "test: archive --apply's critical section runs only builtins, its own builtin-only functions and _run_signal_proof calls"
+  local src="$SCRIPT_DIR/doc-tools.sh" probe
+  assert_eq "2|2" "$(grep -c 'archive-critical-section: begin' "$src")|$(grep -c 'archive-critical-section: end' "$src")" \
+    "two marked regions (the helpers and _archive_apply's section)"
+  assert_eq "" "$(_ar_section_offenders "$src")" "no external command and no command substitution between the markers"
+  probe=$(harness_mktemp section-probe)
+  printf '%s\n' '# archive-critical-section: begin' '  local x="a; b" y=1' '  if [ -n "$x" ]; then' \
+    '    _run_signal_proof mv -- a b || echo "no | way" >&2' '    cat "$err" >&2' '    z=$(printf x)' \
+    '    IFS= read -r v < "$f" || sed 1d "$f"' '  fi' '# archive-critical-section: end' '  cat outside' > "$probe"
+  assert_eq "5: cat
+6: command substitution
+7: sed" "$(_ar_section_offenders "$probe")" "control: the check finds a plain cat, a \$(…) and a sed, and nothing else"
+}
+
 test_index_single_write_path_static() {
   echo "test: I-2: doc-tools.sh has one index write path and terminating traps"
   local src scrubbed hits
@@ -11300,12 +11369,14 @@ git mv -- $first_new $first_old" "the message and the restoring line"
 # runs the real one; then, the first time its target is the index: <to>
 # child sends <signal> to its parent (the doc-tools child that installed the
 # index), parent sends it to that child's parent (archive --apply), garble
-# overwrites the index with text that is not JSON.
+# overwrites the index with text that is not JSON, garble-signal does both
+# that and sends <signal> to the child and to archive --apply (what a
+# Ctrl-C to the process group reaches at that moment).
 _ar_fake_mv() {
   local real
   real=$(command -v mv)
-  printf '#!/bin/sh\neval "last=\\${$#}"\n"%s" "$@"; rc=$?\ncase "$last" in\n  *.doc-index.json)\n    if [ ! -e "%s/fired" ]; then\n      : > "%s/fired"\n      case "%s" in\n        child) kill -%s "$PPID" ;;\n        parent) kill -%s "$(ps -o ppid= -p "$PPID" | tr -d " ")" ;;\n        garble) printf "not json\\n" > "$last" ;;\n      esac\n    fi ;;\nesac\nexit $rc\n' \
-    "$real" "$1" "$1" "$2" "${3:-TERM}" "${3:-TERM}" > "$1/mv"
+  printf '#!/bin/sh\neval "last=\\${$#}"\n"%s" "$@"; rc=$?\ncase "$last" in\n  *.doc-index.json)\n    if [ ! -e "%s/fired" ]; then\n      : > "%s/fired"\n      case "%s" in\n        child) kill -%s "$PPID" ;;\n        parent) kill -%s "$(ps -o ppid= -p "$PPID" | tr -d " ")" ;;\n        garble) printf "not json\\n" > "$last" ;;\n        garble-signal) printf "not json\\n" > "$last"; kill -%s "$PPID" "$(ps -o ppid= -p "$PPID" | tr -d " ")" ;;\n      esac\n    fi ;;\nesac\nexit $rc\n' \
+    "$real" "$1" "$1" "$2" "${3:-TERM}" "${3:-TERM}" "${3:-TERM}" > "$1/mv"
   chmod +x "$1/mv"
 }
 
@@ -11342,6 +11413,37 @@ test_archive_apply_signal_after_index_write() {
   _ar_assert_archived "$sig to archive"
   assert_eq "archive: interrupt deferred until the move was consistent" "$(printf '%s\n' "$AR_OUT" | tail -n 1)" \
     "$sig to archive: the last line says the interrupt was held"
+  rm -rf "$fake"
+  teardown
+}
+
+test_archive_apply_signal_in_message_branch_never_silent() {
+  echo "test: a Ctrl-C reaching archive --apply while it reports an unreadable index still prints the state, the commands and the deferral line"
+  setup
+  _ar_two_status_fixture
+  local fake s sig code
+  s=$(_ar_int_sig)
+  sig="${s%-*}" code="${s#*-}"
+  fake=$(harness_mktemp_d archive-fake-mv)
+  _ar_fake_mv "$fake" garble-signal "$sig"
+  # A cat or sed run as a child on the section's files would be killed by
+  # the group's signal: none may run while the branch prints.
+  local tool
+  for tool in cat sed; do
+    printf '#!/bin/sh\ncase "$*" in *archive-child.err*|*archive-index-state*) : > "%s/called-%s" ;; esac\nexec "%s" "$@"\n' \
+      "$fake" "$tool" "$(command -v "$tool")" > "$fake/$tool"
+    chmod +x "$fake/$tool"
+  done
+  AR_RC=0
+  AR_OUT=$(PATH="$fake:$PATH" CI='' GITHUB_ACTIONS='' "$DOC_TOOLS" archive --apply 2>&1) || AR_RC=$?
+  assert_true "the signal was sent" test -e "$fake/fired"
+  assert_eq "$code" "$AR_RC" "exits $code"
+  assert_contains "$AR_OUT" "could not be read afterwards; nothing was undone." "the state is printed"
+  assert_contains "$AR_OUT" " move-entry docs/issues/r.md docs/archive/issues/r.md" "the re-key command is printed"
+  assert_contains "$AR_OUT" "  git mv -- docs/archive/issues/r.md docs/issues/r.md" "the restoring line is printed"
+  assert_eq "archive: interrupt deferred until the move was consistent" "$(printf '%s\n' "$AR_OUT" | tail -n 1)" \
+    "the deferral line comes last"
+  assert_true "no cat or sed ran in the section" test ! -e "$fake/called-cat" -a ! -e "$fake/called-sed"
   rm -rf "$fake"
   teardown
 }
@@ -11564,6 +11666,7 @@ run_tests() {
 
   # --- index persistence: one locked atomic writer (sweep 05ea982 I-2) ---
   test_index_single_write_path_static
+  test_archive_critical_section_static
   test_index_term_mid_build_index_keeps_previous_index
   test_index_term_while_build_index_blocked_on_stdin
   test_index_term_mid_check_freshness_prints_nothing
@@ -11699,6 +11802,7 @@ run_tests() {
   test_archive_apply_unrecoverable_prints_lines
   test_archive_apply_signal_after_index_write
   test_archive_apply_read_back_failure
+  test_archive_apply_signal_in_message_branch_never_silent
   test_archive_apply_path_with_space
   test_archive_apply_uncommitted_status_edit
   test_i3_set_code_refs_edits_in_place
