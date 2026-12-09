@@ -71,11 +71,13 @@ trap 'rm -rf "$work"' EXIT
 # Every git call below reads a private copy of git's index, never git's own:
 # porcelain `git diff` refreshes the stat info of the index it reads, and on a
 # stat-dirty entry that would rewrite git's index (and take index.lock) after
-# every response.
+# every response. The copy keeps the index's mtime (cp -p): git re-reads a
+# racily clean entry only while the index it reads is no newer than the entry,
+# so a fresh mtime would hide a same-size edit made in the index's second.
 idx="$work/index"
 real=$(git rev-parse --git-path index 2>/dev/null) || _fail "git rev-parse --git-path index failed"
 if [[ -f "$real" ]]; then
-  cp "$real" "$idx" 2>/dev/null || _fail "cannot copy git's index"
+  cp -p "$real" "$idx" 2>/dev/null || _fail "cannot copy git's index"
 fi
 
 # What changed in the working tree: both sides of a rename, and untracked

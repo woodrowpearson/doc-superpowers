@@ -148,7 +148,9 @@ staged=$(git -c core.quotePath=false diff --cached --name-only --no-renames 2>/d
 work=$(mktemp -d "${TMPDIR:-/tmp}/doc-sp-gate.XXXXXX") || _fail "mktemp failed"
 trap 'rm -rf "$work"' EXIT
 idx="$work/index"
-cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || _fail "cannot copy git's index"
+# -p keeps its mtime, as every private copy of git's index does (write-tree
+# reads no working tree, so here it is only for consistency).
+cp -p "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || _fail "cannot copy git's index"
 tree=$(GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null) \
   || tree=$(git write-tree 2>/dev/null) \
   || _fail "git write-tree failed"

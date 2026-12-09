@@ -1987,6 +1987,44 @@ test_update_index_uncommitted_code_moves() {
   teardown
 }
 
+# _racy_same_size_edit: make a same-size edit to src/index.js that git can see
+# only through its racily-clean recheck. The index entry's cached mtime, the
+# edited file's mtime and git's index file's mtime are all one second, set
+# with touch -t (no timing). core.checkStat=minimal makes git compare only the
+# whole-second mtime and the size, as it does for a file rewritten in the
+# second its ctime was cached in — the race's own condition, made
+# deterministic. Git re-reads such an entry only while the index it reads is
+# no newer than the entry, so a private copy of git's index must keep the
+# original's mtime.
+_racy_same_size_edit() {
+  git config core.checkStat minimal
+  touch -t 202601011200.00 src/index.js
+  git update-index --refresh >/dev/null
+  echo "console.log('HELLO')" > src/index.js
+  touch -t 202601011200.00 src/index.js "$(git rev-parse --git-path index)"
+}
+
+test_update_index_racy_same_size_edit() {
+  echo "test: update-index sees a same-size edit made in the second git's index was written (racy git)"
+  setup
+  echo "docs/architecture.md:src/:architecture" | "$DOC_TOOLS" build-index >/dev/null
+  git add -A && git commit -m "index" --quiet
+  local old
+  old=$(jq -r '.docs["docs/architecture.md"].code_oids["src/"]' docs/.doc-index.json)
+  _racy_same_size_edit
+  _ua_run docs/architecture.md
+  assert_eq "1" "$_UA_RC" "exits 1: the code moved and the doc was not edited ($_UA_OUT)"
+  assert_contains "$_UA_OUT" "--unchanged-because" "asks for a reason"
+  assert_json_field "$(_ua_entry)" '.code_oids["src/"]' "$old" "nothing written: code_oids still the committed id"
+  # check-freshness judges HEAD, which holds none of the edit: unaffected.
+  assert_json_field "$("$DOC_TOOLS" check-freshness)" '.docs["docs/architecture.md"].status' "current" \
+    "check-freshness (HEAD) still reads current"
+  _ua_run docs/architecture.md --unchanged-because "fixture: still true"
+  assert_eq "0" "$_UA_RC" "with a reason: exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry)" '.code_oids["src/"] != "'"$old"'"' "true" "records the edited content's id"
+  teardown
+}
+
 test_update_index_ref_with_space_and_comma() {
   echo "test: update-index keeps a ref holding a space and a comma verbatim in attested.refs and the skip report"
   setup
@@ -12376,6 +12414,7 @@ run_tests() {
   test_update_index_reason_usage_errors
   test_update_index_ci_gate
   test_update_index_uncommitted_code_moves
+  test_update_index_racy_same_size_edit
   test_update_index_ref_with_space_and_comma
   test_update_index_legacy_entry
   test_update_index_move_entry_rehash_reads_unedited

@@ -1429,6 +1429,25 @@ test_session_summary_silent_after_reverify() {
   teardown
 }
 
+test_session_summary_sees_racy_same_size_edit() {
+  echo "test: session-summary lists a same-size edit made in the second git's index was written (racy git)"
+  hooked_fixture
+  # The index entry's cached mtime, the edited file's and git's index file's
+  # are one second (touch -t, no timing); core.checkStat=minimal makes git
+  # compare only that second and the size. Git re-reads the file only while
+  # the index it reads is no newer than the entry: the hook's private copy
+  # must keep git's index's mtime.
+  git config core.checkStat minimal
+  touch -t 202601011200.00 src/index.js
+  git update-index --refresh >/dev/null
+  echo "console.log('HELLO')" > src/index.js
+  touch -t 202601011200.00 src/index.js "$(git rev-parse --git-path index)"
+  run_claude_hook Stop session-summary "$STOP_JSON"
+  assert_eq "0" "$RUN_RC" "always exits 0"
+  assert_contains "$(out_field .systemMessage)" "docs/architecture.md" "the edit is listed: systemMessage names the doc"
+  teardown
+}
+
 test_session_summary_skip_env() {
   echo "test: session-summary respects SKIP"
   hooked_fixture
@@ -1498,6 +1517,7 @@ test_session_summary_reports_working_tree_staleness
 test_session_summary_untracked_file_in_scope
 test_session_summary_silent_when_tree_clean
 test_session_summary_silent_after_reverify
+test_session_summary_sees_racy_same_size_edit
 test_session_summary_skip_env
 test_session_summary_timeout_note
 test_session_summary_releases_output_promptly

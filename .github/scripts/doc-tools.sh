@@ -684,7 +684,10 @@ _worktree_tree() {
   real=$(git rev-parse --git-path index) || _die "git rev-parse --git-path index failed"
   rm -f "$idx"
   if [ -f "$real" ]; then
-    cp "$real" "$idx" || _die "cannot copy $real"
+    # -p keeps the index's mtime: git re-reads a racily clean entry (a file
+    # written in the second the index was) only while the index it reads is no
+    # newer than the entry. A fresh mtime would trust a same-size edit's stat.
+    cp -p "$real" "$idx" || _die "cannot copy $real"
   fi
   _wt_stage "$idx"
   if ! _WT_TREE=$(GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null); then
