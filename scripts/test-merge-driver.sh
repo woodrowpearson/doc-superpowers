@@ -200,7 +200,7 @@ commit_all "A: deprecate a"
 git checkout -q -b B main
 echo "// a changed" > src/a.js
 git add -A && git commit -qm "B: code"
-dt "$T3" update-index docs/a.md
+dt "$T3" update-index docs/a.md --unchanged-because "fixture: a read against the new code, still true"
 commit_all "B: re-verify a"
 A_OID=$(git rev-parse B:src/a.js)
 run_ways
@@ -223,7 +223,7 @@ commit_all "A: undeprecate a"
 git checkout -q -b B main
 echo "// a changed" > src/a.js
 git add -A && git commit -qm "B: code"
-dt "$T3" update-index docs/a.md
+dt "$T3" update-index docs/a.md --unchanged-because "fixture: a read against the new code, still true"
 commit_all "B: re-verify a"
 run_ways
 assert_ways '.docs["docs/a.md"] | has("status")' "false" "the undeprecation survives the re-verify"
@@ -286,7 +286,7 @@ commit_all "A: remove c"
 git checkout -q -b B main
 echo "// c changed" > src/c.js
 git add -A && git commit -qm "B: code"
-dt "$T3" update-index docs/c.md
+dt "$T3" update-index docs/c.md --unchanged-because "fixture: c read against the new code, still true"
 commit_all "B: re-verify c"
 run_ways
 assert_ways_conflict "docs/c.md" "delete vs modify"
@@ -301,7 +301,7 @@ commit_all "A: remove c"
 git checkout -q -b B main
 echo "// b changed" > src/b.js
 git add -A && git commit -qm "B: code"
-dt "$T3" update-index docs/b.md
+dt "$T3" update-index docs/b.md --unchanged-because "fixture: b read against the new code, still true"
 commit_all "B: re-verify b"
 run_ways
 assert_ways '.docs | has("docs/c.md")' "false" "deletion applies in every direction"
@@ -646,7 +646,7 @@ base_repo
 git checkout -q -b A
 echo "// a changed" > src/a.js
 git add -A && git commit -qm "A: code"
-dt "$T3" update-index docs/a.md
+dt "$T3" update-index docs/a.md --unchanged-because "fixture: a read against the new code, still true"
 commit_all "A: re-verify a (new code)"
 git checkout -q -b B main
 echo "# a, revised" > docs/a.md
@@ -677,7 +677,7 @@ echo "--- one-sided change with an OLDER last_verified (a reverted re-verify) --
 base_repo
 echo "// a changed" > src/a.js
 git add -A && git commit -qm "code"
-dt "$T2" update-index docs/a.md
+dt "$T2" update-index docs/a.md --unchanged-because "fixture: a read against the new code, still true"
 commit_all "re-verify a"
 git checkout -q -b B
 git revert --no-edit HEAD > /dev/null
@@ -728,7 +728,7 @@ base_repo
 git checkout -q -b A
 echo "// a changed" > src/a.js
 git add -A && git commit -qm "A: code"
-dt "$T2" update-index docs/a.md
+dt "$T2" update-index docs/a.md --unchanged-because "fixture: a read against the new code, still true"
 commit_all "A: re-verify a (new code)"
 A_OID=$(git rev-parse A:src/a.js)
 git checkout -q -b B main
@@ -794,7 +794,7 @@ echo "--- git revert of a re-verify keeps a later deprecation ---"
 base_repo
 echo "// a changed" > src/a.js
 git add -A && git commit -qm "code"
-dt "$T2" update-index docs/a.md
+dt "$T2" update-index docs/a.md --unchanged-because "fixture: a read against the new code, still true"
 commit_all "re-verify a"
 VER=$(git rev-parse HEAD)
 dt "$T3" deprecate-entry docs/a.md
@@ -1274,6 +1274,304 @@ for way in drive drive_swapped; do
   assert_json_field "$DRV_OUT" '.docs["docs/a.md"].code_refs | join(",")' "src/a.js" "the newer side's list wins whole ($way)"
 done
 write_index "$B" "{\"docs/a.md\": $ENTRY}"
+write_index "$B" "{\"docs/a.md\": $ENTRY}"
+
+# --- attested travels with the verification record (the attested-stamp spec,
+# *The merge driver (R7)*, cases 1-7). Fixtures are hand-built entries in the
+# shape update-index writes; times are T0..T4 written out.
+
+# The base: docs/a.md citing src/a.js and src/b.js, recorded at T1, no attested.
+att_base() {
+  write_index "$B" "{\"docs/a.md\": $ENTRY}"
+  derive "$B" '.docs["docs/a.md"] += {code_refs: ["src/a.js", "src/b.js"], code_oids: {"src/a.js": "oid0", "src/b.js": "bid0"}}'
+}
+# The same, with an attested object in force on src/a.js (at = last_verified).
+att_base_attested() {
+  att_base
+  derive "$B" '.docs["docs/a.md"].attested = {reason: "fixture: base reason", at: "2026-01-01T00:00:01Z", content_hash: "sha256:h0", refs: {"src/a.js": {from: "oidP", to: "oid0"}}}'
+}
+# The merged entry's attested as "reason at refkeys", or "none".
+ATT_OF='.docs["docs/a.md"].attested | if type == "object" then "\(.reason) \(.at) \(.refs | keys | join(","))" else "none" end'
+# The merged record: content_hash, code_oids as k=v, code_commit, last_verified.
+ATT_REC='.docs["docs/a.md"] | [.content_hash, (.code_oids | to_entries | map("\(.key)=\(.value)") | join(",")), .code_commit, .last_verified] | join(" ")'
+
+test_attested_case1_one_side() {
+  echo ""
+  echo "--- attested case 1: only one side changed the record: its attested (or its absence) comes with it ---"
+  att_base
+  derive "$O" '.docs["docs/a.md"] += {code_oids: {"src/a.js": "oid1", "src/b.js": "bid0"}, code_commit: "c1", last_verified: "2026-01-01T00:00:02Z", attested: {reason: "fixture: ours reason", at: "2026-01-01T00:00:02Z", content_hash: "sha256:h0", refs: {"src/a.js": {from: "oid0", to: "oid1"}}}}'
+  derive "$T" '.docs["docs/a.md"].doc_type = "guide"'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "case 1, attested added with the record ($way): exit 0"
+    assert_json_field "$DRV_OUT" "$ATT_OF" "fixture: ours reason 2026-01-01T00:00:02Z src/a.js" "case 1: the re-recording side's attested ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/a.md"].doc_type' "guide" "case 1: the other side's field kept ($way)"
+  done
+  # a re-record (a doc edit) that dropped the base's attested: the absence comes with it
+  att_base_attested
+  derive "$O" '.docs["docs/a.md"] += {content_hash: "sha256:h1", code_commit: "c1", last_verified: "2026-01-01T00:00:02Z"} | del(.docs["docs/a.md"].attested)'
+  derive "$T" '.docs["docs/a.md"].doc_type = "guide"'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "case 1, attested dropped with the record ($way): exit 0"
+    assert_json_field "$DRV_OUT" "$ATT_OF" "none" "case 1: the dropped attested stays dropped ($way)"
+    assert_json_field "$DRV_OUT" "$ATT_REC" "sha256:h1 src/a.js=oid0,src/b.js=bid0 c1 2026-01-01T00:00:02Z" "case 1: the re-recording side's record ($way)"
+  done
+}
+
+test_attested_case2_fits() {
+  echo ""
+  echo "--- attested case 2: the record matching the three-way merge wins whole, attested included ---"
+  # ours moved src/a.js and attested it; theirs re-stamped later with nothing
+  # moved, keeping the base's attested (at refreshed). Ours fits.
+  att_base_attested
+  derive "$O" '.docs["docs/a.md"] += {code_oids: {"src/a.js": "oid1", "src/b.js": "bid0"}, code_commit: "c1", last_verified: "2026-01-01T00:00:02Z", attested: {reason: "fixture: ours reason", at: "2026-01-01T00:00:02Z", content_hash: "sha256:h0", refs: {"src/a.js": {from: "oid0", to: "oid1"}}}}'
+  derive "$T" '.docs["docs/a.md"] += {code_commit: "c2", last_verified: "2026-01-01T00:00:03Z"} | .docs["docs/a.md"].attested.at = "2026-01-01T00:00:03Z"'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "case 2 ($way): exit 0"
+    assert_json_field "$DRV_OUT" "$ATT_REC" "sha256:h0 src/a.js=oid1,src/b.js=bid0 c1 2026-01-01T00:00:02Z" "case 2: the fitting (older) record ($way)"
+    assert_json_field "$DRV_OUT" "$ATT_OF" "fixture: ours reason 2026-01-01T00:00:02Z src/a.js" "case 2: the fitting side's attested, not the newer side's ($way)"
+  done
+}
+
+test_attested_case3_same_doc_different_refs() {
+  echo ""
+  echo "--- attested case 3: same doc, different refs re-verified: the newer side's attested, checked against the merged ids ---"
+  att_base
+  derive "$O" '.docs["docs/a.md"] += {code_oids: {"src/a.js": "oid1", "src/b.js": "bid0"}, code_commit: "c1", last_verified: "2026-01-01T00:00:02Z", attested: {reason: "fixture: ours reason", at: "2026-01-01T00:00:02Z", content_hash: "sha256:h0", refs: {"src/a.js": {from: "oid0", to: "oid1"}}}}'
+  derive "$T" '.docs["docs/a.md"] += {code_oids: {"src/a.js": "oid0", "src/b.js": "bid2"}, code_commit: "c2", last_verified: "2026-01-01T00:00:03Z", attested: {reason: "fixture: theirs reason", at: "2026-01-01T00:00:03Z", content_hash: "sha256:h0", refs: {"src/b.js": {from: "bid0", to: "bid2"}}}}'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "case 3, in force ($way): exit 0"
+    assert_json_field "$DRV_OUT" "$ATT_REC" "sha256:h0 src/a.js=oid1,src/b.js=bid2 c2 2026-01-01T00:00:03Z" "case 3: ids key by key, the rest newer ($way)"
+    assert_json_field "$DRV_OUT" "$ATT_OF" "fixture: theirs reason 2026-01-01T00:00:03Z src/b.js" "case 3: the newer side's attested, in force against the merged ids ($way)"
+  done
+  # the newer side's object also speaks for src/a.js at oid0; the merged id is
+  # ours' oid1, so it would be inert: dropped
+  derive "$T" '.docs["docs/a.md"] += {code_oids: {"src/a.js": "oid0", "src/b.js": "bid2"}, code_commit: "c2", last_verified: "2026-01-01T00:00:03Z", attested: {reason: "fixture: theirs reason", at: "2026-01-01T00:00:03Z", content_hash: "sha256:h0", refs: {"src/a.js": {from: "oidP", to: "oid0"}, "src/b.js": {from: "bid0", to: "bid2"}}}}'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "case 3, inert after the merge ($way): exit 0"
+    assert_json_field "$DRV_OUT" "$ATT_REC" "sha256:h0 src/a.js=oid1,src/b.js=bid2 c2 2026-01-01T00:00:03Z" "case 3 inert: the record as before ($way)"
+    assert_json_field "$DRV_OUT" "$ATT_OF" "none" "case 3: an attested that fails the validity rule against the merged entry is dropped ($way)"
+  done
+}
+
+test_attested_case4_neither_reverified() {
+  echo ""
+  echo "--- attested case 4: neither side re-verified, only code_oids differ: the base's attested, kept in force ---"
+  att_base_attested
+  # ours: set-code-refs adds src/c.js; theirs: a move-entry repoint of src/b.js
+  derive "$O" '.docs["docs/a.md"] += {code_refs: ["src/a.js", "src/b.js", "src/c.js"], code_oids: {"src/a.js": "oid0", "src/b.js": "bid0", "src/c.js": "cid0"}}'
+  derive "$T" '.docs["docs/a.md"] += {code_refs: ["src/a.js", "src/b2.js"], code_oids: {"src/a.js": "oid0", "src/b2.js": "bid0"}}'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "case 4 ($way): exit 0"
+    assert_json_field "$DRV_OUT" '.docs["docs/a.md"].code_oids | keys | join(",")' "src/a.js,src/b2.js,src/c.js" "case 4: code_oids merged key by key ($way)"
+    assert_json_field "$DRV_OUT" "$ATT_OF" "fixture: base reason 2026-01-01T00:00:01Z src/a.js" "case 4: the base's attested, still in force ($way)"
+  done
+}
+
+test_attested_refs_repointed_both_sides_tied() {
+  echo ""
+  echo "--- attested case 4 (GH #22): each side repoints a different attested ref, last_verified tied: refs keys merge three-way ---"
+  att_base_attested
+  derive "$B" '.docs["docs/a.md"].attested.refs = {"src/a.js": {from: "oidP", to: "oid0"}, "src/b.js": {from: "bidP", to: "bid0"}}'
+  derive "$O" '.docs["docs/a.md"] |= (.code_refs = ["src/a2.js", "src/b.js"] | .code_oids = {"src/a2.js": "oid0", "src/b.js": "bid0"} | .attested.refs = {"src/a2.js": {from: "oidP", to: "oid0"}, "src/b.js": {from: "bidP", to: "bid0"}})'
+  derive "$T" '.docs["docs/a.md"] |= (.code_refs = ["src/a.js", "src/b2.js"] | .code_oids = {"src/a.js": "oid0", "src/b2.js": "bid0"} | .attested.refs = {"src/a.js": {from: "oidP", to: "oid0"}, "src/b2.js": {from: "bidP", to: "bid0"}})'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "two repoints of attested refs, tied ($way): exit 0"
+    assert_json_field "$DRV_OUT" '.docs["docs/a.md"].code_refs | join(",")' "src/a2.js,src/b2.js" "both code_refs substitutions ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/a.md"].code_oids | keys | join(",")' "src/a2.js,src/b2.js" "both code_oids keys substituted ($way)"
+    assert_json_field "$DRV_OUT" "$ATT_OF" "fixture: base reason 2026-01-01T00:00:01Z src/a2.js,src/b2.js" "both attested.refs keys substituted, the object kept ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/a.md"].attested.refs["src/b2.js"].from' "bidP" "a substituted key keeps its from/to ($way)"
+  done
+  # the sides differ in more than refs keys (theirs also rewrote the reason): merged as any field, a tie is a conflict
+  derive "$T" '.docs["docs/a.md"] |= (.code_refs = ["src/a.js", "src/b2.js"] | .code_oids = {"src/a.js": "oid0", "src/b2.js": "bid0"} | .attested.refs = {"src/a.js": {from: "oidP", to: "oid0"}, "src/b2.js": {from: "bidP", to: "bid0"}} | .attested.reason = "fixture: rewritten")'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "1" "$DRV_RC" "repoint vs repoint plus a rewritten reason, tied ($way): exit 1"
+    assert_contains "$DRV_ERR" "the verification record" "the record is named ($way)"
+  done
+}
+
+test_attested_case5_newer_whole() {
+  echo ""
+  echo "--- attested case 5: doc changed on one side, its code on the other: the newer record whole, attested included ---"
+  att_base
+  derive "$O" '.docs["docs/a.md"] += {content_hash: "sha256:h1", code_commit: "c1", last_verified: "2026-01-01T00:00:02Z"}'
+  derive "$T" '.docs["docs/a.md"] += {code_oids: {"src/a.js": "oid1", "src/b.js": "bid0"}, code_commit: "c2", last_verified: "2026-01-01T00:00:03Z", attested: {reason: "fixture: theirs reason", at: "2026-01-01T00:00:03Z", content_hash: "sha256:h0", refs: {"src/a.js": {from: "oid0", to: "oid1"}}}}'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "case 5, attested side newer ($way): exit 0"
+    assert_json_field "$DRV_OUT" "$ATT_REC" "sha256:h0 src/a.js=oid1,src/b.js=bid0 c2 2026-01-01T00:00:03Z" "case 5: the newer record ($way)"
+    assert_json_field "$DRV_OUT" "$ATT_OF" "fixture: theirs reason 2026-01-01T00:00:03Z src/a.js" "case 5: its attested with it ($way)"
+  done
+  # the plain side is the newer: its record whole, so no attested
+  derive "$O" '.docs["docs/a.md"] += {content_hash: "sha256:h1", code_commit: "c1", last_verified: "2026-01-01T00:00:03Z"}'
+  derive "$T" '.docs["docs/a.md"] += {code_oids: {"src/a.js": "oid1", "src/b.js": "bid0"}, code_commit: "c2", last_verified: "2026-01-01T00:00:02Z", attested: {reason: "fixture: theirs reason", at: "2026-01-01T00:00:02Z", content_hash: "sha256:h0", refs: {"src/a.js": {from: "oid0", to: "oid1"}}}}'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "case 5, plain side newer ($way): exit 0"
+    assert_json_field "$DRV_OUT" "$ATT_REC" "sha256:h1 src/a.js=oid0,src/b.js=bid0 c1 2026-01-01T00:00:03Z" "case 5: the newer plain record ($way)"
+    assert_json_field "$DRV_OUT" "$ATT_OF" "none" "case 5: the older side's attested does not come along ($way)"
+  done
+}
+
+test_attested_case6_tie() {
+  echo ""
+  echo "--- attested case 6: a tie whose only difference is attested: a conflict ---"
+  att_base
+  derive "$O" '.docs["docs/a.md"] += {code_oids: {"src/a.js": "oid1", "src/b.js": "bid0"}, code_commit: "c1", last_verified: "2026-01-01T00:00:02Z", attested: {reason: "fixture: reason one", at: "2026-01-01T00:00:02Z", content_hash: "sha256:h0", refs: {"src/a.js": {from: "oid0", to: "oid1"}}}}'
+  derive "$T" '.docs["docs/a.md"] += {code_oids: {"src/a.js": "oid1", "src/b.js": "bid0"}, code_commit: "c1", last_verified: "2026-01-01T00:00:02Z", attested: {reason: "fixture: reason two", at: "2026-01-01T00:00:02Z", content_hash: "sha256:h0", refs: {"src/a.js": {from: "oid0", to: "oid1"}}}}'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "1" "$DRV_RC" "case 6, two reasons ($way): exit 1"
+    assert_contains "$DRV_ERR" "the verification record" "case 6: the record is named ($way)"
+    assert_contains "$DRV_OUT" "<<<<<<< ours" "case 6: markers ($way)"
+  done
+  # one side attested, the other did not, same second
+  derive "$T" '.docs["docs/a.md"] += {code_oids: {"src/a.js": "oid1", "src/b.js": "bid0"}, code_commit: "c1", last_verified: "2026-01-01T00:00:02Z"}'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "1" "$DRV_RC" "case 6, attested vs none ($way): exit 1"
+    assert_contains "$DRV_ERR" "the verification record" "case 6 attested vs none: the record is named ($way)"
+  done
+}
+
+test_attested_case7_rekey() {
+  echo ""
+  echo "--- attested case 7: the re-key path: attested travels with the record; the mover's refs keys substituted ---"
+  # a.md cites two docs, x.md and y.md, with an attested object on both.
+  local x y a
+  x='{"content_hash":"sha256:hx","code_refs":["src/x.js"],"code_oids":{"src/x.js":"xs0"},"code_commit":"c0","doc_type":"guide","last_verified":"2026-01-01T00:00:01Z"}'
+  y='{"content_hash":"sha256:hy","code_refs":["src/y.js"],"code_oids":{"src/y.js":"ys0"},"code_commit":"c0","doc_type":"guide","last_verified":"2026-01-01T00:00:01Z"}'
+  a='{"content_hash":"sha256:h0","code_refs":["docs/x.md","docs/y.md"],"code_oids":{"docs/x.md":"xid","docs/y.md":"yid"},"code_commit":"c0","doc_type":"spec","last_verified":"2026-01-01T00:00:01Z","attested":{"reason":"fixture: base reason","at":"2026-01-01T00:00:01Z","content_hash":"sha256:h0","refs":{"docs/x.md":{"from":"xidP","to":"xid"},"docs/y.md":{"from":"yidP","to":"yid"}}}}'
+  write_index "$B" "{\"docs/a.md\": $a, \"docs/x.md\": $x, \"docs/y.md\": $y}"
+  # (a) a pure rename of a.md vs a doc_type change: the record and its attested land on the new key
+  derive "$O" '.docs |= with_entries(if .key == "docs/a.md" then .key = "docs/a2.md" else . end)'
+  derive "$T" '.docs["docs/a.md"].doc_type = "guide"'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "case 7, pure rename ($way): exit 0"
+    assert_json_field "$DRV_OUT" '.docs | keys | join(",")' "docs/a2.md,docs/x.md,docs/y.md" "case 7: re-keyed ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/a2.md"] | "\(.doc_type) \(.attested.reason) \(.attested.refs | keys | join(","))"' \
+      "guide fixture: base reason docs/x.md,docs/y.md" "case 7: attested travels with the record ($way)"
+  done
+  # (b) a batch move of a.md and x.md (a's x refs repointed, attested.refs
+  # included) vs a doc_type change of a.md: matched as a re-key
+  local mv='.docs |= with_entries(if .key == "docs/a.md" then .key = "docs/a2.md" elif .key == "docs/x.md" then .key = "docs/x2.md" else . end)
+    | .docs["docs/a2.md"] |= (.code_refs = ["docs/x2.md", "docs/y.md"] | .code_oids = {"docs/x2.md": "xid", "docs/y.md": "yid"}
+        | .attested.refs = {"docs/x2.md": {from: "xidP", to: "xid"}, "docs/y.md": {from: "yidP", to: "yid"}})'
+  derive "$O" "$mv"
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "case 7, batch move vs a change ($way): exit 0"
+    assert_json_field "$DRV_OUT" '.docs | keys | join(",")' "docs/a2.md,docs/x2.md,docs/y.md" "case 7 batch: both re-keyed ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/a2.md"] | "\(.doc_type) \(.attested.refs | keys | join(","))"' \
+      "guide docs/x2.md,docs/y.md" "case 7 batch: the mover's repointed attested.refs keys kept ($way)"
+  done
+  # (c) the batch move vs a move of y.md (theirs repoints a's y refs, attested.refs
+  # included): attested.refs keys merge three-way, as in case 4
+  derive "$T" '.docs |= with_entries(if .key == "docs/y.md" then .key = "docs/y2.md" else . end)
+    | .docs["docs/a.md"] |= (.code_refs = ["docs/x.md", "docs/y2.md"] | .code_oids = {"docs/x.md": "xid", "docs/y2.md": "yid"}
+        | .attested.refs = {"docs/x.md": {from: "xidP", to: "xid"}, "docs/y2.md": {from: "yidP", to: "yid"}})'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "case 7, batch move vs a move of the other cited doc ($way): exit 0"
+    assert_json_field "$DRV_OUT" '.docs | keys | join(",")' "docs/a2.md,docs/x2.md,docs/y2.md" "case 7 both moves: every key re-keyed ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/a2.md"] | "\(.code_refs | join(",")) \(.code_oids | keys | join(","))"' \
+      "docs/x2.md,docs/y2.md docs/x2.md,docs/y2.md" "case 7 both moves: refs and ids substituted ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/a2.md"].attested | "\(.reason) \(.refs | keys | join(","))"' \
+      "fixture: base reason docs/x2.md,docs/y2.md" "case 7 both moves: attested.refs keys merged three-way ($way)"
+  done
+}
+
+test_attested_merged_result_never_inert() {
+  echo ""
+  echo "--- a merged record never carries an inert attested ---"
+  # ours: an older move-entry repointed code_oids but not attested.refs, so the
+  # object names no ref still recorded; theirs adds a ref. Neither re-verified:
+  # the base's attested is taken (case 4), fails the validity rule, and is dropped.
+  att_base_attested
+  derive "$O" '.docs["docs/a.md"] += {code_refs: ["src/a2.js", "src/b.js"], code_oids: {"src/a2.js": "oid0", "src/b.js": "bid0"}}'
+  derive "$T" '.docs["docs/a.md"] += {code_refs: ["src/a.js", "src/b.js", "src/c.js"], code_oids: {"src/a.js": "oid0", "src/b.js": "bid0", "src/c.js": "cid0"}}'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "inert after the merge ($way): exit 0"
+    assert_json_field "$DRV_OUT" '.docs["docs/a.md"].code_oids | keys | join(",")' "src/a2.js,src/b.js,src/c.js" "the ids merged ($way)"
+    assert_json_field "$DRV_OUT" "$ATT_OF" "none" "an attested naming no recorded ref is dropped ($way)"
+  done
+  # an attested whose at is older than the merged last_verified (rule 4) is dropped too:
+  # ours re-records later with nothing moved and keeps the object's old at (an older writer)
+  att_base_attested
+  derive "$O" '.docs["docs/a.md"] += {code_commit: "c1", last_verified: "2026-01-01T00:00:03Z"}'
+  derive "$T" '.docs["docs/a.md"].doc_type = "guide"'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "rule 4 after the merge ($way): exit 0"
+    assert_json_field "$DRV_OUT" "$ATT_OF" "none" "an attested older than last_verified is dropped ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/a.md"].doc_type' "guide" "the other side's change kept ($way)"
+  done
+  # An entry only one side changed is that side's as written, an inert attested
+  # included (coordinator ruling): no field merge runs, and readers ignore the
+  # object. Theirs changes another entry, so both sides changed the file and git
+  # really runs the driver. Ours' object is inert by rule 4 (at before last_verified).
+  att_base_attested
+  derive "$B" '.docs["docs/b.md"] = .docs["docs/a.md"] | del(.docs["docs/b.md"].attested)'
+  derive "$O" '.docs["docs/a.md"] += {code_commit: "c1", last_verified: "2026-01-01T00:00:03Z"}'
+  derive "$T" '.docs["docs/b.md"].doc_type = "guide"'
+  local ours_att fresh
+  ours_att=$(jq -c '.docs["docs/a.md"].attested' "$O")
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "one-sided entry beside a change of another ($way): exit 0"
+    assert_eq "$ours_att" "$(jq -c '.docs["docs/a.md"].attested' <<<"$DRV_OUT")" "the one-sided entry's inert attested is ours', byte for byte ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/b.md"].doc_type' "guide" "the other entry's change merged ($way)"
+  done
+  # ...and a reader does not report it: check-freshness on the merged index
+  setup
+  echo "# a" > docs/a.md
+  echo "# b" > docs/b.md
+  echo "// a" > src/a.js
+  echo "// b" > src/b.js
+  git add -A && git commit -qm "files"
+  drive
+  printf '%s\n' "$DRV_OUT" > docs/.doc-index.json
+  fresh=$("$DOC_TOOLS" check-freshness 2>/dev/null || true)
+  assert_json_field "$fresh" '.docs | has("docs/a.md")' "true" "check-freshness reports the one-sided doc"
+  assert_json_field "$fresh" '.docs["docs/a.md"] | has("attested")' "false" "check-freshness does not show the inert attested"
+  assert_json_field "$fresh" '.summary.attested' "0" "check-freshness counts no attested doc"
+  teardown
+}
+
+test_attested_rekey_rehash_drops() {
+  echo ""
+  echo "--- a re-key whose move re-hashed the doc: the base's attested, now inert against the new hash, is dropped ---"
+  att_base_attested
+  derive "$O" '.docs |= with_entries(if .key == "docs/a.md" then .key = "docs/a2.md" | .value.content_hash = "sha256:h9" else . end)'
+  derive "$T" '.docs["docs/a.md"].doc_type = "guide"'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "re-key with a re-hash vs a change ($way): exit 0"
+    assert_json_field "$DRV_OUT" '.docs | keys | join(",")' "docs/a2.md" "re-keyed ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/a2.md"] | "\(.content_hash) \(.doc_type)"' "sha256:h9 guide" "the mover's hash and the other side's change ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/a2.md"] | has("attested")' "false" "the attested inert against the mover's hash is dropped ($way)"
+  done
+}
+
+test_attested_case1_one_side
+test_attested_case2_fits
+test_attested_case3_same_doc_different_refs
+test_attested_case4_neither_reverified
+test_attested_refs_repointed_both_sides_tied
+test_attested_case5_newer_whole
+test_attested_case6_tie
+test_attested_case7_rekey
+test_attested_merged_result_never_inert
+test_attested_rekey_rehash_drops
 write_index "$B" "{\"docs/a.md\": $ENTRY}"
 
 echo ""

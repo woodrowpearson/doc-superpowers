@@ -32,7 +32,11 @@
 # Files, in $RUNNER_TEMP: changed-files.txt; freshness.json (the check's raw
 # result); freshness-all.json (with a RANGE: the unscoped result, for the
 # docs the change deleted); freshness-report.json ({summary, docs}: only the
-# stale and missing docs).
+# stale and missing docs; in gate mode with a range also attested and
+# unexplained, doc-tools.sh attested --range's two lists, or attested_error,
+# one line, when that verb could not run); attested.json (the verb's output).
+# Attested and unexplained stamps are report-only: never a failure, strict
+# or not.
 #
 # Outputs: status=ok|failed|no-index. With ok also stale, missing, count
 # (stale + missing), affected (record and deprecated docs never count) and
@@ -150,6 +154,30 @@ jq -n --slurpfile s "$raw" --slurpfile a "$all" --rawfile ch "$changed" --arg re
      docs: $bad}' > "$report" \
   || fail "cannot read the check's result as check-freshness JSON"
 
+# gate with a range: the attested and unexplained stamps the change brings
+# (doc-tools.sh attested --range), added to the report as two arrays. Report
+# only: they never change the verdict or the exit code. When the verb cannot
+# run, the arrays are absent and attested_error holds one line instead.
+attested_err=""
+if [ "$MODE" = gate ] && [ -n "$base" ]; then
+  att="$RUNNER_TEMP/attested.json"
+  if "$DOC_TOOLS" attested --range "$base...$head" > "$att" 2> "$att.err" \
+    && jq --slurpfile a "$att" '
+         if ($a | length) == 1 and ($a[0].attested | type) == "array" and ($a[0].unexplained | type) == "array"
+         then . + {attested: $a[0].attested, unexplained: $a[0].unexplained}
+         else error("not an attested result") end' "$report" > "$report.new" 2>/dev/null \
+    && mv "$report.new" "$report"; then
+    :
+  else
+    # Its ERROR line (a tool-version WARN may come first), else its first line.
+    attested_err=$(grep -m 1 '^ERROR' "$att.err" 2>/dev/null || grep -m 1 '[^[:space:]]' "$att.err" 2>/dev/null || true)
+    attested_err="${attested_err:-doc-tools.sh attested gave no list}"
+    jq --arg e "$attested_err" '. + {attested_error: $e}' "$report" > "$report.new" \
+      && mv "$report.new" "$report" \
+      || fail "cannot write $report"
+  fi
+fi
+
 counts=$(jq -r '.summary | "\(.stale) \(.missing) \(.affected)"' "$report") || fail "cannot read $report"
 # shellcheck disable=SC2086  # three numbers
 set -- $counts
@@ -173,9 +201,33 @@ case "$MODE" in
     ;;
   *)
     echo "$stale stale, $missing missing doc(s)$scope_note."
-    jq -r '[.docs | to_entries[] | "  \(.value.status): \(.key)"] | .[:200][]' "$report"
+    # Each line starts with its status label; a key's control characters are
+    # replaced, so no key line can begin a workflow command.
+    jq -r '[.docs | to_entries[] | "  \(.value.status): \(.key | gsub("[\u0000-\u001f\u007f]"; "?"))"] | .[:200][]' "$report"
+    if [ -n "$attested_err" ]; then
+      # One line, never a workflow command (it holds a revision name).
+      echo "Attested stamps: could not run: $(printf '%s' "$attested_err" | LC_ALL=C tr '\000-\037\177' '?')"
+    fi
+    # Docs, reasons and refs are untrusted text: every control character
+    # (U+0000-U+001F, U+007F; the runner ends a line at \r as at \n) prints
+    # as "?", and each line starts with a fixed label, so none can start
+    # with "::" (a workflow command). Reasons are JSON-quoted as well.
+    # shellcheck disable=SC2016  # jq program
+    jq -r '
+      def clean: tostring | gsub("[\u0000-\u001f\u007f]"; "?");
+      def refs: [.refs[]? | .ref | clean] | join(", ");
+      (.attested // []) as $a | (.unexplained // []) as $u
+      | (if ($a | length) > 0 then
+           ["Attested in this change (a stated reason, not a verification):"]
+           + [$a[:200][] | "  - \(.doc | clean): reason \(.reason | clean | tojson); refs \(refs)"]
+         else [] end)
+      + (if ($u | length) > 0 then
+           ["Unexplained stamps (re-stamped with the code moved, the text unchanged and no reason):"]
+           + [$u[:200][] | "  - \(.doc | clean): refs \(refs)"]
+         else [] end)
+      | .[]' "$report" || echo "Attested stamps: cannot be printed from $report."
     if [ "$MODE" = gate ] && [ "$STRICT" = 1 ] && [ "$count" -gt 0 ]; then
-      echo "::error::$count doc(s) stale or missing for this change (DOC_SUPERPOWERS_STRICT=1). Update them (/doc-superpowers update) or, after checking them against their code, re-verify with doc-tools.sh update-index."
+      echo "::error::$count doc(s) stale or missing for this change (DOC_SUPERPOWERS_STRICT=1). Update them with /doc-superpowers update, then doc-tools.sh update-index <doc>; a doc you read and found still true: doc-tools.sh update-index <doc> --unchanged-because \"<why>\"."
       exit 1
     fi
     ;;

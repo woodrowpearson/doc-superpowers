@@ -684,7 +684,10 @@ _worktree_tree() {
   real=$(git rev-parse --git-path index) || _die "git rev-parse --git-path index failed"
   rm -f "$idx"
   if [ -f "$real" ]; then
-    cp "$real" "$idx" || _die "cannot copy $real"
+    # -p keeps the index's mtime: git re-reads a racily clean entry (a file
+    # written in the second the index was) only while the index it reads is no
+    # newer than the entry. A fresh mtime would trust a same-size edit's stat.
+    cp -p "$real" "$idx" || _die "cannot copy $real"
   fi
   _wt_stage "$idx"
   if ! _WT_TREE=$(GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null); then
@@ -1164,12 +1167,58 @@ _check_tree_opt() {
 # now run _freshness_scan, and the fields travel \x1f-separated (not
 # whitespace, so an empty field stays a field) in NUL-terminated records.
 
+# jq defs: whether an entry's `attested` object is in force, and what readers
+# show of it. Every jq program that reads `attested` prefixes these. In force
+# only when (1) it is an object with a non-empty string reason and an object
+# refs; (2) its content_hash is the entry's; (3) every key of refs that is
+# also a key of the entry's code_oids has `to` equal to that id, and at least
+# one is; (4) at is a string and at >= last_verified (both written as
+# %Y-%m-%dT%H:%M:%SZ, so string order is time order; >= because
+# doc-index-resolve may keep an older last_verified), or the entry has no
+# last_verified. Otherwise the object is inert: readers ignore it. Decided
+# from the entry alone, no git lookup. attested_view lists refs by ref, and
+# only those still keys of code_oids: a reason is never shown for a ref the
+# doc no longer tracks. is_record is the record-doc test (see below): a record
+# doc never shows an attested object.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ATTESTED='
+  def attested_in_force($e):
+    ($e | type) == "object"
+    and ($e.attested | type) == "object"
+    and ($e.attested as $a
+      | ($a.reason | type) == "string" and $a.reason != ""
+        and ($a.refs | type) == "object"
+        and ($a.content_hash | type) == "string" and $a.content_hash == $e.content_hash
+        and ($e.code_oids | type) == "object"
+        and ([$a.refs | keys[] | select(. as $r | $e.code_oids | has($r))] as $live
+          | ($live | length) > 0
+            and all($live[]; . as $r
+              | ($a.refs[$r] | type) == "object" and $a.refs[$r].to == $e.code_oids[$r]))
+        and ($a.at | type) == "string"
+        and ($e.last_verified == null
+             or (($e.last_verified | type) == "string" and $a.at >= $e.last_verified)));
+  def is_record($k; $e):
+    (($e.doc_type // "") as $t | $t == "plan" or $t == "issue" or $t == "audit" or $t == "design-spec")
+    or ($k | startswith("docs/archive/"));
+  def attested_view($e):
+    $e.attested as $a
+    | {reason: $a.reason, at: $a.at,
+       refs: ([$a.refs | to_entries[]
+               | select(.key as $r | $e.code_oids | type == "object" and has($r))
+               | {ref: .key,
+                  from: (.value | if type == "object" then .from else null end),
+                  to: (.value | if type == "object" then .to else null end)}]
+              | sort_by(.ref))};'
+
 # jq: every entry (or only $only) that passes the --code-refs filter, as
 #   key \x1f status \x1f doc_type \x1f last_verified \x1f content_hash
-#     \x1f code_commit \x1f mode \x1f <n refs> [\x1f ref]… [\x1f oid]… \0
+#     \x1f code_commit \x1f mode \x1f <n refs> [\x1f ref]… [\x1f oid]…
+#     \x1f attested \0
 # mode is "record" for a record doc (no refs follow: it is never compared),
 # "oids" when the entry has code_oids (then the stored object id of each ref
-# follows the refs, "" for a ref code_oids lacks), else "legacy". Refs are
+# follows the refs, "" for a ref code_oids lacks), else "legacy". attested is the
+# entry's attested_view as compact JSON when its object is in force and the
+# doc is not a record, else "" ($_JQ_ATTESTED is prefixed). Refs are
 # the stored strings minus empties (a legacy "" is not a path). A field holding
 # \x1f or \0 (only a hand-made index has one) has them replaced: they would
 # shift the fields after them, and the ref count reaches an array slice, which
@@ -1210,8 +1259,7 @@ _JQ_FRESH_EXTRACT='
   | [($v.code_refs // []) | if type == "array" then .[] else empty end
      | select(type == "string" and . != "")] as $refs
   | select($M == null or (($M.empty | not) and any($refs[]; hit)))
-  | ((($v.doc_type // "") as $t | $t == "plan" or $t == "issue" or $t == "audit" or $t == "design-spec")
-     or ($k | startswith("docs/archive/"))) as $record
+  | is_record($k; $v) as $record
   | (if $record then [] else $refs end) as $refs
   | (if $record then "record" elif ($v.code_oids | type) == "object" then "oids" else "legacy" end) as $mode
   | ([$k, ($v.status // "" | tostring), ($v.doc_type // "" | tostring),
@@ -1219,7 +1267,8 @@ _JQ_FRESH_EXTRACT='
       ($v.code_commit // "" | tostring), $mode, ($refs | length | tostring)] + $refs
      + (if $mode == "oids"
         then [$refs[] as $r | $v.code_oids[$r] | if type == "string" then . else "" end]
-        else [] end))
+        else [] end)
+     + [if $record or (attested_in_force($v) | not) then "" else attested_view($v) | tojson end])
   | (if (join("") | (split("\u001f") | length) > 1 or (split("\u0000") | length) > 1)
      then map(gsub("[\u0000\u001f]"; "_")) else . end)
   | join("\u001f") + "\u0000"'
@@ -1227,9 +1276,11 @@ _JQ_FRESH_EXTRACT='
 # jq (after $_JQ_REC_FIELDS): the _freshness_scan stream as def results:
 # {key: result}. The stream opens with the commits_behind of each distinct
 # stale (code_commit, refs) group — <G>, then G pairs <group> <count or "">
-# — and then holds 8 fields per doc: key status doc_type last_verified reason
-# doc_modified commits_behind changed-refs (\x1f-joined). commits_behind is a
-# count, "" (null) or "?<group>". Field order is the report's. A record doc
+# — and then holds 9 fields per doc: key status doc_type last_verified reason
+# doc_modified commits_behind changed-refs (\x1f-joined) attested (the
+# attested_view as JSON, or ""). commits_behind is a count, "" (null) or
+# "?<group>". Field order is the report's; a current, non-record doc with an
+# attested in force gains "attested" (status stays "current"). A record doc
 # (status "record" in the stream) is reported current, with "record": true
 # and commits_behind null (not evaluated) — no new status value, so every
 # consumer that counts stale or current reads it as before. last_verified
@@ -1245,7 +1296,7 @@ _JQ_FRESH_RESULTS='
         elif startswith("?") then ($B[.[1:]] // "" | if . == "" then null else tonumber end)
         else tonumber end;
       def lv: if . == "" then null else . end;
-    [range(1 + 2 * $g; $f | length; 8) as $i
+    [range(1 + 2 * $g; $f | length; 9) as $i
        | {key: $f[$i], value: (
            if $f[$i + 1] == "deprecated" then
              {status: "deprecated", doc_type: $f[$i + 2], last_verified: ($f[$i + 3] | lv)}
@@ -1262,6 +1313,8 @@ _JQ_FRESH_RESULTS='
                 then {code_refs_changed: ($f[$i + 7] | if . == "" then [] else split("\u001f") end)}
                 else {} end)
              + {doc_type: $f[$i + 2], last_verified: ($f[$i + 3] | lv)}
+             + (if $f[$i + 1] == "current" and $f[$i + 8] != ""
+                then {attested: ($f[$i + 8] | fromjson)} else {} end)
            end)}]
     | from_entries;'
 
@@ -1310,7 +1363,7 @@ _freshness_scan() {
   local pairs="$_SCRATCH/fresh.pairs" recs="$_SCRATCH/fresh.recs"
   local flt=(--argjson flt null)
   [ -z "$filter" ] || flt=(--rawfile flt "$filter")
-  jq -j --arg only "$only" "${flt[@]}" "$_JQ_FRESH_EXTRACT" < "$snap" > "$fields" \
+  jq -j --arg only "$only" "${flt[@]}" "$_JQ_ATTESTED$_JQ_FRESH_EXTRACT" < "$snap" > "$fields" \
     || _die "cannot read the entries of $INDEX_FILE"
   _head_init
 
@@ -1374,16 +1427,16 @@ _freshness_scan() {
   # Pass 2: fd 4 the hashes (one per live doc), fd 5 the looked-up object ids
   # and fd 6 their normalized paths (one per ref of a live v3 entry), fd 7 the
   # stale groups needing commits_behind.
-  local k=0 hash mod st reason behind changed stored now path gpaths
+  local k=0 hash mod st reason behind changed stored now path gpaths att
   {
     while IFS=$'\x1f' read -r -d '' -a f <&3; do
       case "${cls[$k]}" in
-        d) _rec_put "${f[0]}" deprecated "${f[2]}" "${f[3]}" "" "" "" "" ;;
-        m) _rec_put "${f[0]}" missing "${f[2]}" "${f[3]}" "" "" "" "" ;;
+        d) _rec_put "${f[0]}" deprecated "${f[2]}" "${f[3]}" "" "" "" "" "" ;;
+        m) _rec_put "${f[0]}" missing "${f[2]}" "${f[3]}" "" "" "" "" "" ;;
         r)
           IFS= read -r hash <&4 || _die "cannot read the doc hashes"
           if [ "$hash" = "${f[4]}" ]; then mod=false; else mod=true; fi
-          _rec_put "${f[0]}" record "${f[2]}" "${f[3]}" "" "$mod" "" ""
+          _rec_put "${f[0]}" record "${f[2]}" "${f[3]}" "" "$mod" "" "" ""
           ;;
         *)
           IFS= read -r hash <&4 || _die "cannot read the doc hashes"
@@ -1420,7 +1473,15 @@ _freshness_scan() {
             _freshness_legacy "${f[5]}" ${f[8]+"${f[@]:8:$n}"}
             st="$_F_STATUS" reason="$_F_REASON" behind="$_F_BEHIND" changed="$_F_CHANGED"
           fi
-          _rec_put "${f[0]}" "$st" "${f[2]}" "${f[3]}" "$reason" "$mod" "$behind" "$changed"
+          # The record's last field, after the refs (and, in oids mode, their
+          # ids); :- because read -a drops it when it is "". Shown only on a
+          # current doc.
+          att=""
+          if [ "$st" = current ]; then
+            if [ "${f[6]}" = oids ]; then j=$((8 + 2 * n)); else j=$((8 + n)); fi
+            att="${f[$j]:-}"
+          fi
+          _rec_put "${f[0]}" "$st" "${f[2]}" "${f[3]}" "$reason" "$mod" "$behind" "$changed" "$att"
           ;;
       esac
       k=$((k + 1))
@@ -1803,6 +1864,13 @@ _index_invalid() {
   echo "       Restore it (git checkout -- $INDEX_FILE) or rebuild it with build-index." >&2
 }
 
+# True if file $1 holds exactly one JSON object whose .docs is an object: the
+# shape every reader of an index (the working copy's or a commit's) checks.
+_index_shape_ok() {
+  jq -e -s 'length == 1 and (.[0] | type) == "object" and (.[0].docs | type) == "object"' \
+    "$1" >/dev/null 2>&1
+}
+
 # Print the path of a private, shape-validated copy of the index. Readers work
 # on the copy, so one run sees one version even while a writer replaces the
 # file (mv swaps the directory entry; cp read a single inode). Dies unless the
@@ -1816,8 +1884,7 @@ _index_load() {
   local snap
   snap=$(mktemp "$_SCRATCH/index.XXXXXX") || _die "mktemp failed"
   cp "$INDEX_FILE" "$snap" || _die "cannot read $INDEX_FILE"
-  if ! jq -e -s 'length == 1 and (.[0] | type) == "object" and (.[0].docs | type) == "object"' \
-      "$snap" >/dev/null 2>&1; then
+  if ! _index_shape_ok "$snap"; then
     _index_invalid "$snap"
     exit 1
   fi
@@ -1844,8 +1911,7 @@ _reader_snapshot() {
       _SNAP=$(mktemp "$_SCRATCH/index.XXXXXX") || _die "mktemp failed"
       git cat-file blob "$_TREE:$INDEX_FILE" > "$_SNAP" \
         || _die "cannot read $INDEX_FILE from --tree $_OPT_tree"
-      if ! jq -e -s 'length == 1 and (.[0] | type) == "object" and (.[0].docs | type) == "object"' \
-          "$_SNAP" >/dev/null 2>&1; then
+      if ! _index_shape_ok "$_SNAP"; then
         echo "ERROR: $INDEX_FILE in --tree $_OPT_tree is not a valid doc-index (expected one JSON object with a \"docs\" object)." >&2
         exit 1
       fi
@@ -2000,7 +2066,8 @@ _index_install() {
 # row order, into _INDEX_CLASSES — one character each:
 #   c  the row's key changed          u  unchanged, and it was indexed before
 #   v  changed, but in last_verified alone (update-index re-baselining a doc
-#      whose recorded content is as it was: a real write, reported as such)
+#      whose recorded content is as it was: a real write, reported as such;
+#      an attested object's at, which follows last_verified, counts with it)
 #   a  unchanged, and it was not indexed before
 # A real write also drops a stored status of "current" or "stale" from every
 # entry: status is stored only as "deprecated" (current / stale are computed
@@ -2049,7 +2116,9 @@ _index_apply() {
   local classes='empty'
   # shellcheck disable=SC2016  # jq program, not shell expansion
   [ "$report" = 0 ] || classes='(reduce $__ch[] as $k ({}; .[$k] = true)) as $__cs
-      | def __lv: if type == "object" then del(.last_verified) else . end;
+      | def __lv: if type == "object"
+          then del(.last_verified) | (if (.attested | type) == "object" then del(.attested.at) else . end)
+          else . end;
       ([$patch[] | .key as $k
           | if $__cs[$k] then (if ($__od[$k] | __lv) == ($__new.docs[$k] | __lv) then "v" else "c" end)
             elif ($__od | has($k)) then "u" else "a" end] | join("")) + "\u0000"'
@@ -2193,8 +2262,8 @@ check-freshness|cmd_check_freshness|repo|code-refs+ code-refs-from=* tree=
   (it quotes one holding '"', a backslash or a tab even with
   core.quotePath=false):
     git diff -z --name-only --no-renames <range>
-update-index|cmd_update_index|repo|
-  <doc_path>...
+update-index|cmd_update_index|repo|unchanged-because= bulk-attest
+  <doc_path>... [--unchanged-because "<reason>"] [--bulk-attest]
   Re-baseline indexed docs (a baseline reset, never a verification —
   claims carry verification): re-hash, record code_oids (each code ref's
   content in the working tree) and code_commit, stamp last_verified. Run it
@@ -2204,6 +2273,22 @@ update-index|cmd_update_index|repo|
   doc whose file is gone is skipped with advice. A path that is not
   indexed is reported and skipped; the others are still applied, and the
   run exits 1.
+  A doc whose code moved (a ref's content in the working tree differs
+  from its recorded code_oids) while its text did not (its hash is the
+  recorded content_hash) needs a reason: without --unchanged-because it is
+  skipped, with its moved refs, and the run exits 1. Edit the doc to match
+  its code, or, having read it, give --unchanged-because "<why it is still
+  true>": the entry then records an attested object (the reason, the
+  moved refs' old and new ids), which check-freshness shows. An attested
+  stamp is someone's stated reason, not a verification. One reason covers
+  every doc of the run that needs one; it is ignored for the others
+  (edited, nothing moved, record or deprecated docs). The reason is
+  trimmed, control characters become spaces and runs of spaces collapse;
+  empty or over 500 characters is a usage error. More than 5 attested
+  docs in one run need --bulk-attest (else nothing is written, exit 1).
+  When GITHUB_ACTIONS or CI is "true", a doc that would be attested is
+  skipped (exit 1) unless DOC_SUPERPOWERS_ALLOW_ATTEST=1. An edit drops
+  the attested object; a re-baseline with nothing moved keeps one in force.
 add-entry|cmd_add_entry|repo|
   < mapping-lines
   Add new entries from mapping lines on stdin (same format as
@@ -2389,6 +2474,26 @@ status|cmd_status|repo|tree=
   Freshness of one doc (read-only, JSON): the same verdict check-freshness
   reports for it (with the same --tree, read from that one snapshot), plus
   its path.
+attested|cmd_attested|repo|range= tree=
+  [--range <base>...<head>] [--tree <tree-ish>]
+  List attested stamps (read-only, JSON). An attested stamp is someone's
+  stated reason that a doc whose code moved is still true, not a
+  verification. Without an option, every entry of the working copy's index
+  (or --tree's) whose attested object is in force; record and deprecated
+  docs are never listed. --range <base>...<head> compares the index in
+  <head> with the one in their merge base: an entry is listed when its
+  attested is in force at the head and its reason, content_hash or refs
+  differ from the base entry's (or the base has none in force; a doc
+  renamed in the range lists as new; at alone is not compared). It also
+  lists unexplained stamps: an entry in both whose last_verified changed,
+  content_hash did not, and a ref's recorded id changed (a renamed or
+  dropped ref not counted), with no new attestation in force, each with
+  those refs. Output: {range, count,
+  attested: [{doc, doc_type, reason, at, refs: [{ref, from, to}]}],
+  unexplained_count, unexplained: [{doc, doc_type, last_verified, refs}]},
+  each list sorted by doc. Exits 0 on a readable index (a count of 0
+  included); 1, with one line, on a range git cannot resolve, a head or
+  --tree without a valid index. --range and --tree are exclusive.
 audit-merges|cmd_audit_merges|repo|
   <since> [<until>]
   Find merges that silently lost an index change (read-only, JSON on
@@ -3792,6 +3897,7 @@ _shellcheck_opt_names() {
   _OPT_tag="" _OPT_tree="" _OPT_warn=""
   _OPT_create="" _OPT_title="" _OPT_body_file="" _OPT_paths="" _OPT_sev=""
   _OPT_no_repo_adapters="" _OPT_strict="" _OPT_top="" _OPT_pr="" _OPT_config=""
+  _OPT_unchanged_because=""
   _OPTV_items=() _OPTV_claims=() _OPTV_code_refs=() _OPTV_code_refs_from=() _OPTV_config=() _OPTV_helper=() _OPTV_holds=()
   _OPTV_step=()
 }
@@ -4864,10 +4970,32 @@ cmd_check_freshness() {
       checked_at: $checked_at,
       repo_head: (if $repo_head == "" then null else $repo_head end),
       summary: {current: count("current"), stale: count("stale"), missing: count("missing"),
-                deprecated: count("deprecated"), untracked: ($untracked | length)},
+                deprecated: count("deprecated"), untracked: ($untracked | length),
+                attested: ([$docs[] | select(.status == "current" and has("attested"))] | length)},
       untracked_docs: $untracked,
       docs: $docs
     }' < "$results"
+}
+
+# _attest_reason <raw>: update-index's --unchanged-because text, normalized
+# (control characters, newlines included, become spaces; runs of spaces
+# collapse; trimmed), on stdout. Empty after that, or more than
+# _ATTEST_REASON_MAX characters, is a usage error. Characters, not bytes: jq
+# counts code points.
+_ATTEST_REASON_MAX=500
+_ATTEST_BATCH_MAX=5
+_attest_reason() {
+  local out
+  # shellcheck disable=SC2016  # jq program, not shell expansion
+  out=$(jq -n -r --arg r "$1" --argjson max "$_ATTEST_REASON_MAX" '
+    $r | gsub("[[:cntrl:]]"; " ") | gsub(" +"; " ") | sub("^ "; "") | sub(" $"; "")
+    | if . == "" then "E" elif length > $max then "L\(length)" else "R" + . end') \
+    || _die "cannot read the --unchanged-because text"
+  case "$out" in
+    E) _usage_error update-index "--unchanged-because needs a reason: the text given is empty or blank" ;;
+    L*) _usage_error update-index "--unchanged-because: the reason is ${out#L} characters; at most $_ATTEST_REASON_MAX" ;;
+    *) printf '%s\n' "${out#R}" ;;
+  esac
 }
 
 cmd_update_index() {
@@ -4877,6 +5005,24 @@ cmd_update_index() {
   fi
 
   [ $# -gt 0 ] || _usage_error update-index "requires at least one doc path argument"
+
+  # The reason (one for every doc of the run that needs one) is checked
+  # before anything is read or written.
+  local reason="" given=0 bulk=0
+  if _opt_seen unchanged-because; then
+    reason=$(_attest_reason "$_OPT_unchanged_because") || exit $?
+    given=1
+  fi
+  if _opt_seen bulk-attest; then
+    [ "$given" = 1 ] || _usage_error update-index "--bulk-attest needs --unchanged-because \"<reason>\": it lets one reason attest more than $_ATTEST_BATCH_MAX docs"
+    bulk=1
+  fi
+  # The CI gate: an unattended run does not attest unless its job allows it.
+  local gate=0
+  if { [ "${GITHUB_ACTIONS:-}" = true ] || [ "${CI:-}" = true ]; } \
+     && [ "${DOC_SUPERPOWERS_ALLOW_ATTEST:-}" != 1 ]; then
+    gate=1
+  fi
 
   local targets=() doc_path
   _targets_from_args "$@"
@@ -4894,26 +5040,34 @@ cmd_update_index() {
 
   # ONE pass over the index for every target (the previous per-path loop
   # re-parsed the whole index three times per doc: O(k·N)). NUL-delimited
-  # records, one per target in argument order: <has 0|1> <n> <ref>… — the refs
-  # as `.code_refs[]` yielded them, minus empty strings.
+  # records, one per target in argument order: <has 0|1> <mode o|l> <cc> <n>
+  # <ref>… — mode l for a legacy entry (no code_oids object, pre-v3), whose
+  # code_commit is <cc> (else ""); the refs as `.code_refs[]` yielded them,
+  # minus empty strings.
   local info="$_SCRATCH/update-info"
   # shellcheck disable=SC2016  # jq program, not shell expansion
   jq -j '.docs as $d | $ARGS.positional[] as $p
     | if ($d | has($p)) then
         (($d[$p].code_refs | if type == "array" then . else [] end)
           | map(tostring | select(. != ""))) as $r
-        | "1\u0000\($r | length)\u0000" + ([$r[] | . + "\u0000"] | add // "")
-      else "0\u00000\u0000" end' --args "${targets[@]}" < "$snap" > "$info"
+        | (if ($d[$p].code_oids | type) == "object" then "o" else "l" end) as $m
+        | (if $m == "l" then ($d[$p].code_commit // "" | tostring | split("\u0000") | join(" ")) else "" end) as $cc
+        | "1\u0000\($m)\u0000\($cc)\u0000\($r | length)\u0000" + ([$r[] | . + "\u0000"] | add // "")
+      else "0\u0000o\u0000\u00000\u0000" end' --args "${targets[@]}" < "$snap" > "$info"
 
   # An unknown key is reported and skipped; the rest of the batch is still
   # applied, and the run exits 1 at the end. (It used to abort the whole
   # batch, so one typo in a list of 20 re-baselined nothing.) Refs are kept in
   # one flat array with per-target offsets (bash 3.2 has no arrays of arrays).
-  local has n j ref idx=0 unknown=0
-  local ref_all=() ref_start=() ref_count=() indexed=()
+  local has n j ref idx=0 unknown=0 mode cc
+  local ref_all=() ref_start=() ref_count=() indexed=() t_mode=() t_cc=()
   exec 3< "$info"
   while [ "$idx" -lt "${#targets[@]}" ]; do
     IFS= read -r -d '' has <&3
+    IFS= read -r -d '' mode <&3
+    IFS= read -r -d '' cc <&3
+    t_mode+=("$mode")
+    t_cc+=("$cc")
     IFS= read -r -d '' n <&3
     ref_start+=("${#ref_all[@]}")
     ref_count+=("$n")
@@ -5031,45 +5185,239 @@ cmd_update_index() {
     k=$((k + 1))
   done > "$raw"
 
+  # A legacy entry (no code_oids, pre-v3) recorded no ids: they are taken as
+  # upgrade-entries computes them, each ref's content in the tree of the
+  # entry's code_commit (one _oid_lookup for every such doc). With no usable
+  # code_commit (absent, not an object id, not a commit here), l_mode is "n":
+  # every ref with content counts as moved, from null.
+  local l_mode=() l_old=() lcand=() lcc=()
+  local lccs="$_SCRATCH/update-lccs" lpres="$_SCRATCH/update-lccs.ok" lp=()
+  local lrefs="$_SCRATCH/update-lrefs" ltrees="$_SCRATCH/update-ltrees" lout="$_SCRATCH/update-loids"
+  k=0
+  while [ "$k" -lt "${#live[@]}" ]; do
+    idx="${live_idx[$k]}"
+    l_mode+=("") l_old+=("")
+    if [ "${t_mode[$idx]}" = l ]; then
+      if _is_oid "${t_cc[$idx]}"; then
+        lcand+=("$k") lcc+=("${t_cc[$idx]}")
+      else
+        l_mode[$k]=n
+      fi
+    fi
+    k=$((k + 1))
+  done
+  if [ ${#lcand[@]} -gt 0 ]; then
+    printf '%s\n' "${lcc[@]}" > "$lccs"
+    _commits_present "$lccs" "$lpres"
+    while IFS= read -r p; do lp+=("$p"); done < "$lpres"
+    : > "$lrefs"
+    : > "$ltrees"
+    local c=0
+    while [ "$c" -lt "${#lcand[@]}" ]; do
+      k="${lcand[$c]}"
+      if [ "${lp[$c]}" = 1 ]; then
+        idx="${live_idx[$k]}"
+        start="${ref_start[$idx]}"
+        j=0
+        while [ "$j" -lt "${ref_count[$idx]}" ]; do
+          ref="${ref_all[$((start + j))]}"
+          case "$ref" in *$'\n'*) ref=.. ;; esac
+          printf '%s\n' "$ref" >&5
+          printf '%s\n' "${lcc[$c]}" >&6
+          j=$((j + 1))
+        done
+      else
+        l_mode[$k]=n
+      fi
+      c=$((c + 1))
+    done 5>> "$lrefs" 6>> "$ltrees"
+    _oid_lookup - "$lrefs" "$lout" 1 "$ltrees"
+    local oid lset
+    exec 7< "$lout"
+    c=0
+    while [ "$c" -lt "${#lcand[@]}" ]; do
+      k="${lcand[$c]}"
+      if [ "${lp[$c]}" = 1 ]; then
+        idx="${live_idx[$k]}"
+        lset=""
+        j=0
+        while [ "$j" -lt "${ref_count[$idx]}" ]; do
+          IFS= read -r oid <&7
+          lset="${lset:+$lset$'\x1f'}$oid"
+          j=$((j + 1))
+        done
+        l_mode[$k]=c
+        l_old[$k]="$lset"
+      fi
+      c=$((c + 1))
+    done
+    exec 7<&-
+  fi
+
+  # The decision, per live doc, from the locked snapshot and the facts just
+  # gathered (one jq pass): c is
+  #   r  a record doc (doc_type plan/issue/audit/design-spec, or under
+  #      docs/archive/) or a deprecated one: re-baselined, attested dropped
+  #   e  edited (its hash differs from the recorded content_hash): the same
+  #   m  not edited, and a ref moved (its id differs from the recorded one; a
+  #      ref with no recorded id counts as moved): needs a reason
+  #   k  not edited, nothing moved, an attested in force: kept, its at moved
+  #      to the new last_verified
+  #   s  not edited, nothing moved, no attested in force: one is dropped
+  # moved is {ref: {from, to}}, keyed by the ref as code_refs holds it.
+  local cin="$_SCRATCH/update-cls.in" clsfile="$_SCRATCH/update-cls.jsonl" dsp="$_SCRATCH/update-cls.txt"
+  k=0
+  while [ "$k" -lt "${#live[@]}" ]; do
+    _rec_put "${live[$k]}" "${_FACT_HASH[$k]}" "${stored_sets[$k]}" "${_FACT_OIDS[$k]}" \
+      "${l_mode[$k]}" "${l_old[$k]}"
+    k=$((k + 1))
+  done > "$cin"
+  # shellcheck disable=SC2016  # jq program, not shell expansion
+  jq -c -n -R --slurpfile idx "$snap" "$_JQ_REC_FIELDS$_JQ_CODE_OIDS$_JQ_ATTESTED"'
+    $idx[0].docs as $d
+    | rec_fields as $f
+    | range(0; $f | length; 6) as $i
+    | $f[$i] as $k
+    | $d[$k] as $e
+    | ($f[$i + 2] | fields_list) as $refs
+    | code_oids($refs; $f[$i + 3] | fields_list) as $new
+    | (if $f[$i + 4] == "" then ($e.code_oids | if type == "object" then . else {} end)
+       elif $f[$i + 4] == "c" then code_oids($refs; $f[$i + 5] | fields_list)
+       else null end) as $old
+    | ([$new | to_entries[]
+        | (if $old == null then null
+           else ($old[.key] | if type == "string" then . else null end) end) as $from
+        | select(if $old == null then .value != "missing" else $from != .value end)
+        | {key: .key, value: {from: $from, to: .value}}] | from_entries) as $moved
+    | is_record($k; $e) as $record
+    | (if $record or $e.status == "deprecated" then "r"
+       elif $f[$i + 1] != $e.content_hash then "e"
+       elif ($moved | length) > 0 then "m"
+       elif attested_in_force($e) then "k"
+       else "s" end) as $c
+    | {c: $c, att: ($e | type == "object" and has("attested")), moved: $moved,
+       keep: (if $c == "k" then $e.attested else null end)}
+  ' < "$cin" > "$clsfile" || _die "cannot read $INDEX_FILE"
+  # Per live doc, NUL-framed: <c> <moved refs, one "    <ref>  (<from> -> <to>)"
+  # line each, for a doc that needs a reason>. Control characters in a ref
+  # (only a hand-edited index has one) print as "?".
+  # shellcheck disable=SC2016  # jq program, not shell expansion
+  jq -j '.c + "\u0000"
+    + (if .c == "m" then [.moved | to_entries[]
+         | "    \(.key | gsub("[[:cntrl:]]"; "?"))  (\(.value.from // "none" | .[0:12]) -> \(.value.to | .[0:12]))"]
+         | join("\n") else "" end) + "\u0000"' "$clsfile" > "$dsp" || _die "cannot read $INDEX_FILE"
+
+  # What happens to each live doc, one character each in dec:
+  #   A attested  S skipped  K kept (its at refreshed)
+  #   P plain re-baseline (an attested object the doc holds is dropped)
+  local dec="" cl lines attested_keys=() skipped=0 gated=0 skip_msgs=()
+  exec 3< "$dsp"
+  k=0
+  while [ "$k" -lt "${#live[@]}" ]; do
+    IFS= read -r -d '' cl <&3
+    IFS= read -r -d '' lines <&3
+    case "$cl" in
+      m)
+        if [ "$given" = 1 ] && [ "$gate" = 0 ]; then
+          dec="${dec}A"
+          attested_keys+=("${live[$k]}")
+        elif [ "$given" = 1 ]; then
+          dec="${dec}S"
+          gated=$((gated + 1))
+          skip_msgs+=("SKIPPED: '${live[$k]}': its code moved and the doc was not edited. An attested stamp is not made in CI (GITHUB_ACTIONS or CI is \"true\") unless the job's env sets DOC_SUPERPOWERS_ALLOW_ATTEST=1. Moved:"$'\n'"$lines")
+        else
+          dec="${dec}S"
+          skipped=$((skipped + 1))
+          skip_msgs+=("SKIPPED: '${live[$k]}': its code moved and the doc was not edited, so re-baselining it needs a reason. Moved:"$'\n'"$lines"$'\n'"  Either edit the doc to match its code, or, having read it against its code, re-run with --unchanged-because \"<why it is still true>\".")
+        fi
+        ;;
+      k) dec="${dec}K" ;;
+      *) dec="${dec}P" ;;
+    esac
+    k=$((k + 1))
+  done
+  exec 3<&-
+
+  # The batch limit: more attested docs than _ATTEST_BATCH_MAX in one run
+  # take --bulk-attest; without it nothing is written.
+  if [ "${#attested_keys[@]}" -gt "$_ATTEST_BATCH_MAX" ] && [ "$bulk" = 0 ]; then
+    echo "ERROR: update-index: ${#attested_keys[@]} docs would get an attested stamp with one reason; more than $_ATTEST_BATCH_MAX in one run needs --bulk-attest. Nothing was written." >&2
+    exit 1
+  fi
+  for lines in ${skip_msgs[@]+"${skip_msgs[@]}"}; do
+    printf '%s\n' "$lines" >&2
+  done
+
   # Re-baseline: re-hash, re-read code_commit and code_oids, stamp
   # last_verified (update-index is the ONE baseline reset), capture
   # implementation (each entry's text: no indent, no "- ", wrapped lines
-  # joined).
+  # joined); write, keep (at refreshed) or drop attested per dec. A skipped
+  # doc has no row.
   # Preserved: status (a deprecated entry stays deprecated; no other status
   # is stored), replaces, superseded_by, doc_type, code_refs, and the
   # top-level build_commit.
   # shellcheck disable=SC2016  # jq program, not shell expansion
-  jq -c -n -R --arg now "$_INDEX_NOW" "$_JQ_REC_FIELDS$_JQ_CODE_OIDS"'
+  jq -c -n -R --arg now "$_INDEX_NOW" --arg dec "$dec" --arg reason "$reason" --slurpfile cls "$clsfile" \
+    "$_JQ_REC_FIELDS$_JQ_CODE_OIDS"'
     rec_fields as $f
     | range(0; $f | length; 6) as $i
-    | {key: $f[$i], merge: {
-        content_hash: $f[$i + 1],
-        code_commit: (if $f[$i + 2] == "" then null else $f[$i + 2] end),
-        code_oids: code_oids($f[$i + 4] | fields_list; $f[$i + 5] | fields_list),
-        last_verified: $now,
-        implementation: (if $f[$i + 3] == "" then [] else ($f[$i + 3] | split("\n")) end)}}
+    | ($i / 6 | floor) as $n
+    | $dec[$n:$n + 1] as $x
+    | $cls[$n] as $c
+    | select($x != "S")
+    | {content_hash: $f[$i + 1],
+       code_commit: (if $f[$i + 2] == "" then null else $f[$i + 2] end),
+       code_oids: code_oids($f[$i + 4] | fields_list; $f[$i + 5] | fields_list),
+       last_verified: $now,
+       implementation: (if $f[$i + 3] == "" then [] else ($f[$i + 3] | split("\n")) end)} as $m
+    | if $x == "A" then {key: $f[$i], merge: ($m + {attested: {reason: $reason, at: $now,
+                                                content_hash: $f[$i + 1], refs: $c.moved}})}
+      elif $x == "K" then {key: $f[$i], merge: ($m + {attested: ($c.keep + {at: $now})})}
+      elif $c.att then {key: $f[$i], unset: ["attested"], merge: $m}
+      else {key: $f[$i], merge: $m} end
   ' < "$raw" > "$patch" || _die "cannot assemble the update; $INDEX_FILE is unchanged."
 
   _index_apply --report "$_INDEX_PATCH" --slurpfile patch "$patch"
 
-  # Report what was written (the patch rows are the live docs, in order).
-  # Every one is a baseline reset, and stamps last_verified:
+  # Report what was written (the patch rows are the live docs not skipped, in
+  # order). Every one is a baseline reset, and stamps last_verified:
+  #   Attested     given an attested stamp (the reason printed once); not
+  #                also listed below. An A row that wrote nothing (its class
+  #                u) is listed as Unchanged instead: the report never names
+  #                a stamp the index does not hold.
   #   Refreshed    something it records changed too — the doc's hash, its
   #                code's content (code_oids, code_commit) or its
   #                Implementation: bullets
-  #   Re-verified  nothing but last_verified changed: a real write, so never
-  #                reported as unchanged
+  #   Re-verified  nothing but last_verified changed (and a kept attested's
+  #                at, which follows it): a real write, so never reported as
+  #                unchanged
   #   Unchanged    re-baselined in this same second already: nothing was written
-  local refreshed=() reverified=() unchanged=()
+  local attested_rep=() refreshed=() reverified=() unchanged=() row=0
   k=0
   while [ "$k" -lt "${#live[@]}" ]; do
-    case "${_INDEX_CLASSES:$k:1}" in
-      c) refreshed+=("${live[$k]}") ;;
-      v) reverified+=("${live[$k]}") ;;
-      *) unchanged+=("${live[$k]}") ;;
+    case "${dec:$k:1}" in
+      S) ;;
+      A)
+        case "${_INDEX_CLASSES:$row:1}" in
+          u) unchanged+=("${live[$k]}") ;;
+          *) attested_rep+=("${live[$k]}") ;;
+        esac
+        row=$((row + 1))
+        ;;
+      *)
+        case "${_INDEX_CLASSES:$row:1}" in
+          c) refreshed+=("${live[$k]}") ;;
+          v) reverified+=("${live[$k]}") ;;
+          *) unchanged+=("${live[$k]}") ;;
+        esac
+        row=$((row + 1))
+        ;;
     esac
     k=$((k + 1))
   done
+  if [ ${#attested_rep[@]} -gt 0 ]; then
+    _report_keys "Attested" "(unchanged because: $reason)" "${attested_rep[@]}"
+  fi
   _report_keys "Refreshed" "" "${refreshed[@]+"${refreshed[@]}"}"
   if [ ${#reverified[@]} -gt 0 ]; then
     _report_keys "Re-verified" "(no change since the last verification; last_verified stamped)" "${reverified[@]}"
@@ -5077,10 +5425,20 @@ cmd_update_index() {
   if [ ${#unchanged[@]} -gt 0 ]; then
     _report_keys "Unchanged" "(already verified at $_INDEX_NOW; nothing written)" "${unchanged[@]}"
   fi
+  local rc=0
   if [ "$unknown" -gt 0 ]; then
     echo "$unknown $([ "$unknown" -eq 1 ] && echo path was || echo paths were) not in the index (see above)." >&2
-    exit 1
+    rc=1
   fi
+  if [ "$skipped" -gt 0 ]; then
+    echo "$skipped $([ "$skipped" -eq 1 ] && echo doc was || echo docs were) skipped: code moved, doc not edited, no --unchanged-because (see above)." >&2
+    rc=1
+  fi
+  if [ "$gated" -gt 0 ]; then
+    echo "$gated $([ "$gated" -eq 1 ] && echo doc was || echo docs were) not attested: the CI gate (DOC_SUPERPOWERS_ALLOW_ATTEST is not 1; see above)." >&2
+    rc=1
+  fi
+  [ "$rc" = 0 ] || exit 1
 }
 
 cmd_add_entry() {
@@ -5412,10 +5770,20 @@ cmd_move_entry() {
   # key moves with it and keeps its recorded id: a rename keeps the blob, so the
   # citing doc's verdict is unchanged, and a rename-plus-edit reads stale, as it
   # should. When an entry also records the new path as a ref of its own, that
-  # ref's id wins over the moved one's. The batch is one simultaneous rename, so
+  # ref's id wins over the moved one's. attested.refs keys move the same way.
+  # The batch is one simultaneous rename, so
   # a chain a→b, b→c maps every old path through $m once, never twice.
   # shellcheck disable=SC2016  # jq program, not shell expansion
-  _index_apply '$mv[0] as $m
+  _index_apply '
+    # rekey($m): an object keyed by ref path (code_oids, attested.refs) with
+    # each moved key renamed; a key the object already holds for the new path
+    # (unmoved) keeps its own value.
+    def rekey($m): [to_entries[]
+        | {k: (if $m[.key] != null then $m[.key].new else .key end),
+           v: .value, moved: ($m[.key] != null)}] as $p
+      | reduce $p[] as $e ({};
+          if has($e.k) and $e.moved then . else .[$e.k] = $e.v end);
+    $mv[0] as $m
     | .docs |= (to_entries
                | map(if $m[.key] != null
                      then {key: $m[.key].new, value: (.value + {content_hash: $m[.key].hash})}
@@ -5441,11 +5809,14 @@ cmd_move_entry() {
              else . end)
           | (if (.code_oids | type) == "object"
                 and any(.code_oids | keys[]; $m[.] != null)
-             then .code_oids |= ([to_entries[]
-                    | {k: (if $m[.key] != null then $m[.key].new else .key end),
-                       v: .value, moved: ($m[.key] != null)}] as $p
-                  | reduce $p[] as $e ({};
-                      if has($e.k) and $e.moved then . else .[$e.k] = $e.v end))
+             then .code_oids |= rekey($m)
+             else . end)
+          # attested.refs is keyed by ref path like code_oids, and its keys
+          # move the same way (an own key for the new path wins), so a renamed
+          # ref keeps its attestation. An entry without the object is untouched.
+          | (if (.attested | type) == "object" and (.attested.refs | type) == "object"
+                and any(.attested.refs | keys[]; $m[.] != null)
+             then .attested.refs |= rekey($m)
              else . end)
         end)' \
     --slurpfile mv "$map"
@@ -7662,6 +8033,132 @@ cmd_status() {
     exit 1
   fi
   printf '%s\n' "$out"
+}
+
+# jq (after $_JQ_ATTESTED): the attested verb's report. $head[0] is the index
+# judged; $ranged says whether $base[0] is the merge base's index to compare
+# with. Listed as attested: a non-record, non-deprecated entry whose attested
+# is in force at the head and, with a range, whose base entry (by key: a doc
+# renamed in the range is new) had none in force or one differing in reason,
+# content_hash or refs (at is not compared: a re-verify moves it). Unexplained
+# (range only): an entry in both, eligible at the head, whose last_verified
+# changed, content_hash did not, and a ref moved, and that is not listed as
+# attested. A head ref moved when the base has the key with another id, or
+# lacks the key and its id is not one a dropped base key had (a rename keeps
+# the id); a dropped ref never moved. Its refs are the moved ones (from null
+# where the base lacks the key). Both lists sorted by doc.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ATTESTED_REPORT='
+  def eligible($k; $e):
+    ($e | type) == "object" and (is_record($k; $e) | not) and $e.status != "deprecated";
+  def in_force($k; $e): eligible($k; $e) and attested_in_force($e);
+  def oids($e): $e.code_oids | if type == "object" then . else {} end;
+  $head[0].docs as $H
+  | (if $ranged then $base[0].docs else null end) as $B
+  | ([$H | to_entries[] | .key as $k | .value as $e
+      | select(in_force($k; $e))
+      | select($B == null
+               or ($B[$k] as $b
+                   | (in_force($k; $b) | not)
+                     or $b.attested.reason != $e.attested.reason
+                     or $b.attested.content_hash != $e.attested.content_hash
+                     or $b.attested.refs != $e.attested.refs))
+      | {doc: $k, doc_type: ($e.doc_type // null)} + attested_view($e)]
+     | sort_by(.doc)) as $att
+  | (reduce $att[] as $a ({}; .[$a.doc] = true)) as $listed
+  | (if $B == null then []
+     else [$H | to_entries[] | .key as $k | .value as $e
+           | $B[$k] as $b
+           | select(eligible($k; $e) and ($b | type) == "object")
+           | select($e.last_verified != $b.last_verified
+                    and $e.content_hash == $b.content_hash
+                    and ($listed[$k] | not))
+           | oids($e) as $ho | oids($b) as $bo
+           | [$bo | to_entries[] | select(.key as $x | $ho | has($x) | not) | .value] as $gone
+           | [$ho | keys[] | . as $r
+              | select(if $bo | has($r) then $bo[$r] != $ho[$r]
+                       else $ho[$r] != null
+                            and ([$gone[] | select(. == $ho[$r])] | length) == 0 end)
+              | {ref: $r, from: $bo[$r], to: $ho[$r]}] as $moved
+           | select($moved | length > 0)
+           | {doc: $k, doc_type: ($e.doc_type // null), last_verified: $e.last_verified,
+              refs: $moved}]
+          | sort_by(.doc)
+     end) as $un
+  | {range: $range, count: ($att | length), attested: $att,
+     unexplained_count: ($un | length), unexplained: $un}'
+
+# The index at commit $1 into file $2, shape-checked. Returns 1 (nothing said)
+# when the commit holds no index; dies with one line on a bad shape.
+_attested_index_at() {
+  [ "$(git cat-file -t "$1:$INDEX_FILE" 2>/dev/null)" = blob ] || return 1
+  git cat-file blob "$1:$INDEX_FILE" > "$2" 2>/dev/null \
+    || _die "attested: cannot read $INDEX_FILE at $1"
+  if ! _index_shape_ok "$2"; then
+    echo "ERROR: attested: $INDEX_FILE at $1 is not a valid doc-index (expected one JSON object with a \"docs\" object)." >&2
+    exit 1
+  fi
+}
+
+cmd_attested() {
+  [ $# -eq 0 ] || _usage_error attested "takes no arguments (got '$1'); use --range or --tree"
+  if _opt_seen range && _opt_seen tree; then
+    _usage_error attested "--range and --tree are exclusive"
+  fi
+  _check_tree_opt attested
+  _scratch_init
+  local head base="" ranged=false range_json=null
+  if _opt_seen range; then
+    local r="$_OPT_range" b h bc hc mb
+    case "$r" in
+      ?*...?*) b="${r%%...*}" h="${r#*...}" ;;
+      *) _usage_error attested "--range needs <base>...<head>, three dots (got '$r')" ;;
+    esac
+    case "$b$h" in
+      -*|*...*) _usage_error attested "--range needs <base>...<head>, three dots (got '$r')" ;;
+    esac
+    case "$h" in
+      -*) _usage_error attested "--range needs <base>...<head>, three dots (got '$r')" ;;
+    esac
+    if ! bc=$(git rev-parse --verify -q "$b^{commit}" 2>/dev/null); then
+      echo "ERROR: attested: --range: '$b' does not name a commit." >&2
+      exit 1
+    fi
+    if ! hc=$(git rev-parse --verify -q "$h^{commit}" 2>/dev/null); then
+      echo "ERROR: attested: --range: '$h' does not name a commit." >&2
+      exit 1
+    fi
+    if ! mb=$(git merge-base "$bc" "$hc" 2>/dev/null) || [ -z "$mb" ]; then
+      echo "ERROR: attested: --range: '$b' and '$h' have no merge base." >&2
+      exit 1
+    fi
+    head=$(mktemp "$_SCRATCH/index.XXXXXX") || _die "mktemp failed"
+    if ! _attested_index_at "$hc" "$head"; then
+      echo "ERROR: attested: --range: '$h' holds no $INDEX_FILE." >&2
+      exit 1
+    fi
+    base=$(mktemp "$_SCRATCH/index.XXXXXX") || _die "mktemp failed"
+    # A base without the index: every attestation at the head is new.
+    _attested_index_at "$mb" "$base" || printf '{"docs":{}}\n' > "$base"
+    ranged=true
+    range_json=$(jq -n --arg r "$r" '$r') || _die "cannot render the range"
+  else
+    # A tree without the index is an error, as a --range head without it is:
+    # _reader_snapshot's fallback would list the working copy's stamps under
+    # the tree's name.
+    if _opt_seen tree; then
+      _tree_init
+      if [ "$(git cat-file -t "$_TREE:$INDEX_FILE" 2>/dev/null)" != blob ]; then
+        echo "ERROR: attested: --tree '$_OPT_tree' holds no $INDEX_FILE." >&2
+        exit 1
+      fi
+    fi
+    _reader_snapshot
+    head="$_SNAP" base="$_SNAP"
+  fi
+  jq -n --slurpfile head "$head" --slurpfile base "$base" --argjson ranged "$ranged" \
+    --argjson range "$range_json" "$_JQ_ATTESTED$_JQ_ATTESTED_REPORT" \
+    || _die "cannot read $INDEX_FILE"
 }
 
 # audit-merges: replay index merges through the driver as an oracle. Read-only:

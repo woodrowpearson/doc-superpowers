@@ -202,7 +202,7 @@ Two modes: **plan phase** (inject spec tasks into implementation plan) and **exe
    - [ ] **Step 3: Refine code_refs**
    If the files this chunk created or modified differ from the spec's `code_refs`, run `doc-tools.sh set-code-refs {spec-path} --refs <csv>` — literal paths, replacing the best-effort estimates from `spec-generate`. Never hand-edit the index.
    - [ ] **Step 4: Update index**
-   Run `doc-tools.sh update-index {spec-path}` once you have read the spec against its code — it records that code's content as the spec's new baseline (a baseline reset, never a verification).
+   Run `doc-tools.sh update-index {spec-path}` once you have read the spec against its code — it records that code's content as the spec's new baseline (a baseline reset, never a verification); when it reports moved refs and the spec's text did not change, `doc-tools.sh update-index {spec-path} --unchanged-because "<what you checked>"`.
    ```
 2b. **Claims gate injection** (claims-enabled projects only) — in each chunk, **before** its `Task N+1`, insert the chunk's claims gate, so the Implementation Notes `Task N+1` writes cite the gate's verdicts. The injector resolves the placeholders at inject time: `{C}` is the chunk's number (`## Chunk {C}:`; in a plan without chunk headings, the chunk's position, counting from 1), `{plan-path}` is this invocation's `--plan=` argument, and `{plan-stem}` is the plan's file name without its extension. Inject these only when `docs/spec-claims/` exists; otherwise the plan is unchanged.
    ````markdown

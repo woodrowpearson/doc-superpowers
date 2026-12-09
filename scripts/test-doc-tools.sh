@@ -513,7 +513,8 @@ test_update_index_preserves_build_commit() {
   orig_build_commit=$(jq -r '.build_commit' docs/.doc-index.json)
   echo "console.log('changed')" > src/index.js
   git add -A && git commit -m "change code" --quiet
-  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/architecture.md --unchanged-because "fixture: read against the change, still true" \
+    >/dev/null 2>&1
   local new_build_commit
   new_build_commit=$(jq -r '.build_commit' docs/.doc-index.json)
   assert_eq "$orig_build_commit" "$new_build_commit" "build_commit unchanged"
@@ -1461,6 +1462,1060 @@ test_status_stale_includes_code_refs_changed() {
   teardown
 }
 
+# --- attested: the validity rule and its readers --------------------------
+# The fixture: docs/architecture.md on refs src/ and lib/, src/ moved and
+# committed after build-index, and the entry written by hand as an attested
+# stamp would leave it: code_oids the current ids, last_verified and the
+# object's at equal, the object's content_hash the entry's, its one ref src/.
+# _ATT_SRC / _ATT_LIB hold the ids. Leaves the cwd in the fixture (teardown).
+_att_fixture() {
+  setup
+  mkdir -p lib
+  echo "module.exports = 1" > lib/a.js
+  git add -A && git commit -m "lib" --quiet
+  echo "docs/architecture.md:src/,lib/:architecture" | "$DOC_TOOLS" build-index >/dev/null
+  echo "console.log('moved')" > src/index.js
+  git add -A && git commit -m "move code" --quiet
+  _ATT_SRC=$(git rev-parse HEAD:src/)
+  _ATT_LIB=$(git rev-parse HEAD:lib/)
+  _att_write '.code_oids = {"src/": $s, "lib/": $l}
+    | .last_verified = "2026-12-08T10:00:00Z"
+    | .attested = {reason: "r", at: "2026-12-08T10:00:00Z", content_hash: .content_hash,
+                   refs: {"src/": {from: "x", to: $s}}}'
+}
+
+# _att_write <filter> [jq args…]: apply <filter> to the fixture's entry, with
+# $s / $l bound to the current ids of src/ and lib/.
+_att_write() {
+  local filter="$1" tmp="docs/.doc-index.json.tmp"
+  shift
+  jq --arg s "$_ATT_SRC" --arg l "$_ATT_LIB" "$@" \
+    ".docs[\"docs/architecture.md\"] |= ($filter)" docs/.doc-index.json > "$tmp"
+  mv "$tmp" docs/.doc-index.json
+}
+
+# _att_assert_inert <label>: check-freshness shows no attested for the doc,
+# counts none, and the doc's status is <status> (default current).
+_att_assert_inert() {
+  local label="$1" status="${2:-current}" out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/architecture.md"].status' "$status" "$label: status $status"
+  assert_json_field "$out" '.docs["docs/architecture.md"] | has("attested")' "false" "$label: no attested shown"
+  assert_json_field "$out" '.summary.attested' "0" "$label: summary.attested 0"
+}
+
+test_check_freshness_attested_in_force() {
+  echo "test: check-freshness shows an attested in force on a current doc, counted in summary.attested"
+  _att_fixture
+  local out k='.docs["docs/architecture.md"]'
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" "$k.status" "current" "status stays current"
+  assert_json_field "$out" "$k.attested.reason" "r" "attested.reason"
+  assert_json_field "$out" "$k.attested.at" "2026-12-08T10:00:00Z" "attested.at"
+  assert_json_field "$out" "$k.attested.refs | tojson" "[{\"ref\":\"src/\",\"from\":\"x\",\"to\":\"$_ATT_SRC\"}]" \
+    "attested.refs as [{ref, from, to}]"
+  assert_json_field "$out" "$k.attested | keys | tojson" '["at","reason","refs"]' "the view holds reason, at, refs only"
+  assert_json_field "$out" '.summary.attested' "1" "summary.attested 1"
+  assert_json_field "$out" '.summary.current' "1" "summary.current 1 (the attested doc counted once)"
+  assert_json_field "$out" '.summary.stale' "0" "summary.stale 0"
+
+  # Without the object the counts read the same: attested adds no status.
+  _att_write 'del(.attested)'
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.summary.current' "1" "summary.current unchanged without the object"
+  assert_json_field "$out" '.summary.attested' "0" "summary.attested 0 without the object"
+  teardown
+
+  # at later than last_verified (doc-index-resolve keeps the older
+  # last_verified): still in force.
+  _att_fixture
+  _att_write '.last_verified = "2026-12-08T09:00:00Z"'
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" "$k.attested.reason" "r" "at later than last_verified: in force"
+  assert_json_field "$out" '.summary.attested' "1" "at later than last_verified: counted"
+  teardown
+
+  # No last_verified at all: rule 4 holds.
+  _att_fixture
+  _att_write 'del(.last_verified)'
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" "$k.attested.reason" "r" "no last_verified: in force"
+  teardown
+
+  # refs listed by ref, whatever order the object holds them in; a ref no
+  # longer in code_oids does not make the object inert while another holds.
+  _att_fixture
+  _att_write '.attested.refs = {"src/": {from: "x", to: $s}, "lib/": {from: null, to: $l}, "gone/": {from: "a", to: "b"}}'
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" "$k.attested.refs | map(.ref) | join(\",\")" "lib/,src/" \
+    "refs sorted by ref; gone/, no longer in code_oids, is not shown"
+  assert_json_field "$out" "$k.attested.refs[0].from" "null" "a from of null stays null"
+  teardown
+
+  # A reason is never shown for a ref the doc no longer tracks: after
+  # set-code-refs drops lib/, the object (attested on src/ and lib/) lists
+  # src/ alone.
+  _att_fixture
+  _att_write '.attested.refs = {"src/": {from: "x", to: $s}, "lib/": {from: null, to: $l}}'
+  "$DOC_TOOLS" set-code-refs docs/architecture.md --refs src/ >/dev/null 2>&1
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" "$k.attested.refs | map(.ref) | join(\",\")" "src/" "a dropped ref is not shown"
+  out=$("$DOC_TOOLS" status docs/architecture.md)
+  assert_json_field "$out" ".attested.refs | map(.ref) | join(\",\")" "src/" "status: a dropped ref is not shown"
+  teardown
+}
+
+test_check_freshness_attested_on_legacy_entry() {
+  echo "test: check-freshness: an attested on a legacy entry (no code_oids) is inert (rule 3 finds no ref)"
+  _att_fixture
+  _att_write 'del(.code_oids)'
+  _att_assert_inert "legacy entry" stale
+  teardown
+}
+
+test_check_freshness_attested_inert_cases() {
+  echo "test: check-freshness ignores an attested that is not in force (rules 1-4), on stale and on record docs"
+  local spec label filter
+  for spec in \
+    'rule 2: content_hash differs|.attested.content_hash = "sha256:0000"' \
+    'rule 3: to differs|.attested.refs["src/"].to = "0000000000000000000000000000000000000000"' \
+    'rule 3: no ref key in code_oids|.attested.refs = {"gone/": {from: "x", to: $s}}' \
+    'rule 4: at before last_verified|.attested.at = "2026-12-08T09:00:00Z"' \
+    'rule 4: at not a string|.attested.at = null' \
+    'rule 1: empty reason|.attested.reason = ""' \
+    'rule 1: reason not a string|.attested.reason = 1' \
+    'rule 1: refs not an object|.attested.refs = [{"src/": {from: "x", to: $s}}]' \
+    'rule 1: not an object|.attested = "yes"' \
+    'rule 3: a ref value not an object|.attested.refs["src/"] = $s'; do
+    label="${spec%%|*}" filter="${spec#*|}"
+    _att_fixture
+    _att_write "$filter"
+    _att_assert_inert "$label"
+    teardown
+  done
+
+  # A stale doc never shows it, even with an object that is in force.
+  _att_fixture
+  echo "console.log('moved again')" > src/index.js
+  git add -A && git commit -m "move again" --quiet
+  _att_assert_inert "stale doc" stale
+  teardown
+
+  # Nor does a record doc.
+  _att_fixture
+  _att_write '.doc_type = "plan"'
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/architecture.md"].record' "true" "record doc: reported as a record"
+  _att_assert_inert "record doc"
+  teardown
+}
+
+test_status_attested() {
+  echo "test: status shows an attested in force, and not an inert one"
+  _att_fixture
+  local out
+  out=$("$DOC_TOOLS" status docs/architecture.md)
+  assert_json_field "$out" '.status' "current" "status current"
+  assert_json_field "$out" '.attested.reason' "r" "attested.reason"
+  assert_json_field "$out" '.attested.refs[0].to' "$_ATT_SRC" "attested.refs[0].to"
+  _att_write '.attested.reason = ""'
+  out=$("$DOC_TOOLS" status docs/architecture.md)
+  assert_json_field "$out" 'has("attested")' "false" "inert: not shown"
+  teardown
+}
+
+# --- the attested verb -----------------------------------------------------
+# _avb_index <docs program>: write docs/.doc-index.json as {docs: <program>},
+# built from invented ids. In the program: e(h; oids; lv) is a plain entry;
+# ae(reason; lv) an entry on src/ (id o2, hash sha256:aa) whose attested is in
+# force (at = lv, src/ moved from o1 to o2); t1 < t2 are timestamps.
+_AVB_DEFS='
+  def o1: "1111111111111111111111111111111111111111";
+  def o2: "2222222222222222222222222222222222222222";
+  def l1: "3333333333333333333333333333333333333333";
+  def t1: "2026-12-01T10:00:00Z";
+  def t2: "2026-12-05T10:00:00Z";
+  def e($h; $o; $lv): {content_hash: $h, code_refs: ($o | keys), code_oids: $o,
+                       doc_type: "architecture", last_verified: $lv};
+  def ae($r; $lv): e("sha256:aa"; {"src/": o2}; $lv)
+    + {attested: {reason: $r, at: $lv, content_hash: "sha256:aa",
+                  refs: {"src/": {from: o1, to: o2}}}};'
+_avb_index() {
+  jq -n "$_AVB_DEFS {version: 3, docs: ($1)}" > docs/.doc-index.json
+}
+
+# _avb_range <base docs> <head docs>: commit the base index on main and the
+# head index on branch topic (checked out).
+_avb_range() {
+  _avb_index "$1"
+  git add -A && git commit -m "base index" --quiet
+  git checkout -q -b topic
+  _avb_index "$2"
+  git add -A && git commit -m "head index" --quiet
+}
+
+test_attested_lists_in_force() {
+  echo "test: attested with no option lists the working index's attested entries in force, sorted by doc"
+  setup
+  _avb_index '{
+    "docs/z.md": ae("rz"; t1),
+    "docs/a.md": ae("ra"; t1),
+    "docs/inert.md": (ae("ri"; t1) | .attested.reason = ""),
+    "docs/plan.md": (ae("rp"; t1) | .doc_type = "plan"),
+    "docs/archive/old.md": ae("ro"; t1),
+    "docs/dep.md": (ae("rd"; t1) | .status = "deprecated"),
+    "docs/plain.md": e("sha256:aa"; {"src/": o2}; t1)}'
+  local out rc=0 o1=1111111111111111111111111111111111111111 o2=2222222222222222222222222222222222222222
+  out=$("$DOC_TOOLS" attested 2>&1) || rc=$?
+  assert_eq "0" "$rc" "exit 0"
+  assert_json_field "$out" '.range' "null" "range null without --range"
+  assert_json_field "$out" '.count' "2" "count 2: inert, record, archived, deprecated and plain entries not listed"
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/a.md,docs/z.md" "sorted by doc"
+  assert_json_field "$out" '.attested[0] | tojson' \
+    "{\"doc\":\"docs/a.md\",\"doc_type\":\"architecture\",\"reason\":\"ra\",\"at\":\"2026-12-01T10:00:00Z\",\"refs\":[{\"ref\":\"src/\",\"from\":\"$o1\",\"to\":\"$o2\"}]}" \
+    "each item: doc, doc_type, reason, at, refs as [{ref, from, to}]"
+  assert_json_field "$out" '.unexplained_count' "0" "unexplained_count 0 without --range"
+  assert_json_field "$out" '.unexplained | tojson' "[]" "unexplained [] without --range"
+
+  _avb_index '{"docs/plain.md": e("sha256:aa"; {"src/": o2}; t1)}'
+  rc=0
+  out=$("$DOC_TOOLS" attested 2>&1) || rc=$?
+  assert_eq "0" "$rc" "none attested: still exit 0"
+  assert_json_field "$out" '.count' "0" "none attested: count 0"
+
+  rc=0
+  "$DOC_TOOLS" attested docs/plain.md >/dev/null 2>&1 || rc=$?
+  assert_eq "2" "$rc" "a positional argument is a usage error"
+  teardown
+}
+
+test_attested_tree() {
+  echo "test: attested --tree reads the tree's index, not the working copy's"
+  setup
+  _avb_index '{"docs/a.md": ae("ra"; t1)}'
+  git add -A && git commit -m "index" --quiet
+  _avb_index '{"docs/b.md": ae("rb"; t1)}'
+  local out rc=0
+  out=$("$DOC_TOOLS" attested --tree HEAD 2>&1) || rc=$?
+  assert_eq "0" "$rc" "--tree: exit 0"
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/a.md" "--tree HEAD: the committed index"
+  assert_json_field "$out" '.range' "null" "--tree: range null"
+  out=$("$DOC_TOOLS" attested 2>&1)
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/b.md" "no option: the working copy's index"
+  rc=0
+  "$DOC_TOOLS" attested --tree no-such-ref >/dev/null 2>&1 || rc=$?
+  assert_eq "1" "$rc" "--tree naming no tree: exit 1"
+
+  # A tree without the index is an error, as a --range head without it is:
+  # never the working copy's stamps under the tree's name.
+  local empty lines
+  empty=$(git hash-object -t tree /dev/null)
+  rc=0
+  out=$("$DOC_TOOLS" attested --tree "$empty" 2>&1) || rc=$?
+  assert_eq "1" "$rc" "--tree without the index: exit 1"
+  lines=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+  assert_eq "1" "$lines" "--tree without the index: one line"
+  assert_contains "$out" "holds no docs/.doc-index.json" "…saying the tree holds no index"
+  assert_not_contains "$out" "docs/b.md" "…and listing nothing from the working copy"
+  teardown
+}
+
+test_attested_range_edges() {
+  echo "test: attested --range: base == head lists nothing; a doc deleted in the range is not listed; a bad merge-base index exits 1"
+  setup
+  _avb_index '{"docs/a.md": ae("ra"; t1)}'
+  git add -A && git commit -m "index" --quiet
+  local out rc lines
+  rc=0
+  out=$("$DOC_TOOLS" attested --range HEAD...HEAD 2>&1) || rc=$?
+  assert_eq "0" "$rc" "base == head: exit 0"
+  assert_json_field "$out" '.count' "0" "base == head: nothing attested"
+  assert_json_field "$out" '.attested | tojson' "[]" "base == head: attested []"
+  assert_json_field "$out" '.unexplained | tojson' "[]" "base == head: unexplained []"
+  teardown
+
+  setup
+  _avb_range '{
+    "docs/gone.md": ae("rg"; t1),
+    "docs/hand.md": e("sha256:aa"; {"src/": o1}; t1)}' '{
+    "docs/hand.md": e("sha256:aa"; {"src/": o1}; t1)}'
+  rc=0
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1) || rc=$?
+  assert_eq "0" "$rc" "doc deleted in the range: exit 0"
+  assert_json_field "$out" '.attested | tojson' "[]" "doc deleted in the range: not attested"
+  assert_json_field "$out" '.unexplained | tojson' "[]" "doc deleted in the range: not unexplained"
+  teardown
+
+  setup
+  printf '{"docs": []}\n' > docs/.doc-index.json
+  git add -A && git commit -m "bad base index" --quiet
+  git checkout -q -b topic
+  _avb_index '{"docs/a.md": ae("ra"; t1)}'
+  git add -A && git commit -m "head index" --quiet
+  rc=0
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1) || rc=$?
+  assert_eq "1" "$rc" "merge-base index of the wrong shape: exit 1"
+  lines=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+  assert_eq "1" "$lines" "merge-base index of the wrong shape: one line"
+  assert_contains "$out" "not a valid doc-index" "…saying the index is not valid"
+  teardown
+}
+
+test_attested_range_new_changed_unchanged() {
+  echo "test: attested --range lists an attestation new or changed in the range (reason, content_hash, refs; not at)"
+  setup
+  _avb_range '{
+    "docs/new.md": e("sha256:aa"; {"src/": o2}; t1),
+    "docs/same.md": ae("rs"; t1),
+    "docs/reason.md": ae("old reason"; t1),
+    "docs/at.md": ae("ra"; t1),
+    "docs/refs.md": ae("rr"; t1),
+    "docs/wasinert.md": (ae("rw"; t1) | .code_oids["src/"] = o1)}' '{
+    "docs/new.md": ae("rn"; t2),
+    "docs/same.md": ae("rs"; t1),
+    "docs/reason.md": ae("new reason"; t2),
+    "docs/at.md": ae("ra"; t2),
+    "docs/refs.md": (ae("rr"; t1) | .attested.refs["src/"].from = l1),
+    "docs/wasinert.md": ae("rw"; t1)}'
+  local out rc=0
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1) || rc=$?
+  assert_eq "0" "$rc" "exit 0"
+  assert_json_field "$out" '.range' "main...topic" "range echoed"
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' \
+    "docs/new.md,docs/reason.md,docs/refs.md,docs/wasinert.md" \
+    "new, reason changed, refs changed and inert-at-base listed; same object and at-only change not"
+  assert_json_field "$out" '.count' "4" "count 4"
+  assert_json_field "$out" '.attested[1].reason' "new reason" "the head's reason"
+  assert_json_field "$out" '.unexplained_count' "0" "no unexplained stamp"
+  teardown
+}
+
+test_attested_range_inert_at_head() {
+  echo "test: attested --range never lists an object not in force at the head, nor a record doc's"
+  setup
+  _avb_range '{
+    "docs/x.md": e("sha256:aa"; {"src/": o1}; t1),
+    "docs/rec.md": (e("sha256:aa"; {"src/": o1}; t1) | .doc_type = "plan")}' '{
+    "docs/x.md": (ae("rx"; t2) | .attested.at = t1),
+    "docs/rec.md": (ae("rp"; t2) | .doc_type = "plan")}'
+  local out
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1)
+  assert_json_field "$out" '.count' "0" "inert (at before last_verified) and record: not listed"
+  assert_json_field "$out" '.unexplained | map(.doc) | join(",")' "docs/x.md" \
+    "the inert object explains nothing: x is an unexplained stamp; the record is not"
+  teardown
+}
+
+test_attested_range_renamed_doc() {
+  echo "test: attested --range lists a doc renamed in the range as new"
+  setup
+  _avb_range '{"docs/old.md": ae("rr"; t1)}' '{"docs/new.md": ae("rr"; t1)}'
+  local out
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1)
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/new.md" "the new key is listed"
+  assert_json_field "$out" '.unexplained_count' "0" "a key not in both is never unexplained"
+  teardown
+}
+
+test_attested_range_unexplained() {
+  echo "test: attested --range lists a hand stamp of a moved, unedited doc as unexplained, with its changed refs"
+  setup
+  _avb_range '{
+    "docs/hand.md": e("sha256:aa"; {"src/": o1, "lib/": l1, "old/": l1}; t1),
+    "docs/edited.md": e("sha256:aa"; {"src/": o1}; t1),
+    "docs/attested.md": e("sha256:aa"; {"src/": o1}; t1),
+    "docs/still.md": e("sha256:aa"; {"src/": o2}; t1),
+    "docs/unstamped.md": e("sha256:aa"; {"src/": o1}; t1),
+    "docs/rec.md": (e("sha256:aa"; {"src/": o1}; t1) | .doc_type = "plan"),
+    "docs/archive/a.md": e("sha256:aa"; {"src/": o1}; t1),
+    "docs/dep.md": (e("sha256:aa"; {"src/": o1}; t1) | .status = "deprecated"),
+    "docs/kept.md": ae("rk"; t1)}' '{
+    "docs/hand.md": e("sha256:aa"; {"src/": o2, "lib/": l1, "new/": o1}; t2),
+    "docs/edited.md": e("sha256:bb"; {"src/": o2}; t2),
+    "docs/attested.md": ae("ra"; t2),
+    "docs/still.md": e("sha256:aa"; {"src/": o2}; t2),
+    "docs/unstamped.md": e("sha256:aa"; {"src/": o2}; t1),
+    "docs/rec.md": (e("sha256:aa"; {"src/": o2}; t2) | .doc_type = "plan"),
+    "docs/archive/a.md": e("sha256:aa"; {"src/": o2}; t2),
+    "docs/dep.md": (e("sha256:aa"; {"src/": o2}; t2) | .status = "deprecated"),
+    "docs/kept.md": (ae("rk"; t1) | .code_oids["lib/"] = l1 | .last_verified = t2)}'
+  local out o1=1111111111111111111111111111111111111111 o2=2222222222222222222222222222222222222222 \
+    l1=3333333333333333333333333333333333333333
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1)
+  assert_json_field "$out" '.unexplained | map(.doc) | join(",")' "docs/hand.md,docs/kept.md" \
+    "hand-stamped and an old attestation that no longer explains: unexplained; edited, attested, nothing moved, not re-stamped, record, archived, deprecated: not"
+  assert_json_field "$out" '.unexplained_count' "2" "unexplained_count 2"
+  assert_json_field "$out" '.unexplained[0] | tojson' \
+    "{\"doc\":\"docs/hand.md\",\"doc_type\":\"architecture\",\"last_verified\":\"2026-12-05T10:00:00Z\",\"refs\":[{\"ref\":\"new/\",\"from\":null,\"to\":\"$o1\"},{\"ref\":\"src/\",\"from\":\"$o1\",\"to\":\"$o2\"}]}" \
+    "each item: doc, doc_type, last_verified, the moved refs sorted (an added id no dropped ref had, a changed id; the dropped old/ never)"
+  assert_json_field "$out" '.unexplained[1].refs | tojson' "[{\"ref\":\"lib/\",\"from\":null,\"to\":\"$l1\"}]" \
+    "kept: only the ref that changed"
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/attested.md" "the attested stamp is listed as attested"
+  teardown
+}
+
+# A ref renamed (move-entry: key changed, id kept) or dropped (set-code-refs)
+# moves no content, so a plain re-verify of the citing doc needs no reason and
+# is never an unexplained stamp. A renamed ref whose content also changed is.
+test_attested_range_rename_and_drop_not_unexplained() {
+  echo "test: attested --range: a plain re-verify after move-entry or set-code-refs dropping a ref is not unexplained; a real move is"
+  setup
+  mkdir -p lib
+  echo "# B" > docs/b.md
+  echo "# C" > docs/c.md
+  echo "x" > lib/x.js
+  git add -A && git commit -m "add docs" --quiet
+  printf 'docs/architecture.md:src/:architecture\ndocs/b.md:docs/architecture.md,src/:architecture\ndocs/c.md:src/,lib/:architecture\n' \
+    | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  # An older last_verified at the base, so the re-verify below changes it.
+  jq '.docs |= map_values(.last_verified = "2026-12-01T10:00:00Z")' docs/.doc-index.json \
+    > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  git add -A && git commit -m "base index" --quiet
+  git checkout -q -b topic
+
+  # One: rename a cited doc, repoint, re-verify the citing doc plainly.
+  git mv docs/architecture.md docs/arch2.md
+  "$DOC_TOOLS" move-entry docs/architecture.md docs/arch2.md >/dev/null 2>&1
+  local rc=0
+  "$DOC_TOOLS" update-index docs/b.md >/dev/null 2>&1 || rc=$?
+  assert_eq "0" "$rc" "fixture: the plain re-verify after a rename needs no reason"
+  # Two: drop a ref, re-verify plainly.
+  "$DOC_TOOLS" set-code-refs docs/c.md --refs src/ >/dev/null 2>&1
+  rc=0
+  "$DOC_TOOLS" update-index docs/c.md >/dev/null 2>&1 || rc=$?
+  assert_eq "0" "$rc" "fixture: the plain re-verify after a drop needs no reason"
+  git add -A && git commit -m "rename, drop, re-verify" --quiet
+
+  local base_json head_json out
+  base_json=$(git show main:docs/.doc-index.json)
+  head_json=$(cat docs/.doc-index.json)
+  assert_eq "false" "$(jq -n --argjson b "$base_json" --argjson h "$head_json" \
+    '[$b.docs["docs/b.md"], $h.docs["docs/b.md"], $b.docs["docs/c.md"], $h.docs["docs/c.md"]]
+     | (.[0].last_verified == .[1].last_verified) or (.[0].code_oids == .[1].code_oids)
+       or (.[2].last_verified == .[3].last_verified) or (.[2].code_oids == .[3].code_oids)')" \
+    "fixture: both citing docs' last_verified and code_oids changed, their content_hash did not"
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1)
+  assert_json_field "$out" '.unexplained_count' "0" "renamed and dropped refs: no unexplained stamp"
+  assert_json_field "$out" '.count' "0" "…and nothing attested"
+  teardown
+
+  # Three (positive control): a renamed ref whose content also changed,
+  # re-stamped with no reason, is still listed, with that ref alone.
+  setup
+  _avb_range '{"docs/h.md": e("sha256:aa"; {"old/": o1, "src/": l1}; t1)}' \
+    '{"docs/h.md": e("sha256:aa"; {"new/": o2, "src/": l1}; t2)}'
+  local o2=2222222222222222222222222222222222222222
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1)
+  assert_json_field "$out" '.unexplained | map(.doc) | join(",")' "docs/h.md" "a real move with no reason: listed"
+  assert_json_field "$out" '.unexplained[0].refs | tojson' "[{\"ref\":\"new/\",\"from\":null,\"to\":\"$o2\"}]" \
+    "…with the moved ref only (not the dropped old/, not the unchanged src/)"
+  teardown
+}
+
+test_attested_range_errors() {
+  echo "test: attested --range: a bad range or a head without the index exits 1 with one line; misuse is a usage error"
+  setup
+  _avb_index '{"docs/a.md": ae("ra"; t1)}'
+  git add -A && git commit -m "index" --quiet
+  local out rc lines
+  rc=0
+  out=$("$DOC_TOOLS" attested --range no-such-ref...HEAD 2>&1) || rc=$?
+  assert_eq "1" "$rc" "unresolvable base: exit 1"
+  lines=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+  assert_eq "1" "$lines" "unresolvable base: one line"
+  assert_contains "$out" "no-such-ref" "…naming the revision"
+
+  rc=0
+  out=$("$DOC_TOOLS" attested --range HEAD...HEAD~1 2>&1) || rc=$?
+  assert_eq "1" "$rc" "head without the index: exit 1"
+  lines=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+  assert_eq "1" "$lines" "head without the index: one line"
+
+  rc=0
+  out=$("$DOC_TOOLS" attested --range HEAD~1...HEAD 2>&1) || rc=$?
+  assert_eq "0" "$rc" "base without the index: exit 0"
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/a.md" "base without the index: every head attestation is new"
+
+  printf '{"docs": []}\n' > docs/.doc-index.json
+  git add -A && git commit -m "bad index" --quiet
+  rc=0
+  out=$("$DOC_TOOLS" attested --range HEAD~1...HEAD 2>&1) || rc=$?
+  assert_eq "1" "$rc" "head index of the wrong shape: exit 1"
+  lines=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+  assert_eq "1" "$lines" "head index of the wrong shape: one line"
+
+  local bad
+  for bad in "HEAD..HEAD" "...HEAD" "HEAD..." "HEAD"; do
+    rc=0
+    "$DOC_TOOLS" attested --range "$bad" >/dev/null 2>&1 || rc=$?
+    assert_eq "2" "$rc" "--range '$bad' (not <a>...<b>): usage error"
+  done
+  rc=0
+  "$DOC_TOOLS" attested --range HEAD...HEAD --tree HEAD >/dev/null 2>&1 || rc=$?
+  assert_eq "2" "$rc" "--range with --tree: usage error"
+  teardown
+}
+
+test_attested_older_writer_paths() {
+  echo "test: an older writer's stamps over an entry carrying attested leave it inert; build-index --force drops it"
+  local has='.docs["docs/architecture.md"] | has("attested")' h
+
+  # Re-stamp after a real edit: the hash moves (rule 2).
+  _att_fixture
+  echo "# Architecture, edited" > docs/architecture.md
+  h="sha256:$(_i4_sha docs/architecture.md)"
+  _att_write '.content_hash = $h | .last_verified = "2026-12-08T11:00:00Z"' --arg h "$h"
+  assert_json_field "$(cat docs/.doc-index.json)" "$has" "true" "edit: the older writer kept the field"
+  _att_assert_inert "edit re-stamp"
+  teardown
+
+  # Re-stamp over newly moved code: the attested ref's id moves (rule 3).
+  _att_fixture
+  echo "console.log('moved again')" > src/index.js
+  git add -A && git commit -m "move again" --quiet
+  _ATT_SRC=$(git rev-parse HEAD:src/)
+  _att_write '.code_oids["src/"] = $s | .last_verified = "2026-12-08T11:00:00Z"'
+  _att_assert_inert "moved-code re-stamp"
+  teardown
+
+  # Re-stamp after another ref moved: rules 2 and 3 hold, rule 4 does not.
+  _att_fixture
+  echo "module.exports = 2" > lib/a.js
+  git add -A && git commit -m "move lib" --quiet
+  _ATT_LIB=$(git rev-parse HEAD:lib/)
+  _att_write '.code_oids["lib/"] = $l | .last_verified = "2026-12-08T11:00:00Z"'
+  _att_assert_inert "other-ref re-stamp"
+  teardown
+
+  # Re-stamp with nothing moved: last_verified passes at (rule 4).
+  _att_fixture
+  _att_write '.last_verified = "2026-12-08T11:00:00Z"'
+  _att_assert_inert "nothing-moved re-stamp"
+  teardown
+
+  # build-index --force re-records the entry without it.
+  _att_fixture
+  echo "docs/architecture.md:src/,lib/:architecture" | "$DOC_TOOLS" build-index --force >/dev/null 2>&1
+  assert_json_field "$(cat docs/.doc-index.json)" "$has" "false" "build-index --force drops the field"
+  teardown
+}
+
+# --- update-index: an unedited doc whose code moved needs a reason ----------
+# The fixture: docs/architecture.md on src/, indexed, then src/ moved and
+# committed with the doc untouched ("moved, unedited"). _UA_OLD / _UA_NEW hold
+# src/'s id before and after. Leaves the cwd in the fixture (teardown).
+_ua_fixture() {
+  setup
+  echo "docs/architecture.md:src/:architecture" | "$DOC_TOOLS" build-index >/dev/null
+  _UA_OLD=$(git rev-parse HEAD:src/)
+  echo "console.log('moved')" > src/index.js
+  git add -A && git commit -m "move code" --quiet
+  _UA_NEW=$(git rev-parse HEAD:src/)
+}
+
+# _ua_run <args…>: update-index <args…>; its exit code in _UA_RC, stdout and
+# stderr together in _UA_OUT.
+_ua_run() {
+  _UA_RC=0
+  _UA_OUT=$("$DOC_TOOLS" update-index "$@" 2>&1) || _UA_RC=$?
+}
+
+# _ua_entry [doc]: the doc's entry (default docs/architecture.md) as JSON.
+_ua_entry() {
+  jq -c --arg k "${1:-docs/architecture.md}" '.docs[$k]' docs/.doc-index.json
+}
+
+# _ua_backdate [doc]: move the entry's last_verified (and its attested.at)
+# back a day, so a re-stamp this second is a real write.
+_ua_backdate() {
+  local tmp="docs/.doc-index.json.tmp"
+  jq --arg k "${1:-docs/architecture.md}" '.docs[$k] |= (.last_verified = "2026-01-01T00:00:00Z"
+      | if .attested then .attested.at = "2026-01-01T00:00:00Z" else . end)' docs/.doc-index.json > "$tmp"
+  mv "$tmp" docs/.doc-index.json
+}
+
+test_update_index_moved_unedited_needs_reason() {
+  echo "test: update-index skips an unedited doc whose code moved, naming the refs and --unchanged-because (exit 1)"
+  _ua_fixture
+  local before
+  before=$(_ua_entry)
+  _ua_run docs/architecture.md
+  assert_eq "1" "$_UA_RC" "exits 1"
+  assert_contains "$_UA_OUT" "docs/architecture.md" "names the doc"
+  assert_contains "$_UA_OUT" "src/" "names the moved ref"
+  assert_contains "$_UA_OUT" "--unchanged-because" "names --unchanged-because"
+  assert_contains "$_UA_OUT" "edit the doc" "names the other way on: edit the doc"
+  assert_eq "$before" "$(_ua_entry)" "the entry is unchanged (last_verified, code_oids)"
+  assert_json_field "$(_ua_entry)" '.code_oids["src/"]' "$_UA_OLD" "code_oids still the old id"
+  assert_json_field "$("$DOC_TOOLS" check-freshness)" '.docs["docs/architecture.md"].status' "stale" "still stale"
+  teardown
+}
+
+test_update_index_attests_with_reason() {
+  echo "test: update-index --unchanged-because writes attested (normalized reason, at, content_hash, moved refs)"
+  _ua_fixture
+  _ua_run docs/architecture.md --unchanged-because $'  still\ntrue  '
+  assert_eq "0" "$_UA_RC" "exits 0 ($_UA_OUT)"
+  local e
+  e=$(_ua_entry)
+  assert_json_field "$e" '.attested.reason' "still true" "reason trimmed, newline a space"
+  assert_json_field "$e" '.attested.at == .last_verified' "true" "at is the stamp's last_verified"
+  assert_json_field "$e" '.last_verified != null' "true" "last_verified stamped"
+  assert_json_field "$e" '.attested.content_hash == .content_hash' "true" "content_hash the entry's"
+  assert_json_field "$e" '.attested.refs["src/"].from' "$_UA_OLD" "refs[src/].from the old id"
+  assert_json_field "$e" '.attested.refs["src/"].to' "$_UA_NEW" "refs[src/].to the new id"
+  assert_json_field "$e" '.attested.refs | keys | tojson' '["src/"]' "only the moved ref"
+  assert_json_field "$e" '.attested | keys | tojson' '["at","content_hash","reason","refs"]' "the object's fields"
+  assert_json_field "$e" '.code_oids["src/"]' "$_UA_NEW" "code_oids re-baselined"
+  assert_contains "$_UA_OUT" "Attested 1 entry" "reports the Attested group"
+  assert_contains "$_UA_OUT" "still true" "the report gives the reason"
+  assert_not_contains "$_UA_OUT" "Refreshed 1" "an attested doc is not also listed as Refreshed"
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/architecture.md"].status' "current" "check-freshness: current"
+  assert_json_field "$out" '.docs["docs/architecture.md"].attested.reason' "still true" "check-freshness shows it"
+  assert_json_field "$out" '.summary.attested' "1" "summary.attested 1"
+  # A reason given in --opt=value form is the same option.
+  echo "console.log('moved again')" > src/index.js
+  git add -A && git commit -m "move again" --quiet
+  _ua_run --unchanged-because="second" docs/architecture.md
+  assert_eq "0" "$_UA_RC" "--unchanged-because=<reason>: exits 0"
+  assert_json_field "$(_ua_entry)" '.attested.reason' "second" "a new attested replaces the earlier one"
+  assert_json_field "$(_ua_entry)" '.attested.refs["src/"].from' "$_UA_NEW" "its from is the previous baseline"
+  teardown
+}
+
+test_update_index_edit_drops_attested() {
+  echo "test: update-index after an edit re-baselines with no reason and drops attested"
+  _ua_fixture
+  _ua_run docs/architecture.md --unchanged-because "still true"
+  echo "console.log('moved again')" > src/index.js
+  git add -A && git commit -m "move again" --quiet
+  echo "# Architecture, rewritten" > docs/architecture.md
+  _ua_run docs/architecture.md
+  assert_eq "0" "$_UA_RC" "exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry)" 'has("attested")' "false" "attested dropped"
+  assert_contains "$_UA_OUT" "Refreshed 1 entry" "reported Refreshed"
+  assert_json_field "$("$DOC_TOOLS" check-freshness)" '.docs["docs/architecture.md"].status' "current" "current"
+  teardown
+}
+
+test_update_index_reverify_keeps_and_refreshes_at() {
+  echo "test: update-index with nothing moved keeps an attested in force and moves its at to the new last_verified"
+  _ua_fixture
+  _ua_run docs/architecture.md --unchanged-because "still true"
+  _ua_backdate
+  _ua_run docs/architecture.md
+  assert_eq "0" "$_UA_RC" "exits 0 ($_UA_OUT)"
+  local e
+  e=$(_ua_entry)
+  assert_json_field "$e" '.attested.reason' "still true" "kept"
+  assert_json_field "$e" '.last_verified != "2026-01-01T00:00:00Z"' "true" "last_verified stamped"
+  assert_json_field "$e" '.attested.at == .last_verified' "true" "at refreshed to the new last_verified"
+  assert_json_field "$e" '.attested.refs["src/"].from' "$_UA_OLD" "refs kept"
+  assert_contains "$_UA_OUT" "Re-verified 1 entry" "reported Re-verified (at follows last_verified)"
+  assert_json_field "$("$DOC_TOOLS" check-freshness)" '.summary.attested' "1" "still shown"
+  teardown
+}
+
+test_update_index_same_second_rerun_is_unchanged() {
+  echo "test: update-index re-run with a reason in the same second writes nothing and reports Unchanged, not Attested"
+  _ua_fixture
+  # A `date` that answers iso_now with one fixed second, so both runs share it
+  # (any other call goes to the real date).
+  local shim real
+  shim=$(harness_mktemp_d date-shim)
+  real=$(command -v date)
+  printf '#!/bin/sh\nif [ "$1" = "-u" ] && [ "$2" = "+%%Y-%%m-%%dT%%H:%%M:%%SZ" ]; then echo 2026-06-01T12:00:00Z; exit 0; fi\nexec "%s" "$@"\n' \
+    "$real" > "$shim/date"
+  chmod +x "$shim/date"
+  _UA_RC=0
+  _UA_OUT=$(PATH="$shim:$PATH" "$DOC_TOOLS" update-index docs/architecture.md --unchanged-because "r" 2>&1) || _UA_RC=$?
+  assert_eq "0" "$_UA_RC" "first run: exits 0 ($_UA_OUT)"
+  assert_contains "$_UA_OUT" "Attested 1 entry" "first run: Attested"
+  assert_json_field "$(_ua_entry)" '.attested.at' "2026-06-01T12:00:00Z" "precondition: the shim's second is stamped"
+  local before
+  before=$(cksum < docs/.doc-index.json)
+  _UA_RC=0
+  _UA_OUT=$(PATH="$shim:$PATH" "$DOC_TOOLS" update-index docs/architecture.md --unchanged-because "r" 2>&1) || _UA_RC=$?
+  assert_eq "0" "$_UA_RC" "re-run: exits 0 ($_UA_OUT)"
+  assert_eq "$before" "$(cksum < docs/.doc-index.json)" "re-run: the index is byte-identical"
+  assert_not_contains "$_UA_OUT" "Attested" "re-run: not reported as Attested"
+  assert_contains "$_UA_OUT" "Unchanged 1 entry" "re-run: reported as Unchanged"
+  teardown
+}
+
+test_update_index_drops_inert() {
+  echo "test: update-index with nothing moved drops an inert attested"
+  _ua_fixture
+  _ua_run docs/architecture.md --unchanged-because "still true"
+  # Inert by rule 4: a later stamp that did not write it.
+  local tmp="docs/.doc-index.json.tmp"
+  jq '.docs["docs/architecture.md"].attested.at = "2026-01-01T00:00:00Z"' docs/.doc-index.json > "$tmp"
+  mv "$tmp" docs/.doc-index.json
+  _ua_run docs/architecture.md
+  assert_eq "0" "$_UA_RC" "exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry)" 'has("attested")' "false" "the inert object is dropped"
+  teardown
+}
+
+test_update_index_reason_ignored_when_not_needed() {
+  echo "test: update-index ignores a reason for a doc that needs none (edited, or nothing moved)"
+  _ua_fixture
+  echo "# Architecture, rewritten" > docs/architecture.md
+  _ua_run docs/architecture.md --unchanged-because "not needed"
+  assert_eq "0" "$_UA_RC" "edited: exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry)" 'has("attested")' "false" "edited: no attested"
+  assert_not_contains "$_UA_OUT" "Attested" "edited: no Attested group"
+  _ua_backdate
+  _ua_run docs/architecture.md --unchanged-because "not needed"
+  assert_eq "0" "$_UA_RC" "nothing moved: exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry)" 'has("attested")' "false" "nothing moved: no attested"
+  teardown
+}
+
+test_update_index_record_and_deprecated_need_no_reason() {
+  echo "test: update-index re-baselines a record or deprecated doc whose code moved with no reason, dropping attested"
+  local tmp="docs/.doc-index.json.tmp" t
+  for t in plan issue audit design-spec; do
+    _ua_fixture
+    "$DOC_TOOLS" set-doc-type docs/architecture.md "$t" >/dev/null 2>&1
+    jq '.docs["docs/architecture.md"].attested = {reason: "r", at: "2026-12-08T10:00:00Z", content_hash: "x", refs: {}}' \
+      docs/.doc-index.json > "$tmp"
+    mv "$tmp" docs/.doc-index.json
+    _ua_run docs/architecture.md
+    assert_eq "0" "$_UA_RC" "$t: exits 0 ($_UA_OUT)"
+    assert_json_field "$(_ua_entry)" '.code_oids["src/"]' "$_UA_NEW" "$t: re-baselined"
+    assert_json_field "$(_ua_entry)" 'has("attested")' "false" "$t: attested dropped"
+    teardown
+  done
+
+  # A key under docs/archive/ is a record whatever its type.
+  setup
+  mkdir -p docs/archive
+  echo "# Old" > docs/archive/old.md
+  git add -A && git commit -m "archive" --quiet
+  echo "docs/archive/old.md:src/:architecture" | "$DOC_TOOLS" build-index >/dev/null
+  echo "console.log('moved')" > src/index.js
+  git add -A && git commit -m "move code" --quiet
+  _ua_run docs/archive/old.md --unchanged-because "ignored"
+  assert_eq "0" "$_UA_RC" "archive: exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry docs/archive/old.md)" 'has("attested")' "false" "archive: no attested"
+  teardown
+
+  _ua_fixture
+  "$DOC_TOOLS" deprecate-entry docs/architecture.md >/dev/null 2>&1
+  _ua_run docs/architecture.md
+  assert_eq "0" "$_UA_RC" "deprecated: exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry)" '.code_oids["src/"]' "$_UA_NEW" "deprecated: re-baselined"
+  assert_json_field "$(_ua_entry)" '.status' "deprecated" "deprecated: stays deprecated"
+  teardown
+}
+
+test_update_index_mixed_batch() {
+  echo "test: update-index applies the docs that need no reason and skips the one that does (exit 1)"
+  setup
+  echo "# Other" > docs/other.md
+  git add -A && git commit -m "other" --quiet
+  printf '%s\n' "docs/architecture.md:src/:architecture" "docs/other.md:src/:architecture" \
+    | "$DOC_TOOLS" build-index >/dev/null
+  echo "console.log('moved')" > src/index.js
+  git add -A && git commit -m "move code" --quiet
+  echo "# Architecture, rewritten" > docs/architecture.md
+  _ua_run docs/architecture.md docs/other.md
+  assert_eq "1" "$_UA_RC" "exits 1"
+  assert_json_field "$(_ua_entry)" '.last_verified != null' "true" "the edited doc is re-baselined"
+  assert_json_field "$(_ua_entry docs/other.md)" '.last_verified' "null" "the unedited doc is not"
+  assert_contains "$_UA_OUT" "docs/other.md" "the skipped doc is named"
+  assert_contains "$_UA_OUT" "Refreshed 1 entry" "the edited doc is reported"
+  teardown
+}
+
+# _ua_many <n>: setup with docs/d1.md … docs/d<n>.md on src/, src/ moved.
+_ua_many() {
+  local n="$1" i=1
+  setup
+  while [ "$i" -le "$n" ]; do
+    echo "# Doc $i" > "docs/d$i.md"
+    echo "docs/d$i.md:src/:architecture"
+    i=$((i + 1))
+  done > "$TEST_DIR/.git/map.txt"
+  git add -A && git commit -m "docs" --quiet
+  "$DOC_TOOLS" build-index < "$TEST_DIR/.git/map.txt" >/dev/null
+  echo "console.log('moved')" > src/index.js
+  git add -A && git commit -m "move code" --quiet
+}
+
+test_update_index_batch_limit() {
+  echo "test: update-index attests at most 5 docs a run without --bulk-attest"
+  _ua_many 5
+  _ua_run docs/d1.md docs/d2.md docs/d3.md docs/d4.md docs/d5.md --unchanged-because "r"
+  assert_eq "0" "$_UA_RC" "5: exits 0 ($_UA_OUT)"
+  assert_eq "5" "$(jq '[.docs[] | select(.attested)] | length' docs/.doc-index.json)" "5: five objects"
+  teardown
+
+  _ua_many 6
+  local before
+  before=$(cksum < docs/.doc-index.json)
+  _ua_run docs/d1.md docs/d2.md docs/d3.md docs/d4.md docs/d5.md docs/d6.md --unchanged-because "r"
+  assert_eq "1" "$_UA_RC" "6: exits 1"
+  assert_eq "$before" "$(cksum < docs/.doc-index.json)" "6: the index is byte-identical"
+  assert_contains "$_UA_OUT" "--bulk-attest" "6: names --bulk-attest"
+  assert_contains "$_UA_OUT" "ERROR: update-index: 6 docs would get an attested stamp" "6: names the count"
+  _ua_run docs/d1.md docs/d2.md docs/d3.md docs/d4.md docs/d5.md docs/d6.md --unchanged-because "r" --bulk-attest
+  assert_eq "0" "$_UA_RC" "6 + --bulk-attest: exits 0 ($_UA_OUT)"
+  assert_eq "6" "$(jq '[.docs[] | select(.attested.reason == "r")] | length' docs/.doc-index.json)" \
+    "6 + --bulk-attest: six objects, one reason"
+  teardown
+}
+
+test_update_index_reason_usage_errors() {
+  echo "test: update-index: an empty, blank or over-long reason, or --bulk-attest alone, is a usage error; nothing written"
+  _ua_fixture
+  local before long spec
+  before=$(cksum < docs/.doc-index.json)
+  long=$(printf '%0501d' 0)
+  for spec in "empty|" "blank|   " $'controls|\t\n ' "501 chars|$long"; do
+    _ua_run docs/architecture.md --unchanged-because "${spec#*|}"
+    assert_eq "2" "$_UA_RC" "${spec%%|*}: usage exit code"
+    assert_contains "$_UA_OUT" "unchanged-because" "${spec%%|*}: names the option"
+    assert_eq "$before" "$(cksum < docs/.doc-index.json)" "${spec%%|*}: nothing written"
+  done
+  _ua_run docs/architecture.md --bulk-attest
+  assert_eq "2" "$_UA_RC" "--bulk-attest alone: usage exit code"
+  assert_contains "$_UA_OUT" "--bulk-attest" "--bulk-attest alone: named"
+  assert_eq "$before" "$(cksum < docs/.doc-index.json)" "--bulk-attest alone: nothing written"
+  # 500 characters after normalization is within the limit.
+  long=$(printf '%0500d' 0)
+  _ua_run docs/architecture.md --unchanged-because "   $long   "
+  assert_eq "0" "$_UA_RC" "500 chars after trimming: exits 0"
+  assert_eq "500" "$(jq '.docs["docs/architecture.md"].attested.reason | length' docs/.doc-index.json)" \
+    "500 chars kept"
+  teardown
+
+  # Runs of spaces collapse; tabs and other controls become spaces.
+  _ua_fixture
+  _ua_run docs/architecture.md --unchanged-because $'a  \t b\r\n\n c'
+  assert_json_field "$(_ua_entry)" '.attested.reason' "a b c" "controls and runs collapsed"
+  teardown
+}
+
+test_update_index_ci_gate() {
+  echo "test: update-index under CI skips an attested stamp unless DOC_SUPERPOWERS_ALLOW_ATTEST=1"
+  local var
+  for var in GITHUB_ACTIONS CI; do
+    _ua_fixture
+    _UA_RC=0
+    _UA_OUT=$(env "$var=true" "$DOC_TOOLS" update-index docs/architecture.md --unchanged-because "r" 2>&1) || _UA_RC=$?
+    assert_eq "1" "$_UA_RC" "$var=true: exits 1"
+    assert_contains "$_UA_OUT" "DOC_SUPERPOWERS_ALLOW_ATTEST" "$var=true: names the gate"
+    assert_contains "$_UA_OUT" "docs/architecture.md" "$var=true: names the doc"
+    assert_json_field "$(_ua_entry)" 'has("attested")' "false" "$var=true: no attested"
+    assert_json_field "$(_ua_entry)" '.last_verified' "null" "$var=true: not stamped"
+    _UA_RC=0
+    _UA_OUT=$(env "$var=true" DOC_SUPERPOWERS_ALLOW_ATTEST=1 "$DOC_TOOLS" update-index docs/architecture.md \
+      --unchanged-because "r" 2>&1) || _UA_RC=$?
+    assert_eq "0" "$_UA_RC" "$var=true + ALLOW: exits 0 ($_UA_OUT)"
+    assert_json_field "$(_ua_entry)" '.attested.reason' "r" "$var=true + ALLOW: attested"
+    teardown
+  done
+
+  # A doc that needs no reason is unaffected by the gate.
+  _ua_fixture
+  echo "# Architecture, rewritten" > docs/architecture.md
+  _UA_RC=0
+  _UA_OUT=$(env GITHUB_ACTIONS=true CI=true "$DOC_TOOLS" update-index docs/architecture.md 2>&1) || _UA_RC=$?
+  assert_eq "0" "$_UA_RC" "edited doc under the gate: exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry)" '.code_oids["src/"]' "$_UA_NEW" "edited doc under the gate: re-baselined"
+  teardown
+}
+
+test_update_index_uncommitted_code_moves() {
+  echo "test: update-index reads code moved in the working tree (not committed) as moved"
+  setup
+  echo "docs/architecture.md:src/:architecture" | "$DOC_TOOLS" build-index >/dev/null
+  git add -A && git commit -m "index" --quiet
+  echo "console.log('uncommitted')" > src/index.js
+  _ua_run docs/architecture.md
+  assert_eq "1" "$_UA_RC" "exits 1"
+  assert_contains "$_UA_OUT" "src/" "names the moved ref"
+  _ua_run docs/architecture.md --unchanged-because "r"
+  assert_eq "0" "$_UA_RC" "with a reason: exits 0"
+  assert_json_field "$(_ua_entry)" '.attested.refs["src/"].to == .code_oids["src/"]' "true" "to is the working tree's id"
+  teardown
+}
+
+# _racy_same_size_edit: make a same-size edit to src/index.js that git can see
+# only through its racily-clean recheck. The index entry's cached mtime, the
+# edited file's mtime and git's index file's mtime are all one second, set
+# with touch -t (no timing). core.checkStat=minimal makes git compare only the
+# whole-second mtime and the size, as it does for a file rewritten in the
+# second its ctime was cached in — the race's own condition, made
+# deterministic. Git re-reads such an entry only while the index it reads is
+# no newer than the entry, so a private copy of git's index must keep the
+# original's mtime.
+_racy_same_size_edit() {
+  git config core.checkStat minimal
+  touch -t 202601011200.00 src/index.js
+  git update-index --refresh >/dev/null
+  echo "console.log('HELLO')" > src/index.js
+  touch -t 202601011200.00 src/index.js "$(git rev-parse --git-path index)"
+}
+
+test_update_index_racy_same_size_edit() {
+  echo "test: update-index sees a same-size edit made in the second git's index was written (racy git)"
+  setup
+  echo "docs/architecture.md:src/:architecture" | "$DOC_TOOLS" build-index >/dev/null
+  git add -A && git commit -m "index" --quiet
+  local old
+  old=$(jq -r '.docs["docs/architecture.md"].code_oids["src/"]' docs/.doc-index.json)
+  _racy_same_size_edit
+  _ua_run docs/architecture.md
+  assert_eq "1" "$_UA_RC" "exits 1: the code moved and the doc was not edited ($_UA_OUT)"
+  assert_contains "$_UA_OUT" "--unchanged-because" "asks for a reason"
+  assert_json_field "$(_ua_entry)" '.code_oids["src/"]' "$old" "nothing written: code_oids still the committed id"
+  # check-freshness judges HEAD, which holds none of the edit: unaffected.
+  assert_json_field "$("$DOC_TOOLS" check-freshness)" '.docs["docs/architecture.md"].status' "current" \
+    "check-freshness (HEAD) still reads current"
+  _ua_run docs/architecture.md --unchanged-because "fixture: still true"
+  assert_eq "0" "$_UA_RC" "with a reason: exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry)" '.code_oids["src/"] != "'"$old"'"' "true" "records the edited content's id"
+  teardown
+}
+
+test_update_index_ref_with_space_and_comma() {
+  echo "test: update-index keeps a ref holding a space and a comma verbatim in attested.refs and the skip report"
+  setup
+  echo "x" > "src/a b,c.js"
+  git add -A && git commit -m "odd name" --quiet
+  echo "docs/architecture.md::architecture" | "$DOC_TOOLS" build-index >/dev/null
+  local old tmp="docs/.doc-index.json.tmp"
+  old=$(git rev-parse "HEAD:src/a b,c.js")
+  jq --arg o "$old" '.docs["docs/architecture.md"] |= (.code_refs = ["src/a b,c.js"] | .code_oids = {"src/a b,c.js": $o})' \
+    docs/.doc-index.json > "$tmp"
+  mv "$tmp" docs/.doc-index.json
+  echo "y" > "src/a b,c.js"
+  git add -A && git commit -m "move" --quiet
+  _ua_run docs/architecture.md
+  assert_eq "1" "$_UA_RC" "exits 1"
+  assert_contains "$_UA_OUT" "src/a b,c.js" "the skip report names the ref verbatim"
+  _ua_run docs/architecture.md --unchanged-because "r"
+  assert_eq "0" "$_UA_RC" "with a reason: exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry)" '.attested.refs | keys | tojson' '["src/a b,c.js"]' "the key verbatim"
+  assert_json_field "$(_ua_entry)" '.attested.refs["src/a b,c.js"].from' "$old" "from the old id"
+  teardown
+}
+
+test_update_index_legacy_entry() {
+  echo "test: update-index on a legacy entry (no code_oids): moved per its refs at code_commit, or every ref with from null"
+  local tmp="docs/.doc-index.json.tmp" init
+  # code_commit the commit the doc was written at: src/ moved since.
+  _ua_fixture
+  init=$(git rev-list --max-parents=0 HEAD)
+  jq --arg c "$init" '.docs["docs/architecture.md"] |= (del(.code_oids) | .code_commit = $c)' docs/.doc-index.json > "$tmp"
+  mv "$tmp" docs/.doc-index.json
+  _ua_run docs/architecture.md
+  assert_eq "1" "$_UA_RC" "with code_commit, moved: exits 1"
+  _ua_run docs/architecture.md --unchanged-because "r"
+  assert_eq "0" "$_UA_RC" "with code_commit, moved + reason: exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry)" '.attested.refs["src/"].from' "$_UA_OLD" "from: the id at code_commit"
+  assert_json_field "$(_ua_entry)" '.attested.refs["src/"].to' "$_UA_NEW" "to: the new id"
+  teardown
+
+  # code_commit HEAD: nothing moved since, no reason needed.
+  _ua_fixture
+  jq --arg c "$(git rev-parse HEAD)" '.docs["docs/architecture.md"] |= (del(.code_oids) | .code_commit = $c)' \
+    docs/.doc-index.json > "$tmp"
+  mv "$tmp" docs/.doc-index.json
+  _ua_run docs/architecture.md
+  assert_eq "0" "$_UA_RC" "with code_commit, nothing moved: exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry)" 'has("attested")' "false" "nothing moved: no attested"
+  teardown
+
+  # No usable code_commit: every ref with content is moved, from null.
+  local cc
+  for cc in null '"not-a-commit"' '"0000000000000000000000000000000000000000"'; do
+    _ua_fixture
+    jq --argjson c "$cc" '.docs["docs/architecture.md"] |= (del(.code_oids) | .code_commit = $c)' \
+      docs/.doc-index.json > "$tmp"
+    mv "$tmp" docs/.doc-index.json
+    _ua_run docs/architecture.md
+    assert_eq "1" "$_UA_RC" "code_commit $cc: exits 1"
+    _ua_run docs/architecture.md --unchanged-because "r"
+    assert_eq "0" "$_UA_RC" "code_commit $cc + reason: exits 0 ($_UA_OUT)"
+    assert_json_field "$(_ua_entry)" '.attested.refs["src/"].from' "null" "code_commit $cc: from null"
+    assert_json_field "$(_ua_entry)" '.attested.refs["src/"].to' "$_UA_NEW" "code_commit $cc: to the new id"
+    teardown
+  done
+}
+
+test_update_index_move_entry_rehash_reads_unedited() {
+  echo "test: a doc moved and edited, then move-entry'd, reads as unedited: its next update-index needs a reason (strict)"
+  _ua_fixture
+  git mv docs/architecture.md docs/overview.md
+  echo "# Overview, rewritten" > docs/overview.md
+  "$DOC_TOOLS" move-entry docs/architecture.md docs/overview.md >/dev/null 2>&1
+  _ua_run docs/overview.md
+  assert_eq "1" "$_UA_RC" "exits 1: move-entry re-hashed the edited text"
+  assert_contains "$_UA_OUT" "--unchanged-because" "asks for a reason"
+  teardown
+}
+
+test_update_index_concurrent_attest() {
+  echo "test: two concurrent update-index runs on different docs, one attesting, both land"
+  setup
+  echo "# Other" > docs/other.md
+  git add -A && git commit -m "other" --quiet
+  printf '%s\n' "docs/architecture.md:src/:architecture" "docs/other.md:src/:architecture" \
+    | "$DOC_TOOLS" build-index >/dev/null
+  echo "console.log('moved')" > src/index.js
+  git add -A && git commit -m "move code" --quiet
+  echo "# Architecture, rewritten" > docs/architecture.md
+  local rc1=0 rc2=0 p1 p2
+  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1 &
+  p1=$!
+  "$DOC_TOOLS" update-index docs/other.md --unchanged-because "r" >/dev/null 2>&1 &
+  p2=$!
+  wait "$p1" || rc1=$?
+  wait "$p2" || rc2=$?
+  assert_eq "0" "$rc1" "the edited doc's run exits 0"
+  assert_eq "0" "$rc2" "the attesting run exits 0"
+  assert_json_field "$(_ua_entry)" '.last_verified != null' "true" "the edited doc landed"
+  assert_json_field "$(_ua_entry)" 'has("attested")' "false" "the edited doc carries no attested"
+  assert_json_field "$(_ua_entry docs/other.md)" '.attested.reason' "r" "the attested doc landed"
+  teardown
+}
+
+test_update_index_init_paths() {
+  echo "test: update-index after init: a never-committed doc needs no reason; one at a committed-then-deleted path may"
+  # A doc git never committed, indexed after the code moved: its refs are
+  # recorded from the working tree, so nothing moved.
+  _ua_fixture
+  echo "# New" > docs/new.md
+  echo "docs/new.md:src/:architecture" | "$DOC_TOOLS" add-entry >/dev/null 2>&1
+  _ua_run docs/new.md
+  assert_eq "0" "$_UA_RC" "never committed: exits 0 ($_UA_OUT)"
+  assert_json_field "$(_ua_entry docs/new.md)" 'has("attested")' "false" "never committed: no attested"
+  teardown
+
+  # A doc regenerated at a path committed then deleted: its baseline is the
+  # deletion commit, so code that changed since reads moved (the caveat).
+  setup
+  echo "# Gone" > docs/gone.md
+  git add -A && git commit -m "add gone" --quiet
+  git rm -q docs/gone.md
+  git commit -m "delete gone" --quiet
+  echo "console.log('moved')" > src/index.js
+  git add -A && git commit -m "move code" --quiet
+  echo "# Gone, regenerated" > docs/gone.md
+  echo "docs/gone.md:src/:architecture" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ua_run docs/gone.md
+  assert_eq "1" "$_UA_RC" "committed then deleted, refs changed since: skipped, exit 1"
+  assert_contains "$_UA_OUT" "--unchanged-because" "asks for a reason"
+  teardown
+}
+
 test_update_index_preserves_superseded_by() {
   echo "test: update-index preserves superseded_by field"
   setup
@@ -1517,7 +2572,8 @@ test_update_index_multiple_paths() {
   # Modify code to make both stale
   echo "// changed" >> src/index.js
   git add -A && git commit -m "change code" --quiet
-  "$DOC_TOOLS" update-index docs/architecture.md docs/workflows.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/architecture.md docs/workflows.md \
+    --unchanged-because "fixture: both read against the change, still true" >/dev/null 2>&1
   local result
   result=$("$DOC_TOOLS" check-freshness)
   local current_count
@@ -3768,6 +4824,192 @@ test_move_entry_repoints_legacy_code_refs() {
   teardown
 }
 
+# _mv_att_fixture: docs/workflows.md cites docs/architecture.md and src/, is
+# re-baselined, and then written by hand as attested on the doc it cites;
+# docs/guide.md cites src/ only, with no attested. Leaves the cwd in the fixture.
+_mv_att_fixture() {
+  setup
+  echo "# W" > docs/workflows.md
+  echo "# G" > docs/guide.md
+  git add -A && git commit -m "add" --quiet
+  printf 'docs/architecture.md:src/:architecture\ndocs/workflows.md:docs/architecture.md,src/:workflows\ndocs/guide.md:src/:guide\n' \
+    | "$DOC_TOOLS" build-index 2>/dev/null
+  "$DOC_TOOLS" update-index docs/workflows.md >/dev/null 2>&1
+  jq '.docs["docs/workflows.md"] |= (.attested = {reason: "a cited page was renamed", at: .last_verified,
+        content_hash: .content_hash,
+        refs: {"docs/architecture.md": {from: "1111111111111111111111111111111111111111",
+                                        to: .code_oids["docs/architecture.md"]}}})' \
+    docs/.doc-index.json > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+}
+
+# _mv_att_check <label> <before-json>: after the move of docs/architecture.md
+# to docs/arch-renamed.md, workflows.md's attested.refs key followed the
+# code_oids key with the same {from, to}, the object is still in force, and no
+# entry gained an attested it did not have.
+_mv_att_check() {
+  local label="$1" before="$2" json out want
+  json=$(cat docs/.doc-index.json)
+  want=$(printf '%s' "$before" | jq -c '.docs["docs/workflows.md"].attested.refs["docs/architecture.md"]')
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs | keys | join(",")' \
+    "docs/arch-renamed.md" "$label: the attested ref key names the new path, the old one is gone"
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs["docs/arch-renamed.md"] | tojson' \
+    "$want" "$label: the moved ref keeps its {from, to}"
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs["docs/arch-renamed.md"].to == .docs["docs/workflows.md"].code_oids["docs/arch-renamed.md"]' \
+    "true" "$label: to still equals the repointed code_oids id"
+  assert_json_field "$json" '[.docs[] | select(has("attested"))] | length' "1" \
+    "$label: no entry without attested gained one"
+  assert_eq "$(printf '%s' "$before" | jq -c '.docs["docs/guide.md"]')" \
+    "$(printf '%s' "$json" | jq -c '.docs["docs/guide.md"]')" "$label: an entry with no attested is unchanged"
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/workflows.md"].attested.reason' "a cited page was renamed" \
+    "$label: check-freshness still reports the attested in force"
+  assert_json_field "$out" '.docs["docs/workflows.md"].attested.refs | map(.ref) | join(",")' \
+    "docs/arch-renamed.md" "$label: under the new ref path"
+}
+
+test_move_entry_repoints_attested_refs() {
+  echo "test: move-entry repoints attested.refs keys as it repoints code_oids keys, in both forms"
+  local before
+  _mv_att_fixture
+  before=$(cat docs/.doc-index.json)
+  git mv docs/architecture.md docs/arch-renamed.md
+  git commit -m "rename" --quiet
+  "$DOC_TOOLS" move-entry docs/architecture.md docs/arch-renamed.md >/dev/null 2>&1
+  _mv_att_check "positional" "$before"
+  teardown
+
+  _mv_att_fixture
+  before=$(cat docs/.doc-index.json)
+  git mv docs/architecture.md docs/arch-renamed.md
+  git commit -m "rename" --quiet
+  printf 'docs/architecture.md\tdocs/arch-renamed.md\n' | "$DOC_TOOLS" move-entry --stdin >/dev/null 2>&1
+  _mv_att_check "--stdin" "$before"
+  teardown
+}
+
+test_move_entry_attested_refs_own_key_wins() {
+  echo "test: move-entry keeps an attested ref the entry already records under the new path, as code_oids does"
+  _mv_att_fixture
+  jq '.docs["docs/workflows.md"].attested.refs["docs/arch-renamed.md"] = {from: null, to: "2222222222222222222222222222222222222222"}' \
+    docs/.doc-index.json > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  git mv docs/architecture.md docs/arch-renamed.md
+  git commit -m "rename" --quiet
+  "$DOC_TOOLS" move-entry docs/architecture.md docs/arch-renamed.md >/dev/null 2>&1
+  assert_json_field "$(cat docs/.doc-index.json)" \
+    '.docs["docs/workflows.md"].attested.refs | to_entries | map("\(.key)=\(.value.to)") | join(",")' \
+    "docs/arch-renamed.md=2222222222222222222222222222222222222222" "the own key wins, no stray key"
+  teardown
+}
+
+test_move_entry_stdin_batch_repoints_attested_refs() {
+  echo "test: move-entry --stdin, two moves in one batch: an attested entry's refs key and a plain entry's code_oids key both follow"
+  setup
+  echo "# W" > docs/workflows.md
+  echo "# G" > docs/guide.md
+  echo "# N" > docs/notes.md
+  git add -A && git commit -m "add" --quiet
+  printf 'docs/architecture.md:src/:architecture\ndocs/notes.md:src/:notes\ndocs/workflows.md:docs/architecture.md,src/:workflows\ndocs/guide.md:docs/notes.md,src/:guide\n' \
+    | "$DOC_TOOLS" build-index 2>/dev/null
+  "$DOC_TOOLS" update-index docs/workflows.md docs/guide.md >/dev/null 2>&1
+  jq '.docs["docs/workflows.md"] |= (.attested = {reason: "a cited page was renamed", at: .last_verified,
+        content_hash: .content_hash,
+        refs: {"docs/architecture.md": {from: "1111111111111111111111111111111111111111",
+                                        to: .code_oids["docs/architecture.md"]}}})' \
+    docs/.doc-index.json > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  local before json out want_att want_oid
+  before=$(cat docs/.doc-index.json)
+  want_att=$(printf '%s' "$before" | jq -c '.docs["docs/workflows.md"].attested.refs["docs/architecture.md"]')
+  want_oid=$(printf '%s' "$before" | jq -r '.docs["docs/guide.md"].code_oids["docs/notes.md"]')
+  git mv docs/architecture.md docs/arch-renamed.md
+  git mv docs/notes.md docs/notes-renamed.md
+  git commit -m "rename" --quiet
+  printf 'docs/architecture.md\tdocs/arch-renamed.md\ndocs/notes.md\tdocs/notes-renamed.md\n' \
+    | "$DOC_TOOLS" move-entry --stdin >/dev/null 2>&1
+  json=$(cat docs/.doc-index.json)
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs | keys | join(",")' \
+    "docs/arch-renamed.md" "attested entry: the refs key names the new path, the old one is gone"
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs["docs/arch-renamed.md"] | tojson' \
+    "$want_att" "attested entry: the moved ref keeps its {from, to}"
+  assert_json_field "$json" '.docs["docs/guide.md"].code_oids | has("docs/notes.md")' "false" \
+    "plain entry: the old code_oids key is gone"
+  assert_json_field "$json" '.docs["docs/guide.md"].code_oids["docs/notes-renamed.md"]' "$want_oid" \
+    "plain entry: its id moved to the new key"
+  assert_json_field "$json" '.docs["docs/guide.md"] | has("attested")' "false" "plain entry: gains no attested"
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/workflows.md"].attested.refs | map(.ref) | join(",")' \
+    "docs/arch-renamed.md" "check-freshness still reports the entry attested, under the new ref"
+  assert_json_field "$out" '.summary.attested' "1" "summary.attested 1"
+  teardown
+}
+
+# The merge driver carries its own copy of attested_in_force (it runs alone,
+# without doc-tools.sh), between marker lines. The copy must equal the def in
+# _JQ_ATTESTED: the text from its `def attested_in_force` line up to the next
+# def, byte for byte.
+test_attested_def_matches_merge_driver() {
+  echo "test: the merge driver's attested_in_force is a verbatim copy of doc-tools.sh _JQ_ATTESTED's"
+  local src copy
+  src=$(awk '/^_JQ_ATTESTED=/{on=1; next} on && /^  def attested_in_force\(/{p=1} on && p && /^  def / && !/attested_in_force/{exit} p{print}' \
+    "$SCRIPT_DIR/doc-tools.sh")
+  copy=$(awk '/^# END attested_in_force$/{p=0} p{print} /^# BEGIN attested_in_force \(copy of doc-tools.sh _JQ_ATTESTED\)$/{p=1}' \
+    "$SCRIPT_DIR/merge-doc-index.sh")
+  assert_contains "$src" "def attested_in_force(\$e):" "the def is found in doc-tools.sh"
+  assert_contains "$copy" "def attested_in_force(\$e):" "the copy is found between the driver's markers"
+  assert_eq "$src" "$copy" "the driver's copy equals doc-tools.sh's def"
+}
+
+test_move_entry_stdin_chain_repoints_attested_refs_once() {
+  echo "test: move-entry --stdin chain a->b, b->c maps each attested ref key once, as for code_oids"
+  setup
+  echo "# B" > docs/b.md
+  echo "# W" > docs/workflows.md
+  git add -A && git commit -m "add" --quiet
+  printf 'docs/architecture.md:src/:architecture\ndocs/b.md:src/:guide\ndocs/workflows.md:docs/architecture.md,docs/b.md:workflows\n' \
+    | "$DOC_TOOLS" build-index 2>/dev/null
+  jq '.docs["docs/workflows.md"] |= (
+        .code_oids["docs/architecture.md"] = "aaaa000000000000000000000000000000000000"
+        | .code_oids["docs/b.md"] = "bbbb000000000000000000000000000000000000"
+        | .attested = {reason: "two cited pages were renamed", at: "2026-12-08T10:00:00Z",
+                       content_hash: .content_hash,
+                       refs: {"docs/architecture.md": {from: "1111111111111111111111111111111111111111",
+                                                       to: "aaaa000000000000000000000000000000000000"},
+                              "docs/b.md": {from: "2222222222222222222222222222222222222222",
+                                            to: "bbbb000000000000000000000000000000000000"}}})' \
+    docs/.doc-index.json > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  git mv docs/b.md docs/c.md
+  git mv docs/architecture.md docs/b.md
+  git commit -m "rename" --quiet
+  printf 'docs/architecture.md\tdocs/b.md\ndocs/b.md\tdocs/c.md\n' | "$DOC_TOOLS" move-entry --stdin >/dev/null 2>&1
+  local json
+  json=$(cat docs/.doc-index.json)
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs | keys | join(",")' "docs/b.md,docs/c.md" \
+    "a -> b and b -> c, each once"
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs["docs/b.md"] | "\(.from) \(.to)"' \
+    "1111111111111111111111111111111111111111 aaaa000000000000000000000000000000000000" "a's {from, to} travels to b"
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs["docs/c.md"] | "\(.from) \(.to)"' \
+    "2222222222222222222222222222222222222222 bbbb000000000000000000000000000000000000" "b's {from, to} travels to c"
+  teardown
+}
+
+test_move_entry_keeps_a_moved_entrys_attested_in_force() {
+  echo "test: an attested entry that is itself moved (unedited) keeps an attested in force"
+  _att_fixture
+  local before out
+  before=$(jq -c '.docs["docs/architecture.md"].attested' docs/.doc-index.json)
+  git mv docs/architecture.md docs/arch-renamed.md
+  git commit -m "rename" --quiet
+  "$DOC_TOOLS" move-entry docs/architecture.md docs/arch-renamed.md >/dev/null 2>&1
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/arch-renamed.md"].attested | tojson' \
+    "$before" "the object travels with the entry unchanged"
+  assert_json_field "$(cat docs/.doc-index.json)" \
+    '.docs["docs/arch-renamed.md"] | .attested.content_hash == .content_hash' "true" \
+    "the re-hash of an unedited doc still equals the object's content_hash (rule 2)"
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/arch-renamed.md"].attested.reason' "r" "check-freshness reports it attested"
+  assert_json_field "$out" '.summary.attested' "1" "summary.attested 1"
+  teardown
+}
+
 # --- audit-merges: replay index merges through the driver as an oracle ---------
 
 # A fixture with two indexed docs, the index merge attribute, and a side branch
@@ -4203,7 +5445,7 @@ test_index_parallel_update_index_loses_nothing() {
   assert_json_field "$("$DOC_TOOLS" check-freshness)" ".summary.stale" "10" "precondition: 10 stale"
   i=0
   while [ "$i" -lt 10 ]; do
-    "$DOC_TOOLS" update-index "docs/p$i.md" >/dev/null 2>&1 &
+    "$DOC_TOOLS" update-index "docs/p$i.md" --unchanged-because "fixture: lock contention, text read and still true" >/dev/null 2>&1 &
     pids="$pids $!"
     i=$((i + 1))
   done
@@ -4570,7 +5812,8 @@ test_update_index_is_one_batch_pass() {
   printf '#!/bin/sh\necho x >> "%s"\nexec "%s" "$@"\n' "$spawn_log" "$real_jq" > "$shim_dir/jq"
   chmod +x "$shim_dir/jq"
   # shellcheck disable=SC2086  # $paths is a space-separated list of fixed names
-  PATH="$shim_dir:$PATH" "$DOC_TOOLS" update-index $paths >/dev/null 2>&1 || rc=$?
+  PATH="$shim_dir:$PATH" "$DOC_TOOLS" update-index $paths \
+    --unchanged-because "fixture: a batch read against the change, still true" --bulk-attest >/dev/null 2>&1 || rc=$?
   local spawns
   spawns=$(wc -l < "$spawn_log" | tr -d ' ')
   assert_eq "0" "$rc" "update-index exits 0"
@@ -5161,6 +6404,8 @@ test_i4_update_index_unknown_key_applies_the_rest() {
     | "$DOC_TOOLS" build-index
   echo "// v2" >> src/index.js
   git add -A && git commit -m code --quiet
+  echo "# Architecture v2" > docs/architecture.md
+  echo "# w v2" > docs/workflows.md
   local out rc=0
   out=$("$DOC_TOOLS" update-index docs/architecture.md docs/nope.md docs/workflows.md 2>&1) || rc=$?
   assert_eq "1" "$rc" "exits 1 because one key is not indexed"
@@ -5350,7 +6595,7 @@ test_i1_writers_record_code_oids() {
   assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/workflows.md"].code_oids["src/a.js"]' \
     "$(git hash-object src/a.js)" "add-entry records code_oids"
   rm src/a.js
-  "$DOC_TOOLS" update-index docs/wt.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/wt.md --unchanged-because "fixture: re-captured after a deletion" >/dev/null 2>&1
   assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/wt.md"].code_oids["src/a.js"]' "missing" \
     "update-index re-captures: a file deleted from the working tree is missing"
   assert_eq "$staged_before" "$(git diff --cached --name-only)" "update-index staged nothing in git's own index"
@@ -5397,7 +6642,8 @@ test_i1_rebase_merge_is_current() {
   git checkout -q -b feat
   echo "// feat" >> src/index.js
   _i1_commit "feat code"
-  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/architecture.md --unchanged-because "fixture: read against feat code, still true" \
+    >/dev/null 2>&1
   _i1_commit verify
   git checkout -q main
   echo "other" > other.txt
@@ -5420,7 +6666,8 @@ test_i1_cherry_pick_is_current() {
   git checkout -q -b feat
   echo "// feat" >> src/index.js
   _i1_commit "feat code"
-  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/architecture.md --unchanged-because "fixture: read against feat code, still true" \
+    >/dev/null 2>&1
   _i1_commit verify
   local code verify
   code=$(git rev-parse HEAD~1)
@@ -5507,7 +6754,8 @@ test_i6_tree_reads_the_index_from_the_tree() {
   _i1_commit index
   echo "v2" > src/index.js
   git add src/index.js
-  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1   # the working copy's index only
+  "$DOC_TOOLS" update-index docs/architecture.md --unchanged-because "fixture: read against v2, still true" \
+    >/dev/null 2>&1   # the working copy's index only
   local staged err
   staged=$(git write-tree)
   err=$(harness_mktemp err)
@@ -5620,7 +6868,8 @@ test_i1_shallow_clone() {
   _i1_commit "shallow change"
   assert_eq "stale|null|src/" "$(_i1_verdict "$("$DOC_TOOLS" check-freshness)" docs/architecture.md)" \
     "stale; the verified commit is beyond the graft, so commits_behind is null, not 0"
-  err=$("$DOC_TOOLS" update-index docs/architecture.md 2>&1 >/dev/null) || true
+  err=$("$DOC_TOOLS" update-index docs/architecture.md \
+    --unchanged-because "fixture: read against the shallow change, still true" 2>&1 >/dev/null) || true
   json=$(cat docs/.doc-index.json)
   assert_contains "$err" "shallow" "update-index in a shallow clone warns"
   assert_json_field "$json" '.docs["docs/architecture.md"].code_commit' "null" "…and records no code_commit"
@@ -5792,7 +7041,9 @@ test_i1_ref_without_code_oids_is_unverified() {
   out=$("$DOC_TOOLS" check-freshness 2>&1) || rc=$?
   assert_eq "0" "$rc" "check-freshness exits 0 (stderr/stdout: ${out:0:200})"
   assert_eq "stale|1|src/a.js" "$(_i1_verdict "$out" docs/architecture.md)" "only the unverified ref is listed"
-  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1
+  # A ref with no recorded id counts as moved: the stamp needs a reason.
+  "$DOC_TOOLS" update-index docs/architecture.md --unchanged-because "fixture: read against src/a.js, still true" \
+    >/dev/null 2>&1
   assert_eq "current|0|" "$(_i1_verdict "$("$DOC_TOOLS" check-freshness)" docs/architecture.md)" \
     "update-index records it: current"
   teardown
@@ -5821,7 +7072,8 @@ test_i1_untracked_files_under_a_ref_are_warned_about() {
     "the verified content included the untracked file, which HEAD lacks: stale, as warned"
   echo '*.tmp' > .gitignore
   _i1_commit "ignore *.tmp"
-  err=$("$DOC_TOOLS" update-index docs/architecture.md 2>&1 >/dev/null) || true
+  err=$("$DOC_TOOLS" update-index docs/architecture.md \
+    --unchanged-because "fixture: the stray file ignored, the text still true" 2>&1 >/dev/null) || true
   assert_not_contains "$err" "notes.tmp" "once ignored, the file is neither staged nor warned about"
   _i1_commit reverify
   assert_eq "current|0|" "$(_i1_verdict "$("$DOC_TOOLS" check-freshness)" docs/architecture.md)" "re-verified: current"
@@ -5909,7 +7161,8 @@ test_i1_commits_behind_null_when_not_an_ancestor() {
   git checkout -q -b feat
   echo "// feat" >> src/index.js
   _i1_commit "feat code"
-  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/architecture.md --unchanged-because "fixture: read against feat code, still true" \
+    >/dev/null 2>&1
   _i1_commit verify
   local verify cc
   verify=$(git rev-parse HEAD)
@@ -6049,6 +7302,12 @@ test_i1_writer_reports_are_linear() {
   assert_contains "$out" "Added $k entries:" "add-entry reports $k added"
   echo "v2" >> src/index.js
   _i1_commit v2
+  # Each doc edited to match its code, so each re-baseline needs no reason.
+  i=0
+  while [ "$i" -lt "$k" ]; do
+    printf '# k%d v2\n' "$i" > "docs/k/k$i.md"
+    i=$((i + 1))
+  done
   t0=$(date +%s)
   out=$("$DOC_TOOLS" update-index "${paths[@]}" 2>&1) || true
   s_upd=$(( $(date +%s) - t0 ))
@@ -6097,6 +7356,7 @@ test_i3_update_index_keeps_deprecation() {
   "$DOC_TOOLS" deprecate-entry docs/architecture.md --superseded-by docs/new.md >/dev/null 2>&1
   echo "// v2" >> src/index.js
   _i1_commit v2
+  echo "# new, for v2" > docs/new.md   # the live doc edited to match its code
   local rc=0 json
   "$DOC_TOOLS" update-index docs/architecture.md docs/new.md >/dev/null 2>&1 || rc=$?
   assert_eq "0" "$rc" "update-index exits 0"
@@ -6166,7 +7426,7 @@ test_i3_add_entry_baselines_to_the_docs_last_commit() {
   assert_json_field "$json" '.docs["docs/fresh.md"].last_verified' "null" "…and it is still unverified"
   # update-index is the attestation.
   git checkout -q -- src/a.js
-  "$DOC_TOOLS" update-index docs/old.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/old.md --unchanged-because "fixture: read against v2, still true" >/dev/null 2>&1
   assert_true "update-index stamps last_verified" \
     test "$(jq -r '.docs["docs/old.md"].last_verified' docs/.doc-index.json)" != "null"
   assert_eq "current|0|" "$(_i1_verdict "$("$DOC_TOOLS" check-freshness)" docs/old.md)" \
@@ -6516,7 +7776,7 @@ test_i3_set_code_refs_added_ref_never_masks_commits_behind() {
   printf 'a2\n' > src/a.js
   _i1_commit a2
   echo "docs/d.md:src/a.js:guide" | "$DOC_TOOLS" build-index 2>/dev/null
-  "$DOC_TOOLS" update-index docs/d.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/d.md --unchanged-because "fixture: read against a2, still true" >/dev/null 2>&1
   _i1_commit index
   assert_eq "current|0|" "$(_i1_verdict "$("$DOC_TOOLS" check-freshness)" docs/d.md)" "precondition: verified at a2"
   "$DOC_TOOLS" set-code-refs docs/d.md --refs src/a.js,src/b.js >/dev/null 2>&1 || true
@@ -6524,7 +7784,7 @@ test_i3_set_code_refs_added_ref_never_masks_commits_behind() {
     "an added ref that changed after the doc was written: stale, commits_behind 2 (it was a masked 0)"
   assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/d.md"].code_commit' "$doc_commit" \
     "code_commit is the older baseline: merge-base(stored a2 commit, derived doc commit) = the doc commit"
-  "$DOC_TOOLS" update-index docs/d.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/d.md --unchanged-because "fixture: read against b2, still true" >/dev/null 2>&1
   cc=$(jq -r '.docs["docs/d.md"].code_commit' docs/.doc-index.json)
   "$DOC_TOOLS" set-code-refs docs/d.md --refs src/b.js >/dev/null 2>&1 || true
   assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/d.md"].code_commit' "$cc" \
@@ -6616,7 +7876,7 @@ test_i3_set_code_refs_off_line_code_commit_is_not_usable() {
   git checkout -q -b feat
   printf 'a2\n' > src/a.js
   _i1_commit F1
-  "$DOC_TOOLS" update-index docs/d.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/d.md --unchanged-because "fixture: read against F1, still true" >/dev/null 2>&1
   _i1_commit verify
   local verify
   verify=$(git rev-parse HEAD)
@@ -6828,7 +8088,8 @@ test_i3_stored_status_is_deprecated_or_absent() {
     "the first real write drops every legacy current/stale, and keeps deprecated"
   echo "// v2" >> src/index.js
   _i1_commit v2
-  "$DOC_TOOLS" update-index docs/d.md docs/s.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/d.md docs/s.md --unchanged-because "fixture: s read against v2, still true" \
+    >/dev/null 2>&1
   json=$(cat docs/.doc-index.json)
   assert_json_field "$json" '[.docs[] | .status // "absent"] | join(",")' "absent,absent,deprecated,absent" \
     "update-index writes no status (deprecated stays, live stays absent)"
@@ -6852,6 +8113,7 @@ test_i3_update_index_report_is_honest() {
   assert_not_contains "$out" "Unchanged" "…never as Unchanged: last_verified was written"
   echo "// v2" >> src/index.js
   _i1_commit v2
+  echo "# Architecture for v2" > docs/architecture.md   # edited to match its code
   sleep 1
   out=$("$DOC_TOOLS" update-index docs/architecture.md 2>&1) || true
   assert_contains "$out" "Refreshed 1 entry:" "a doc whose recorded content changed is Refreshed"
@@ -11386,6 +12648,65 @@ test_archive_apply_keeps_superseded_by() {
   teardown
 }
 
+# P1 x P3: archive --apply moves a doc through move-entry --stdin and
+# deprecate-entry. An attested stamp the archived doc holds travels with its
+# entry (inert there: deprecated, under docs/archive/), and a stamp on another
+# doc whose ref is the archived doc follows the ref to its new path and stays in
+# force once the moves are committed. The archive commit brings no attested
+# or unexplained stamp.
+test_archive_apply_carries_attested_stamps() {
+  echo "test: archive --apply keeps attested stamps consistent: the archived doc's goes inert, a citing doc's follows the ref"
+  setup
+  _ar_doc docs/adr/0003-queue.md "---\nstatus: Superseded by 0007\n---\n# Queue\n"
+  _ar_doc docs/adr/0007-stream.md "---\nstatus: Accepted\n---\n# Stream\n"
+  _ar_doc docs/guides/g.md "# G\n\nSee the queue ADR.\n"
+  git commit -q -m docs
+  printf '%s\n' "docs/adr/0003-queue.md:src/:adr" "docs/adr/0007-stream.md::adr" \
+    "docs/guides/g.md:docs/adr/0003-queue.md,src/:guide" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/adr/0003-queue.md docs/guides/g.md >/dev/null 2>&1
+  jq '.docs["docs/adr/0003-queue.md"] |= (.attested = {reason: "the queue code was reformatted", at: .last_verified,
+        content_hash: .content_hash,
+        refs: {"src/": {from: "1111111111111111111111111111111111111111", to: .code_oids["src/"]}}})
+      | .docs["docs/guides/g.md"] |= (.attested = {reason: "the cited ADR gained a link", at: .last_verified,
+        content_hash: .content_hash,
+        refs: {"docs/adr/0003-queue.md": {from: "2222222222222222222222222222222222222222",
+                                          to: .code_oids["docs/adr/0003-queue.md"]}}})' \
+    docs/.doc-index.json > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  git add docs/.doc-index.json
+  git commit -q -m index
+  local base before_own before_ref json out
+  base=$(git rev-parse HEAD)
+  assert_json_field "$("$DOC_TOOLS" check-freshness)" '.summary.attested' "2" "before: both stamps in force"
+  before_own=$(jq -c '.docs["docs/adr/0003-queue.md"].attested' docs/.doc-index.json)
+  before_ref=$(jq -c '.docs["docs/guides/g.md"].attested.refs["docs/adr/0003-queue.md"]' docs/.doc-index.json)
+  _ar_run --apply docs/adr/0003-queue.md
+  assert_eq "0" "$AR_RC" "exits 0"
+  json=$(cat docs/.doc-index.json)
+  assert_json_field "$json" '.docs["docs/archive/adr/0003-queue.md"].attested | tojson' "$before_own" \
+    "the archived entry carries its attested object unchanged"
+  assert_json_field "$json" '.docs["docs/archive/adr/0003-queue.md"].status' "deprecated" "and is deprecated"
+  assert_json_field "$json" '.docs["docs/guides/g.md"].attested.refs | keys | join(",")' "docs/archive/adr/0003-queue.md" \
+    "the citing doc's attested ref key follows the move"
+  assert_json_field "$json" '.docs["docs/guides/g.md"].attested.refs["docs/archive/adr/0003-queue.md"] | tojson' \
+    "$before_ref" "with the same {from, to}"
+  assert_json_field "$json" '.docs["docs/guides/g.md"] | .code_oids | has("docs/archive/adr/0003-queue.md")' "true" \
+    "its code_oids key moved with it"
+  # check-freshness reads the refs at HEAD: commit the staged moves first.
+  git commit -q -m archive
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/archive/adr/0003-queue.md"] | has("attested")' "false" \
+    "check-freshness shows no stamp on the archived doc"
+  assert_json_field "$out" '.docs["docs/guides/g.md"] | "\(.status) \(.attested.refs | map(.ref) | join(","))"' \
+    "current docs/archive/adr/0003-queue.md" "the citing doc stays current and attested, under the new ref"
+  assert_json_field "$out" '.summary.attested' "1" "summary.attested 1"
+  assert_json_field "$("$DOC_TOOLS" attested)" '[.attested[].doc] | join(",")' "docs/guides/g.md" \
+    "the attested verb lists the citing doc only"
+  out=$("$DOC_TOOLS" attested --range "$base...HEAD")
+  assert_json_field "$out" '"\(.count) \(.unexplained | length)"' "0 0" \
+    "the archive commit brings no attested and no unexplained stamp"
+  teardown
+}
+
 # _ar_two_status_fixture: two committed status candidates, an issue and a
 # plan, so a batch moves into two new directories.
 _ar_two_status_fixture() {
@@ -11680,6 +13001,39 @@ run_tests() {
   test_check_freshness_current_includes_last_verified
   test_check_freshness_stale_includes_code_refs_changed
   test_status_stale_includes_code_refs_changed
+  test_check_freshness_attested_in_force
+  test_check_freshness_attested_inert_cases
+  test_status_attested
+  test_attested_lists_in_force
+  test_attested_tree
+  test_attested_range_new_changed_unchanged
+  test_attested_range_inert_at_head
+  test_attested_range_renamed_doc
+  test_attested_range_unexplained
+  test_attested_range_rename_and_drop_not_unexplained
+  test_attested_range_errors
+  test_attested_range_edges
+  test_check_freshness_attested_on_legacy_entry
+  test_attested_older_writer_paths
+  test_update_index_moved_unedited_needs_reason
+  test_update_index_attests_with_reason
+  test_update_index_edit_drops_attested
+  test_update_index_reverify_keeps_and_refreshes_at
+  test_update_index_same_second_rerun_is_unchanged
+  test_update_index_drops_inert
+  test_update_index_reason_ignored_when_not_needed
+  test_update_index_record_and_deprecated_need_no_reason
+  test_update_index_mixed_batch
+  test_update_index_batch_limit
+  test_update_index_reason_usage_errors
+  test_update_index_ci_gate
+  test_update_index_uncommitted_code_moves
+  test_update_index_racy_same_size_edit
+  test_update_index_ref_with_space_and_comma
+  test_update_index_legacy_entry
+  test_update_index_move_entry_rehash_reads_unedited
+  test_update_index_concurrent_attest
+  test_update_index_init_paths
   test_update_index_preserves_superseded_by
   test_update_index_updates_generated_at
   test_build_index_empty_stdin
@@ -11789,6 +13143,12 @@ run_tests() {
   test_move_entry_stdin_reports_code_refs_repoint
   test_move_entry_stdin_chain_repoints_code_refs_once
   test_move_entry_repoints_legacy_code_refs
+  test_move_entry_repoints_attested_refs
+  test_move_entry_attested_refs_own_key_wins
+  test_move_entry_keeps_a_moved_entrys_attested_in_force
+  test_move_entry_stdin_batch_repoints_attested_refs
+  test_move_entry_stdin_chain_repoints_attested_refs_once
+  test_attested_def_matches_merge_driver
   test_audit_merges_finds_a_silent_revert
   test_audit_merges_clean_through_the_driver
   test_audit_merges_reports_a_refusal
@@ -11944,6 +13304,7 @@ run_tests() {
   test_archive_apply_blocked
   test_archive_apply_refuses_in_ci
   test_archive_apply_keeps_superseded_by
+  test_archive_apply_carries_attested_stamps
   test_archive_apply_rollback_on_move_entry_failure
   test_archive_apply_signal_during_moves_is_deferred
   test_archive_apply_unrecoverable_prints_lines

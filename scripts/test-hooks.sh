@@ -50,7 +50,10 @@ indexed_fixture() {
   echo "util" > src/util.js
   git add src/util.js && git commit -qm "util"
   echo "docs/architecture.md:${1:-src/}:architecture" | "$DOC_TOOLS" build-index >/dev/null 2>&1
-  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1
+  # src/util.js came after the doc's last commit, so src/ moved since its
+  # baseline and the stamp needs a reason.
+  "$DOC_TOOLS" update-index docs/architecture.md \
+    --unchanged-because "fixture: the doc read against src/util.js, still true" >/dev/null 2>&1
   git add docs/.doc-index.json && git commit -qm "index"
 }
 
@@ -1341,7 +1344,9 @@ test_claude_gate_judges_the_staged_index() {
   echo "test: the gate and git pre-commit judge the staged doc-index, not the working copy's (update-index without git add)"
   hooked_fixture
   stage_stale_change
-  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1   # not staged
+  # not staged; the doc's text is unchanged, so the re-verify carries a reason
+  "$DOC_TOOLS" update-index docs/architecture.md \
+    --unchanged-because "fixture: re-verified in the working copy, index not staged" >/dev/null 2>&1
   run_claude_hook PreToolUse pre-commit-gate "$(pretool_json 'git commit -m x')" DOC_SUPERPOWERS_STRICT=1
   assert_eq "2" "$RUN_RC" "gate: the commit would record the old index, so it is blocked"
   assert_contains "$RUN_ERR" "docs/architecture.md" "gate: names the doc"
@@ -1416,10 +1421,30 @@ test_session_summary_silent_after_reverify() {
   echo "test: session-summary is silent once the changed code's doc is re-verified in the working tree"
   hooked_fixture
   echo "changed" > src/index.js
-  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/architecture.md \
+    --unchanged-because "fixture: the doc read against the changed code, still true" >/dev/null 2>&1
   run_claude_hook Stop session-summary "$STOP_JSON"
   assert_eq "0" "$RUN_RC" "exits 0"
   assert_eq "" "$RUN_OUT$RUN_ERR" "silent: the doc was verified against this working tree"
+  teardown
+}
+
+test_session_summary_sees_racy_same_size_edit() {
+  echo "test: session-summary lists a same-size edit made in the second git's index was written (racy git)"
+  hooked_fixture
+  # The index entry's cached mtime, the edited file's and git's index file's
+  # are one second (touch -t, no timing); core.checkStat=minimal makes git
+  # compare only that second and the size. Git re-reads the file only while
+  # the index it reads is no newer than the entry: the hook's private copy
+  # must keep git's index's mtime.
+  git config core.checkStat minimal
+  touch -t 202601011200.00 src/index.js
+  git update-index --refresh >/dev/null
+  echo "console.log('HELLO')" > src/index.js
+  touch -t 202601011200.00 src/index.js "$(git rev-parse --git-path index)"
+  run_claude_hook Stop session-summary "$STOP_JSON"
+  assert_eq "0" "$RUN_RC" "always exits 0"
+  assert_contains "$(out_field .systemMessage)" "docs/architecture.md" "the edit is listed: systemMessage names the doc"
   teardown
 }
 
@@ -1492,6 +1517,7 @@ test_session_summary_reports_working_tree_staleness
 test_session_summary_untracked_file_in_scope
 test_session_summary_silent_when_tree_clean
 test_session_summary_silent_after_reverify
+test_session_summary_sees_racy_same_size_edit
 test_session_summary_skip_env
 test_session_summary_timeout_note
 test_session_summary_releases_output_promptly
@@ -1693,6 +1719,32 @@ test_claude_hooks_bound_a_huge_report() {
   teardown
 }
 
+# The STRICT block's last line holds the advice command; a long custom one
+# must not push stderr past HOOK_MAX_CHARS (9,000) nor cut the routes off.
+test_claude_gate_strict_bounded_with_long_advice() {
+  echo "test: claude pre-commit-gate STRICT stderr stays within 9,000 chars with a 2,000-char advice command and a report at its largest, and ends with the routes"
+  big_report_fixture
+  stage_stale_change
+  local adv len tail
+  adv="run-docs-$(printf '%01990d' 0)"
+  run_claude_hook PreToolUse pre-commit-gate "$(pretool_json 'git commit -m x')" \
+    DOC_TOOLS="$BIG_DT" DOC_SUPERPOWERS_STRICT=1 DOC_SUPERPOWERS_ADVICE="$adv"
+  assert_eq "2" "$RUN_RC" "blocks"
+  len=$(printf '%s' "$RUN_ERR" | jq -Rs 'length')
+  assert_true "stderr within HOOK_MAX_CHARS ($len chars)" test "$len" -le 9000
+  # Each of the three sections is held to HOOK_SECTION_CHARS, so this report,
+  # every section at its cap, is about as long as a report gets.
+  assert_true "the report is near its largest ($len chars)" test "$len" -gt 7000
+  assert_true "the report says where the full list is" _bounded_has_err "$HOOK_FULL_LIST_CMD"
+  tail=$(printf '%s\n' "$RUN_ERR" | tail -n 1)
+  assert_contains "$tail" "Commit blocked by DOC_SUPERPOWERS_STRICT=1: update the docs ('run-docs-" "last line: the advice, cut"
+  assert_not_contains "$tail" "$adv" "…not the whole 2,000-char command"
+  assert_contains "$tail" "--unchanged-because \"<why>\"" "last line: the --unchanged-because route"
+  assert_contains "$tail" "DOC_SUPERPOWERS_SKIP=1 to bypass." "last line ends with the SKIP route"
+  teardown
+}
+_bounded_has_err() { grep -qF -- "$1" <<<"$RUN_ERR"; }
+
 test_claude_hooks_cap_lists_with_real_doc_tools() {
   echo "test: with the real doc-tools.sh, a commit staling 41 docs is reported as the first few plus '…and N more'"
   hooked_fixture
@@ -1884,6 +1936,7 @@ test_claude_hooks_share_one_library() {
 echo ""
 echo "=== Claude Code hooks: bounded output, time budget, shared library ==="
 test_claude_hooks_bound_a_huge_report
+test_claude_gate_strict_bounded_with_long_advice
 test_claude_hooks_cap_lists_with_real_doc_tools
 test_claude_gate_and_sync_budget
 test_claude_gate_and_sync_release_output_promptly
@@ -9454,10 +9507,10 @@ test_advice_setting_git_hooks() {
   msg=$(harness_mktemp msg)
   : > "$msg"
   run_hooked -- "$BASH_BIN" .git/hooks/prepare-commit-msg "$msg"
-  assert_contains "$(cat "$msg")" "Update them with ./tools/docs.sh update, then re-verify" "prepare-commit-msg: the template"
+  assert_contains "$(cat "$msg")" "Update them with ./tools/docs.sh update, then doc-tools.sh update-index <doc>" "prepare-commit-msg: the template"
   : > "$msg"
   run_hooked DOC_SUPERPOWERS_ADVICE=off -- "$BASH_BIN" .git/hooks/prepare-commit-msg "$msg"
-  assert_contains "$(cat "$msg")" "Update them, then re-verify" "prepare-commit-msg off: no command"
+  assert_contains "$(cat "$msg")" "Update them, then doc-tools.sh update-index <doc>" "prepare-commit-msg off: no command"
   rm -f .claude/doc-superpowers/hooks.conf
   # post-merge / post-checkout: the audit line.
   git commit -qm stale >/dev/null 2>&1 || DOC_SUPERPOWERS_SKIP=1 git commit -qm stale
@@ -9501,7 +9554,7 @@ test_advice_setting_claude_hooks() {
   run_claude_hook PreToolUse pre-commit-gate "$(pretool_json 'git commit -m x')" DOC_SUPERPOWERS_ADVICE=off DOC_SUPERPOWERS_STRICT=1
   assert_eq "2" "$RUN_RC" "gate STRICT: blocked"
   assert_not_contains "$RUN_ERR" "/doc-superpowers" "gate STRICT off: no skill command"
-  assert_contains "$RUN_ERR" "update the docs and re-verify them" "…the instruction stays"
+  assert_contains "$RUN_ERR" "update the docs, then doc-tools.sh update-index <doc>" "…the instruction stays"
   # The defer note names the git tier's install command.
   rm -f .git/hooks/pre-commit
   run_claude_hook PreToolUse pre-commit-gate "$(pretool_json 'git commit -am x')" DOC_SUPERPOWERS_ADVICE='/team-docs {action}'
@@ -9513,7 +9566,7 @@ test_advice_setting_claude_hooks() {
   printf 'advice = off\n' > .claude/doc-superpowers/hooks.conf
   run_claude_hook PostToolUse post-commit-sync "$(posttool_json 'git commit -m code')"
   assert_not_contains "$(out_field .hookSpecificOutput.additionalContext)" "/doc-superpowers" "post-commit-sync, hooks.conf off: no skill command"
-  assert_contains "$(out_field .hookSpecificOutput.additionalContext)" "Refresh stale documentation, then re-verify" "…the instruction stays"
+  assert_contains "$(out_field .hookSpecificOutput.additionalContext)" "Refresh stale documentation, then doc-tools.sh update-index <doc>" "…the instruction stays"
   printf 'advice = /team-docs {action}\n' > .claude/doc-superpowers/hooks.conf
   run_claude_hook PostToolUse post-commit-sync "$(posttool_json 'git commit -m code')"
   assert_contains "$(out_field .hookSpecificOutput.additionalContext)" "Run '/team-docs update' to refresh" "post-commit-sync: hooks.conf's template"
@@ -9521,9 +9574,60 @@ test_advice_setting_claude_hooks() {
   run_claude_hook Stop session-summary "$STOP_JSON"
   assert_contains "$(out_field .systemMessage)" "Update them (/team-docs update)" "session-summary: the template"
   run_claude_hook Stop session-summary "$STOP_JSON" DOC_SUPERPOWERS_ADVICE=off
-  assert_contains "$(out_field .systemMessage)" "Update them and re-verify" "session-summary off"
+  assert_contains "$(out_field .systemMessage)" "Update them, then doc-tools.sh update-index <doc>" "session-summary off"
   assert_not_contains "$(out_field .systemMessage)" "/doc-superpowers" "…no skill command"
   rm -f .claude/doc-superpowers/hooks.conf
+  teardown
+}
+
+# The two honest ways on from a stale doc: edit it, then update-index; or,
+# having read it against its code, record why it is still true. A bare
+# update-index re-verify is never offered as the whole fix.
+HOOK_STILL_TRUE='a doc you read and found still true: doc-tools.sh update-index <doc> --unchanged-because "<why>"'
+
+# assert_two_routes <text> <label>
+assert_two_routes() {
+  assert_contains "$1" "then doc-tools.sh update-index <doc>;" "$2: edit the doc, then update-index"
+  assert_contains "$1" "$HOOK_STILL_TRUE" "$2: or record why it is still true"
+  assert_contains "$1" "--unchanged-because" "$2: names --unchanged-because"
+  assert_contains "$1" "still true" "$2: says still true"
+  assert_not_contains "$1" "update-index <doc>)" "$2: no bare re-verify"
+  assert_not_contains "$1" "re-verify" "$2: no re-verify wording"
+}
+
+test_hook_messages_offer_two_routes() {
+  echo "test: the four stale-doc messages offer an edit or --unchanged-because, never a bare re-verify"
+  hooked_fixture
+  stage_stale_change
+  local msg
+  msg=$(harness_mktemp msg)
+  : > "$msg"
+  run_hooked -- "$BASH_BIN" .git/hooks/prepare-commit-msg "$msg"
+  assert_contains "$(cat "$msg")" "Update them with /doc-superpowers update, then" "prepare-commit-msg: the advice stays"
+  assert_two_routes "$(cat "$msg")" "prepare-commit-msg"
+  : > "$msg"
+  run_hooked DOC_SUPERPOWERS_ADVICE=off -- "$BASH_BIN" .git/hooks/prepare-commit-msg "$msg"
+  assert_two_routes "$(cat "$msg")" "prepare-commit-msg, advice off"
+  run_claude_hook PreToolUse pre-commit-gate "$(pretool_json 'git commit -m x')" DOC_SUPERPOWERS_STRICT=1
+  assert_eq "2" "$RUN_RC" "pre-commit-gate STRICT: blocked"
+  assert_contains "$RUN_ERR" "Commit blocked by DOC_SUPERPOWERS_STRICT=1: update the docs ('/doc-superpowers update'), then" "pre-commit-gate STRICT: the anchor and advice stay"
+  assert_contains "$RUN_ERR" "or set DOC_SUPERPOWERS_SKIP=1 to bypass." "pre-commit-gate STRICT: the bypass stays"
+  assert_two_routes "$RUN_ERR" "pre-commit-gate STRICT"
+  DOC_SUPERPOWERS_SKIP=1 git commit -qm code
+  run_claude_hook PostToolUse post-commit-sync "$(posttool_json 'git commit -m code')"
+  assert_contains "$(out_field .hookSpecificOutput.additionalContext)" "Run '/doc-superpowers update' to refresh stale documentation, then" "post-commit-sync: the advice stays"
+  assert_two_routes "$(out_field .hookSpecificOutput.additionalContext)" "post-commit-sync"
+  run_claude_hook PostToolUse post-commit-sync "$(posttool_json 'git commit -m code')" DOC_SUPERPOWERS_ADVICE=off
+  assert_two_routes "$(out_field .hookSpecificOutput.additionalContext)" "post-commit-sync, advice off"
+  echo "again" > src/index.js
+  run_claude_hook Stop session-summary "$STOP_JSON"
+  assert_contains "$(out_field .systemMessage)" "are not re-verified" "session-summary: the report line stays"
+  assert_contains "$(out_field .systemMessage)" "Update them (/doc-superpowers update), then" "session-summary: the advice stays"
+  assert_contains "$(out_field .systemMessage)" "$HOOK_STILL_TRUE" "session-summary: or record why it is still true"
+  assert_contains "$(out_field .systemMessage)" "then doc-tools.sh update-index <doc>;" "session-summary: edit the doc, then update-index"
+  assert_not_contains "$(out_field .systemMessage)" "update-index <doc>)" "session-summary: no bare re-verify"
+  run_claude_hook Stop session-summary "$STOP_JSON" DOC_SUPERPOWERS_ADVICE=off
+  assert_contains "$(out_field .systemMessage)" "Update them, then doc-tools.sh update-index <doc>; $HOOK_STILL_TRUE" "session-summary, advice off"
   teardown
 }
 
@@ -9544,6 +9648,7 @@ test_git_prepare_commit_msg_budget
 test_git_pre_commit_scopes_added_entries
 test_advice_setting_git_hooks
 test_advice_setting_claude_hooks
+test_hook_messages_offer_two_routes
 
 # --- setup: the catalog, the model, the probe, --list (#51) -------------------
 #

@@ -1,11 +1,11 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2026-12-09T14:20:32Z",
+  "generated_at": "2026-12-09T22:59:15Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
-      "content_hash": "sha256:ae1d0e08fb0ea60aeaa71c12faa6186f637116241fa6a30ffd4d6d3c0fa32e36",
+      "content_hash": "sha256:8638916674a924df619257ba160bb0ee109707d3453398e122e526c1c4d2259e",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
@@ -14,23 +14,23 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "5b9d05f560df8dc485577ad20e4a9041f10109f4",
+      "code_commit": "a85ef1259f98f3257f082497a7c619d7145013a6",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T14:20:32Z",
+      "last_verified": "2026-12-09T22:59:09Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "e4a751d481ad8330afccadf70adfac472af3ade3",
-        "scripts/": "d8842abd6c019ef4debf3329dc082960377bac9a",
-        "references/": "8beb37aa2496530fc43aca7a74c6e839cc186359",
+        "skills/doc-superpowers/SKILL.md": "783a2bec8e196487863d82df89646f5741a64bbc",
+        "scripts/": "f133e59174acef403b2e39f30ff9c296eea6520b",
+        "references/": "d2eec6437ee7bf54739aeaff849427f80b4e4e38",
         "evals/": "dd9b4491d9e2c66f8c170ed20e749fe3d61d608f",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "123bad795c15aefa305cf0823cdd72a555cbda0e"
       }
     },
     "docs/codebase-guide.md": {
-      "content_hash": "sha256:33bf9927d3934aeae1aec1cd4291a30e806a2146c5f9adb0f71db1a9e918ac96",
+      "content_hash": "sha256:941946f4288798a21b4f6a1860d424bd4f83dd3eff4967f64331a5aadc4b51c3",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
@@ -39,23 +39,23 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "5b9d05f560df8dc485577ad20e4a9041f10109f4",
+      "code_commit": "a85ef1259f98f3257f082497a7c619d7145013a6",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T14:20:32Z",
+      "last_verified": "2026-12-09T22:59:09Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "e4a751d481ad8330afccadf70adfac472af3ade3",
-        "scripts/": "d8842abd6c019ef4debf3329dc082960377bac9a",
-        "references/": "8beb37aa2496530fc43aca7a74c6e839cc186359",
+        "skills/doc-superpowers/SKILL.md": "783a2bec8e196487863d82df89646f5741a64bbc",
+        "scripts/": "f133e59174acef403b2e39f30ff9c296eea6520b",
+        "references/": "d2eec6437ee7bf54739aeaff849427f80b4e4e38",
         "evals/": "dd9b4491d9e2c66f8c170ed20e749fe3d61d608f",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "123bad795c15aefa305cf0823cdd72a555cbda0e"
       }
     },
     "docs/conventions.md": {
-      "content_hash": "sha256:80a662b76a859c6817dd9847800de429b9cd9e2f617a693a0cf3c495e518b471",
+      "content_hash": "sha256:9fef6d586f4885985114063a3e97c982b84870b0e2be98c58a783c302cd0f50d",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "references/doc-spec.md",
@@ -63,58 +63,58 @@
         "scripts/doc-tools.sh",
         "scripts/hooks"
       ],
-      "code_commit": "5b9d05f560df8dc485577ad20e4a9041f10109f4",
+      "code_commit": "1a47b64f99b331b73660cc690cc9e1e519c82417",
       "doc_type": "conventions",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T14:20:32Z",
+      "last_verified": "2026-12-09T22:59:11Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "e4a751d481ad8330afccadf70adfac472af3ade3",
-        "references/doc-spec.md": "2429c4dd09dec164b405524f87c75af5ef5ec93b",
-        "references/spec-lifecycle-actions.md": "c522bd3b3e69b10c4786c99a18c983bfa9ccfb46",
-        "scripts/doc-tools.sh": "be89a5c85e0a5a101f4690a6e1a3b2c91b52b7f3",
-        "scripts/hooks": "6e9a37e11c2e2e98d5be3394b9f662b6095804c1"
+        "skills/doc-superpowers/SKILL.md": "783a2bec8e196487863d82df89646f5741a64bbc",
+        "references/doc-spec.md": "a46f871fd8f6f218d6e8882908560b9bc5ba4576",
+        "references/spec-lifecycle-actions.md": "312a3fa836a9f861486d7b4742366114affa2963",
+        "scripts/doc-tools.sh": "8a569c1ffaa693e278199b72ccea533d4abc65b2",
+        "scripts/hooks": "e7ca7da67f4816b2eb19ec2e5f1c49036d183cc6"
       }
     },
     "docs/guides/getting-started.md": {
-      "content_hash": "sha256:6a59df834b21cd6a6a9837f115bed4995f9f97c1142626e6bd8a1c4934b5bf8b",
+      "content_hash": "sha256:1aad0983e0dc3e35144cffbb979771feeecaa2c04e94309364827f7b2779db2a",
       "code_refs": [
         "README.md",
         "skills/doc-superpowers/SKILL.md",
         "scripts/hooks/install.sh",
         "scripts/doc-tools.sh"
       ],
-      "code_commit": "5b9d05f560df8dc485577ad20e4a9041f10109f4",
+      "code_commit": "1a47b64f99b331b73660cc690cc9e1e519c82417",
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T14:20:32Z",
+      "last_verified": "2026-12-09T22:59:11Z",
       "implementation": [],
       "code_oids": {
-        "README.md": "d0c77cf040f4499b5a9ad8231ddec55ff7fb5e28",
-        "skills/doc-superpowers/SKILL.md": "e4a751d481ad8330afccadf70adfac472af3ade3",
+        "README.md": "fe4ee0457d0cc186ba9e0b036c924259fe79ce71",
+        "skills/doc-superpowers/SKILL.md": "783a2bec8e196487863d82df89646f5741a64bbc",
         "scripts/hooks/install.sh": "e07f68396deec71f9174bca79f2abde3bcfd643e",
-        "scripts/doc-tools.sh": "be89a5c85e0a5a101f4690a6e1a3b2c91b52b7f3"
+        "scripts/doc-tools.sh": "8a569c1ffaa693e278199b72ccea533d4abc65b2"
       }
     },
     "docs/workflows/doc-superpowers.md": {
-      "content_hash": "sha256:fc5b71f28b4de326cc8afe4c64a8c3844612b0e482e164d724f62566c5b1b1d3",
+      "content_hash": "sha256:d4208807b09db6de0a8165bed3306440d77b335c033492e4fa1978bcc23b563c",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
         "references/"
       ],
-      "code_commit": "5b9d05f560df8dc485577ad20e4a9041f10109f4",
+      "code_commit": "a85ef1259f98f3257f082497a7c619d7145013a6",
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T14:20:32Z",
+      "last_verified": "2026-12-09T22:59:09Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "e4a751d481ad8330afccadf70adfac472af3ade3",
-        "scripts/": "d8842abd6c019ef4debf3329dc082960377bac9a",
-        "references/": "8beb37aa2496530fc43aca7a74c6e839cc186359"
+        "skills/doc-superpowers/SKILL.md": "783a2bec8e196487863d82df89646f5741a64bbc",
+        "scripts/": "f133e59174acef403b2e39f30ff9c296eea6520b",
+        "references/": "d2eec6437ee7bf54739aeaff849427f80b4e4e38"
       }
     },
     "docs/plans/2026-03-26-audit-report.md": {
@@ -885,14 +885,25 @@
       "code_oids": {
         "scripts/setup/": "7c0314e5e30555a3ab8287c05ddeecbed03906d0",
         "scripts/doc-superpowers": "1b7215de5914c609e961371fad3c511696327495",
-        "scripts/help/": "7e8d9f930154a885e3d71c0404978466fad09c4b"
+        "scripts/help/": "a92136f238dcb3724d7cf2ac86c968fa2560fe8e"
       },
-      "code_commit": "5b33794e8c91c2cfac0d67fe463560d923d60795",
+      "code_commit": "c399c6a78fce2c03da671516f307706005e46bd3",
       "doc_type": "reference",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T13:14:05Z",
-      "implementation": []
+      "last_verified": "2026-12-09T22:59:15Z",
+      "implementation": [],
+      "attested": {
+        "reason": "scripts/help/ci.txt gained the Stamps lines and overview.txt the archive line; read the Help section: topics, limits and dispatcher routes are unchanged",
+        "at": "2026-12-09T22:59:15Z",
+        "content_hash": "sha256:3f128ad150d97ab78274d13afceac4b541250d806d6ba737c239b95a508e79ea",
+        "refs": {
+          "scripts/help/": {
+            "from": "220c9e593212a30a17e46d84e08adeeff2c5a7e7",
+            "to": "a92136f238dcb3724d7cf2ac86c968fa2560fe8e"
+          }
+        }
+      }
     },
     "docs/superpowers/specs/2026-10-27-doc-search-readiness-gate-design.md": {
       "content_hash": "sha256:5372940bc50981d59dd5c841575fd433a5425a415acd9d6ab404ac83d90b3d03",

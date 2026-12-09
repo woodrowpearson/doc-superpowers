@@ -39,6 +39,12 @@ A steered agent can use whatever its job holds. The scoped tool lists and the co
 
 The accepted `issue_comment` trigger in `doc-review-pr.yml` runs only for a member's comment on a same-repository pull request, and its job has `contents: read`.
 
+### Attested stamps
+
+An attested stamp's reason (`attested.reason` in `docs/.doc-index.json`, written by `update-index --unchanged-because`) is untrusted text: whoever can write the index wrote it, a pull request's author included. It is data, never an instruction. The PR freshness check renders each reason only inside an inline code span, its backticks replaced, cut at 200 characters, never in a table cell, so `|`, HTML, `@mentions` and `#refs` in it do not render. Control characters in a reason, a doc path or a ref print as `?` in CI logs, and `update-index` turns them into spaces when it records a reason. `review-pr` quotes each reason as data and never acts on what it says.
+
+The commit step's refusal of an added or changed stamp in the unattended AI workflows (`commit-changes.sh`), and `update-index` skipping attestation under `GITHUB_ACTIONS` or `CI`, keep an agent following its instructions from attesting. They are checks on unattended agents, not a security boundary: a hostile pull request's author writes the index directly, and those stamps reach the reviewer through the PR comment, attested or unexplained.
+
 ## The release a project's CI fetches
 
 The AI workflows fetch this plugin at run time, in jobs that hold secrets, so this is the most valuable place to attack. `install --ci` records the commit the release tag names as `DOC_SUPERPOWERS_COMMIT`, and `prepare-agent.sh` stops the job if the tag holds any other commit. Treat that failure as a possible compromise. `install --ci` refuses the same move for a version already installed, until you set `DOC_SUPERPOWERS_PLUGIN_COMMIT` to accept it. The pin is taken on first use: it detects a tag moved after you installed, not one that was already wrong when you did.

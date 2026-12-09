@@ -10618,7 +10618,9 @@ test_planted_update_index_does_not_clear_claim() {
   git commit -qam "TTL 30 minutes"
   assert_eq "stale" "$(spec_freshness)" "precondition: the threshold change reads stale"
   local rc=0
-  "$DOC_TOOLS" update-index "$DOC" </dev/null >/dev/null 2>&1 || rc=$?
+  # The spec's text is unchanged, so the stamp under test needs a reason.
+  "$DOC_TOOLS" update-index "$DOC" --unchanged-because "planted: a re-baseline over a changed threshold" \
+    </dev/null >/dev/null 2>&1 || rc=$?
   assert_eq "0" "$rc" "update-index on the spec exits 0"
   assert_eq "current" "$(spec_freshness)" "…the index re-baselined: current"
   git commit -qam "the spec re-baselined"

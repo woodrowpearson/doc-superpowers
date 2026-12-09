@@ -69,7 +69,8 @@
 #
 # Exit codes: 0 nothing changed, committed (and pushed), --check-only passed,
 # superseded (without --superseded-fails), or the branch is gone; 1 HEAD
-# moved during the agent step, a path outside the allowed set changed, a
+# moved during the agent step, an index entry's attested stamp was added or
+# changed (an unattended run never attests), a path outside the allowed set changed, a
 # superseded run under --superseded-fails, or git/gh failed (nothing is
 # committed on a refusal); 2 bad usage.
 #
@@ -219,10 +220,70 @@ expected=$(g rev-parse --verify --quiet "$EXPECTED_HEAD^{commit}") || expected="
 [ "$head" = "$expected" ] \
   || err "HEAD is $head, not $EXPECTED_HEAD where the agent started: a commit was made during the agent step. Nothing was committed or pushed."
 
+# An unattended agent never attests: an index entry whose attested object is
+# new or changed against HEAD's (written by update-index or by hand) refuses
+# the commit. A removed one is fine (an edit drops it). An inert object added
+# is refused (the one exception below needs an object in force).
+INDEX_PATH=docs/.doc-index.json
+if [ -e "$INDEX_PATH" ]; then
+  if g cat-file -e "HEAD:$INDEX_PATH" 2>/dev/null; then
+    g show "HEAD:$INDEX_PATH" > "$TMP/head-index.json" || err "cannot read $INDEX_PATH at HEAD"
+  else
+    printf '{}\n' > "$TMP/head-index.json"
+  fi
+  # One exception: a plain update-index re-verify of a doc whose attestation
+  # is in force and whose code has not moved refreshes only at. So a change
+  # is allowed when HEAD's entry had an attested, the new object minus at
+  # equals HEAD's minus at (no field added, changed or removed), and it is
+  # in force against the new entry. attested_in_force is inlined, not read from the vendored
+  # doc-tools.sh: the agent can edit that file, never this pre-agent copy.
+  # shellcheck disable=SC2016  # jq program
+  stamped=$(jq -r -n --slurpfile h "$TMP/head-index.json" --slurpfile w "$INDEX_PATH" '
+# BEGIN attested_in_force (copy of doc-tools.sh _JQ_ATTESTED)
+  def attested_in_force($e):
+    ($e | type) == "object"
+    and ($e.attested | type) == "object"
+    and ($e.attested as $a
+      | ($a.reason | type) == "string" and $a.reason != ""
+        and ($a.refs | type) == "object"
+        and ($a.content_hash | type) == "string" and $a.content_hash == $e.content_hash
+        and ($e.code_oids | type) == "object"
+        and ([$a.refs | keys[] | select(. as $r | $e.code_oids | has($r))] as $live
+          | ($live | length) > 0
+            and all($live[]; . as $r
+              | ($a.refs[$r] | type) == "object" and $a.refs[$r].to == $e.code_oids[$r]))
+        and ($a.at | type) == "string"
+        and ($e.last_verified == null
+             or (($e.last_verified | type) == "string" and $a.at >= $e.last_verified)));
+# END attested_in_force
+    def docs($x): ($x[0] // {}) | (if type == "object" then .docs else null end)
+                  | if type == "object" then . else {} end;
+    def att($e): if ($e | type) == "object" then $e.attested else null end;
+    def refreshed($e; $old):
+      ($old | type) == "object" and (att($e) | type) == "object"
+      and (att($e) | del(.at)) == ($old | del(.at))
+      and attested_in_force($e);
+    docs($h) as $H
+    | docs($w) | to_entries[]
+    | select(att(.value) != null and att(.value) != att($H[.key]))
+    | select(refreshed(.value; att($H[.key])) | not)
+    | .key | gsub("[\u0000-\u001f\u007f]"; "?")') \
+    || err "cannot read $INDEX_PATH to check it for attested stamps. Nothing was committed or pushed."
+  if [ -n "$stamped" ]; then
+    echo "::error::doc-superpowers: the agent added or changed an attested stamp; an unattended run never attests (a human records why a doc is still true). Nothing was committed or pushed:"
+    # "  - " before each key: the runner trims leading whitespace, so a key
+    # starting "::" would otherwise be read as a workflow command.
+    printf '%s\n' "$stamped" | sed 's/^/  - /'
+    exit 1
+  fi
+fi
+
 NL=$'\n'
 KEYS=""
 if [ "$INDEX_KEYS" = 1 ] && g cat-file -e "HEAD:docs/.doc-index.json" 2>/dev/null; then
-  KEYS=$(g show "HEAD:docs/.doc-index.json" | jq -r '(.docs // {}) | keys[] | select(test("\n") | not)') \
+  # A key holding a control character authorizes nothing: a newline would
+  # split the list, and \r (like \n) ends a runner log line.
+  KEYS=$(g show "HEAD:docs/.doc-index.json" | jq -r '(.docs // {}) | keys[] | select(test("[\u0000-\u001f\u007f]") | not)') \
     || err "cannot read the docs/.doc-index.json keys at HEAD"
   KEYS="$NL$KEYS$NL"
 fi
@@ -259,6 +320,14 @@ ignored() {
   return 1
 }
 
+# shown <text>: <text> as printed to the log, every control character
+# (U+0000-U+001F, U+007F; \r and \n among them) a visible "?". The runner
+# ends a line at \r as at \n, so a raw one could start a line with "::",
+# a workflow command. Paths and keys come from the pull request.
+shown() {
+  printf '%s' "$1" | LC_ALL=C tr '\000-\037\177' '?'
+}
+
 # Every change: staged, unstaged, untracked (a rename is a deletion + an addition).
 g status --porcelain=v1 -z --untracked-files=all --no-renames > "$TMP/status" || err "git status failed"
 paths=() bad=""
@@ -269,13 +338,14 @@ while IFS= read -r -d '' entry; do
   elif allowed "$p"; then
     paths+=("$p")
   else
-    bad="$bad$p$NL"
+    bad="$bad$(shown "$p")$NL"
   fi
 done < "$TMP/status"
 
 if [ -n "$bad" ]; then
   echo "::error::doc-superpowers: the agent changed paths this workflow may not commit; nothing was committed or pushed:"
-  printf '%s' "$bad" | sed 's/^/  /'
+  # A fixed label before every line too (a second layer): never a workflow command.
+  printf '%s' "$bad" | sed 's/^/  - /'
   echo "  (allowed: ${ALLOW[*]+${ALLOW[*]}}$([ "$INDEX_KEYS" = 0 ] || printf ' and the docs indexed at HEAD'))"
   exit 1
 fi
@@ -286,7 +356,9 @@ if [ "${#paths[@]}" -eq 0 ]; then
   exit 0
 fi
 echo "Changed (all allowed):"
-printf '  %s\n' "${paths[@]}"
+for p in "${paths[@]}"; do
+  printf '  - %s\n' "$(shown "$p")"
+done
 if [ "$CHECK_ONLY" = 1 ]; then
   out changed true
   out committed false
