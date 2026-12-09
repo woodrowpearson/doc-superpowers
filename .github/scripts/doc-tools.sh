@@ -1178,7 +1178,8 @@ _check_tree_opt() {
 # last_verified. Otherwise the object is inert: readers ignore it. Decided
 # from the entry alone, no git lookup. attested_view lists refs by ref, and
 # only those still keys of code_oids: a reason is never shown for a ref the
-# doc no longer tracks.
+# doc no longer tracks. is_record is the record-doc test (see below): a record
+# doc never shows an attested object.
 # shellcheck disable=SC2016  # jq program, not shell expansion
 _JQ_ATTESTED='
   def attested_in_force($e):
@@ -1196,6 +1197,9 @@ _JQ_ATTESTED='
         and ($a.at | type) == "string"
         and ($e.last_verified == null
              or (($e.last_verified | type) == "string" and $a.at >= $e.last_verified)));
+  def is_record($k; $e):
+    (($e.doc_type // "") as $t | $t == "plan" or $t == "issue" or $t == "audit" or $t == "design-spec")
+    or ($k | startswith("docs/archive/"));
   def attested_view($e):
     $e.attested as $a
     | {reason: $a.reason, at: $a.at,
@@ -1255,8 +1259,7 @@ _JQ_FRESH_EXTRACT='
   | [($v.code_refs // []) | if type == "array" then .[] else empty end
      | select(type == "string" and . != "")] as $refs
   | select($M == null or (($M.empty | not) and any($refs[]; hit)))
-  | ((($v.doc_type // "") as $t | $t == "plan" or $t == "issue" or $t == "audit" or $t == "design-spec")
-     or ($k | startswith("docs/archive/"))) as $record
+  | is_record($k; $v) as $record
   | (if $record then [] else $refs end) as $refs
   | (if $record then "record" elif ($v.code_oids | type) == "object" then "oids" else "legacy" end) as $mode
   | ([$k, ($v.status // "" | tostring), ($v.doc_type // "" | tostring),
@@ -1861,6 +1864,13 @@ _index_invalid() {
   echo "       Restore it (git checkout -- $INDEX_FILE) or rebuild it with build-index." >&2
 }
 
+# True if file $1 holds exactly one JSON object whose .docs is an object: the
+# shape every reader of an index (the working copy's or a commit's) checks.
+_index_shape_ok() {
+  jq -e -s 'length == 1 and (.[0] | type) == "object" and (.[0].docs | type) == "object"' \
+    "$1" >/dev/null 2>&1
+}
+
 # Print the path of a private, shape-validated copy of the index. Readers work
 # on the copy, so one run sees one version even while a writer replaces the
 # file (mv swaps the directory entry; cp read a single inode). Dies unless the
@@ -1874,8 +1884,7 @@ _index_load() {
   local snap
   snap=$(mktemp "$_SCRATCH/index.XXXXXX") || _die "mktemp failed"
   cp "$INDEX_FILE" "$snap" || _die "cannot read $INDEX_FILE"
-  if ! jq -e -s 'length == 1 and (.[0] | type) == "object" and (.[0].docs | type) == "object"' \
-      "$snap" >/dev/null 2>&1; then
+  if ! _index_shape_ok "$snap"; then
     _index_invalid "$snap"
     exit 1
   fi
@@ -1902,8 +1911,7 @@ _reader_snapshot() {
       _SNAP=$(mktemp "$_SCRATCH/index.XXXXXX") || _die "mktemp failed"
       git cat-file blob "$_TREE:$INDEX_FILE" > "$_SNAP" \
         || _die "cannot read $INDEX_FILE from --tree $_OPT_tree"
-      if ! jq -e -s 'length == 1 and (.[0] | type) == "object" and (.[0].docs | type) == "object"' \
-          "$_SNAP" >/dev/null 2>&1; then
+      if ! _index_shape_ok "$_SNAP"; then
         echo "ERROR: $INDEX_FILE in --tree $_OPT_tree is not a valid doc-index (expected one JSON object with a \"docs\" object)." >&2
         exit 1
       fi
@@ -2466,6 +2474,25 @@ status|cmd_status|repo|tree=
   Freshness of one doc (read-only, JSON): the same verdict check-freshness
   reports for it (with the same --tree, read from that one snapshot), plus
   its path.
+attested|cmd_attested|repo|range= tree=
+  [--range <base>...<head>] [--tree <tree-ish>]
+  List attested stamps (read-only, JSON). An attested stamp is someone's
+  stated reason that a doc whose code moved is still true, not a
+  verification. Without an option, every entry of the working copy's index
+  (or --tree's) whose attested object is in force; record and deprecated
+  docs are never listed. --range <base>...<head> compares the index in
+  <head> with the one in their merge base: an entry is listed when its
+  attested is in force at the head and its reason, content_hash or refs
+  differ from the base entry's (or the base has none in force; a doc
+  renamed in the range lists as new; at alone is not compared). It also
+  lists unexplained stamps: an entry in both whose last_verified changed,
+  content_hash did not, and code_oids did, with no new attestation in
+  force, each with the refs whose ids changed. Output: {range, count,
+  attested: [{doc, doc_type, reason, at, refs: [{ref, from, to}]}],
+  unexplained_count, unexplained: [{doc, doc_type, last_verified, refs}]},
+  each list sorted by doc. Exits 0 on a readable index (a count of 0
+  included); 1, with one line, on a range git cannot resolve or a head
+  without a valid index. --range and --tree are exclusive.
 audit-merges|cmd_audit_merges|repo|
   <since> [<until>]
   Find merges that silently lost an index change (read-only, JSON on
@@ -5261,8 +5288,7 @@ cmd_update_index() {
            else ($old[.key] | if type == "string" then . else null end) end) as $from
         | select(if $old == null then .value != "missing" else $from != .value end)
         | {key: .key, value: {from: $from, to: .value}}] | from_entries) as $moved
-    | ((($e.doc_type // "") as $t | $t == "plan" or $t == "issue" or $t == "audit" or $t == "design-spec")
-       or ($k | startswith("docs/archive/"))) as $record
+    | is_record($k; $e) as $record
     | (if $record or $e.status == "deprecated" then "r"
        elif $f[$i + 1] != $e.content_hash then "e"
        elif ($moved | length) > 0 then "m"
@@ -8005,6 +8031,115 @@ cmd_status() {
     exit 1
   fi
   printf '%s\n' "$out"
+}
+
+# jq (after $_JQ_ATTESTED): the attested verb's report. $head[0] is the index
+# judged; $ranged says whether $base[0] is the merge base's index to compare
+# with. Listed as attested: a non-record, non-deprecated entry whose attested
+# is in force at the head and, with a range, whose base entry (by key: a doc
+# renamed in the range is new) had none in force or one differing in reason,
+# content_hash or refs (at is not compared: a re-verify moves it). Unexplained
+# (range only): an entry in both, eligible at the head, whose last_verified
+# changed, content_hash did not, and code_oids did, and that is not listed as
+# attested; its refs are the code_oids keys whose ids differ (null where a
+# side has none). Both lists sorted by doc.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ATTESTED_REPORT='
+  def eligible($k; $e):
+    ($e | type) == "object" and (is_record($k; $e) | not) and $e.status != "deprecated";
+  def in_force($k; $e): eligible($k; $e) and attested_in_force($e);
+  def oids($e): $e.code_oids | if type == "object" then . else {} end;
+  $head[0].docs as $H
+  | (if $ranged then $base[0].docs else null end) as $B
+  | ([$H | to_entries[] | .key as $k | .value as $e
+      | select(in_force($k; $e))
+      | select($B == null
+               or ($B[$k] as $b
+                   | (in_force($k; $b) | not)
+                     or $b.attested.reason != $e.attested.reason
+                     or $b.attested.content_hash != $e.attested.content_hash
+                     or $b.attested.refs != $e.attested.refs))
+      | {doc: $k, doc_type: ($e.doc_type // null)} + attested_view($e)]
+     | sort_by(.doc)) as $att
+  | (reduce $att[] as $a ({}; .[$a.doc] = true)) as $listed
+  | (if $B == null then []
+     else [$H | to_entries[] | .key as $k | .value as $e
+           | $B[$k] as $b
+           | select(eligible($k; $e) and ($b | type) == "object")
+           | select($e.last_verified != $b.last_verified
+                    and $e.content_hash == $b.content_hash
+                    and oids($e) != oids($b)
+                    and ($listed[$k] | not))
+           | oids($e) as $ho | oids($b) as $bo
+           | {doc: $k, doc_type: ($e.doc_type // null), last_verified: $e.last_verified,
+              refs: [$ho + $bo | keys[] | select($ho[.] != $bo[.])
+                     | {ref: ., from: $bo[.], to: $ho[.]}]}]
+          | sort_by(.doc)
+     end) as $un
+  | {range: $range, count: ($att | length), attested: $att,
+     unexplained_count: ($un | length), unexplained: $un}'
+
+# The index at commit $1 into file $2, shape-checked. Returns 1 (nothing said)
+# when the commit holds no index; dies with one line on a bad shape.
+_attested_index_at() {
+  [ "$(git cat-file -t "$1:$INDEX_FILE" 2>/dev/null)" = blob ] || return 1
+  git cat-file blob "$1:$INDEX_FILE" > "$2" 2>/dev/null \
+    || _die "attested: cannot read $INDEX_FILE at $1"
+  if ! _index_shape_ok "$2"; then
+    echo "ERROR: attested: $INDEX_FILE at $1 is not a valid doc-index (expected one JSON object with a \"docs\" object)." >&2
+    exit 1
+  fi
+}
+
+cmd_attested() {
+  [ $# -eq 0 ] || _usage_error attested "takes no arguments (got '$1'); use --range or --tree"
+  if _opt_seen range && _opt_seen tree; then
+    _usage_error attested "--range and --tree are exclusive"
+  fi
+  _check_tree_opt attested
+  _scratch_init
+  local head base="" ranged=false range_json=null
+  if _opt_seen range; then
+    local r="$_OPT_range" b h bc hc mb
+    case "$r" in
+      ?*...?*) b="${r%%...*}" h="${r#*...}" ;;
+      *) _usage_error attested "--range needs <base>...<head>, three dots (got '$r')" ;;
+    esac
+    case "$b$h" in
+      -*|*...*) _usage_error attested "--range needs <base>...<head>, three dots (got '$r')" ;;
+    esac
+    case "$h" in
+      -*) _usage_error attested "--range needs <base>...<head>, three dots (got '$r')" ;;
+    esac
+    if ! bc=$(git rev-parse --verify -q "$b^{commit}" 2>/dev/null); then
+      echo "ERROR: attested: --range: '$b' does not name a commit." >&2
+      exit 1
+    fi
+    if ! hc=$(git rev-parse --verify -q "$h^{commit}" 2>/dev/null); then
+      echo "ERROR: attested: --range: '$h' does not name a commit." >&2
+      exit 1
+    fi
+    if ! mb=$(git merge-base "$bc" "$hc" 2>/dev/null) || [ -z "$mb" ]; then
+      echo "ERROR: attested: --range: '$b' and '$h' have no merge base." >&2
+      exit 1
+    fi
+    head=$(mktemp "$_SCRATCH/index.XXXXXX") || _die "mktemp failed"
+    if ! _attested_index_at "$hc" "$head"; then
+      echo "ERROR: attested: --range: '$h' holds no $INDEX_FILE." >&2
+      exit 1
+    fi
+    base=$(mktemp "$_SCRATCH/index.XXXXXX") || _die "mktemp failed"
+    # A base without the index: every attestation at the head is new.
+    _attested_index_at "$mb" "$base" || printf '{"docs":{}}\n' > "$base"
+    ranged=true
+    range_json=$(jq -n --arg r "$r" '$r') || _die "cannot render the range"
+  else
+    _reader_snapshot
+    head="$_SNAP" base="$_SNAP"
+  fi
+  jq -n --slurpfile head "$head" --slurpfile base "$base" --argjson ranged "$ranged" \
+    --argjson range "$range_json" "$_JQ_ATTESTED$_JQ_ATTESTED_REPORT" \
+    || _die "cannot read $INDEX_FILE"
 }
 
 # audit-merges: replay index merges through the driver as an oracle. Read-only:

@@ -1625,6 +1625,227 @@ test_status_attested() {
   teardown
 }
 
+# --- the attested verb -----------------------------------------------------
+# _avb_index <docs program>: write docs/.doc-index.json as {docs: <program>},
+# built from invented ids. In the program: e(h; oids; lv) is a plain entry;
+# ae(reason; lv) an entry on src/ (id o2, hash sha256:aa) whose attested is in
+# force (at = lv, src/ moved from o1 to o2); t1 < t2 are timestamps.
+_AVB_DEFS='
+  def o1: "1111111111111111111111111111111111111111";
+  def o2: "2222222222222222222222222222222222222222";
+  def l1: "3333333333333333333333333333333333333333";
+  def t1: "2026-12-01T10:00:00Z";
+  def t2: "2026-12-05T10:00:00Z";
+  def e($h; $o; $lv): {content_hash: $h, code_refs: ($o | keys), code_oids: $o,
+                       doc_type: "architecture", last_verified: $lv};
+  def ae($r; $lv): e("sha256:aa"; {"src/": o2}; $lv)
+    + {attested: {reason: $r, at: $lv, content_hash: "sha256:aa",
+                  refs: {"src/": {from: o1, to: o2}}}};'
+_avb_index() {
+  jq -n "$_AVB_DEFS {version: 3, docs: ($1)}" > docs/.doc-index.json
+}
+
+# _avb_range <base docs> <head docs>: commit the base index on main and the
+# head index on branch topic (checked out).
+_avb_range() {
+  _avb_index "$1"
+  git add -A && git commit -m "base index" --quiet
+  git checkout -q -b topic
+  _avb_index "$2"
+  git add -A && git commit -m "head index" --quiet
+}
+
+test_attested_lists_in_force() {
+  echo "test: attested with no option lists the working index's attested entries in force, sorted by doc"
+  setup
+  _avb_index '{
+    "docs/z.md": ae("rz"; t1),
+    "docs/a.md": ae("ra"; t1),
+    "docs/inert.md": (ae("ri"; t1) | .attested.reason = ""),
+    "docs/plan.md": (ae("rp"; t1) | .doc_type = "plan"),
+    "docs/archive/old.md": ae("ro"; t1),
+    "docs/dep.md": (ae("rd"; t1) | .status = "deprecated"),
+    "docs/plain.md": e("sha256:aa"; {"src/": o2}; t1)}'
+  local out rc=0 o1=1111111111111111111111111111111111111111 o2=2222222222222222222222222222222222222222
+  out=$("$DOC_TOOLS" attested 2>&1) || rc=$?
+  assert_eq "0" "$rc" "exit 0"
+  assert_json_field "$out" '.range' "null" "range null without --range"
+  assert_json_field "$out" '.count' "2" "count 2: inert, record, archived, deprecated and plain entries not listed"
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/a.md,docs/z.md" "sorted by doc"
+  assert_json_field "$out" '.attested[0] | tojson' \
+    "{\"doc\":\"docs/a.md\",\"doc_type\":\"architecture\",\"reason\":\"ra\",\"at\":\"2026-12-01T10:00:00Z\",\"refs\":[{\"ref\":\"src/\",\"from\":\"$o1\",\"to\":\"$o2\"}]}" \
+    "each item: doc, doc_type, reason, at, refs as [{ref, from, to}]"
+  assert_json_field "$out" '.unexplained_count' "0" "unexplained_count 0 without --range"
+  assert_json_field "$out" '.unexplained | tojson' "[]" "unexplained [] without --range"
+
+  _avb_index '{"docs/plain.md": e("sha256:aa"; {"src/": o2}; t1)}'
+  rc=0
+  out=$("$DOC_TOOLS" attested 2>&1) || rc=$?
+  assert_eq "0" "$rc" "none attested: still exit 0"
+  assert_json_field "$out" '.count' "0" "none attested: count 0"
+
+  rc=0
+  "$DOC_TOOLS" attested docs/plain.md >/dev/null 2>&1 || rc=$?
+  assert_eq "2" "$rc" "a positional argument is a usage error"
+  teardown
+}
+
+test_attested_tree() {
+  echo "test: attested --tree reads the tree's index, not the working copy's"
+  setup
+  _avb_index '{"docs/a.md": ae("ra"; t1)}'
+  git add -A && git commit -m "index" --quiet
+  _avb_index '{"docs/b.md": ae("rb"; t1)}'
+  local out rc=0
+  out=$("$DOC_TOOLS" attested --tree HEAD 2>&1) || rc=$?
+  assert_eq "0" "$rc" "--tree: exit 0"
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/a.md" "--tree HEAD: the committed index"
+  assert_json_field "$out" '.range' "null" "--tree: range null"
+  out=$("$DOC_TOOLS" attested 2>&1)
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/b.md" "no option: the working copy's index"
+  rc=0
+  "$DOC_TOOLS" attested --tree no-such-ref >/dev/null 2>&1 || rc=$?
+  assert_eq "1" "$rc" "--tree naming no tree: exit 1"
+  teardown
+}
+
+test_attested_range_new_changed_unchanged() {
+  echo "test: attested --range lists an attestation new or changed in the range (reason, content_hash, refs; not at)"
+  setup
+  _avb_range '{
+    "docs/new.md": e("sha256:aa"; {"src/": o2}; t1),
+    "docs/same.md": ae("rs"; t1),
+    "docs/reason.md": ae("old reason"; t1),
+    "docs/at.md": ae("ra"; t1),
+    "docs/refs.md": ae("rr"; t1),
+    "docs/wasinert.md": (ae("rw"; t1) | .code_oids["src/"] = o1)}' '{
+    "docs/new.md": ae("rn"; t2),
+    "docs/same.md": ae("rs"; t1),
+    "docs/reason.md": ae("new reason"; t2),
+    "docs/at.md": ae("ra"; t2),
+    "docs/refs.md": (ae("rr"; t1) | .attested.refs["src/"].from = l1),
+    "docs/wasinert.md": ae("rw"; t1)}'
+  local out rc=0
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1) || rc=$?
+  assert_eq "0" "$rc" "exit 0"
+  assert_json_field "$out" '.range' "main...topic" "range echoed"
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' \
+    "docs/new.md,docs/reason.md,docs/refs.md,docs/wasinert.md" \
+    "new, reason changed, refs changed and inert-at-base listed; same object and at-only change not"
+  assert_json_field "$out" '.count' "4" "count 4"
+  assert_json_field "$out" '.attested[1].reason' "new reason" "the head's reason"
+  assert_json_field "$out" '.unexplained_count' "0" "no unexplained stamp"
+  teardown
+}
+
+test_attested_range_inert_at_head() {
+  echo "test: attested --range never lists an object not in force at the head, nor a record doc's"
+  setup
+  _avb_range '{
+    "docs/x.md": e("sha256:aa"; {"src/": o1}; t1),
+    "docs/rec.md": (e("sha256:aa"; {"src/": o1}; t1) | .doc_type = "plan")}' '{
+    "docs/x.md": (ae("rx"; t2) | .attested.at = t1),
+    "docs/rec.md": (ae("rp"; t2) | .doc_type = "plan")}'
+  local out
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1)
+  assert_json_field "$out" '.count' "0" "inert (at before last_verified) and record: not listed"
+  assert_json_field "$out" '.unexplained | map(.doc) | join(",")' "docs/x.md" \
+    "the inert object explains nothing: x is an unexplained stamp; the record is not"
+  teardown
+}
+
+test_attested_range_renamed_doc() {
+  echo "test: attested --range lists a doc renamed in the range as new"
+  setup
+  _avb_range '{"docs/old.md": ae("rr"; t1)}' '{"docs/new.md": ae("rr"; t1)}'
+  local out
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1)
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/new.md" "the new key is listed"
+  assert_json_field "$out" '.unexplained_count' "0" "a key not in both is never unexplained"
+  teardown
+}
+
+test_attested_range_unexplained() {
+  echo "test: attested --range lists a hand stamp of a moved, unedited doc as unexplained, with its changed refs"
+  setup
+  _avb_range '{
+    "docs/hand.md": e("sha256:aa"; {"src/": o1, "lib/": l1, "old/": l1}; t1),
+    "docs/edited.md": e("sha256:aa"; {"src/": o1}; t1),
+    "docs/attested.md": e("sha256:aa"; {"src/": o1}; t1),
+    "docs/still.md": e("sha256:aa"; {"src/": o2}; t1),
+    "docs/unstamped.md": e("sha256:aa"; {"src/": o1}; t1),
+    "docs/rec.md": (e("sha256:aa"; {"src/": o1}; t1) | .doc_type = "plan"),
+    "docs/archive/a.md": e("sha256:aa"; {"src/": o1}; t1),
+    "docs/dep.md": (e("sha256:aa"; {"src/": o1}; t1) | .status = "deprecated"),
+    "docs/kept.md": ae("rk"; t1)}' '{
+    "docs/hand.md": e("sha256:aa"; {"src/": o2, "lib/": l1, "new/": o1}; t2),
+    "docs/edited.md": e("sha256:bb"; {"src/": o2}; t2),
+    "docs/attested.md": ae("ra"; t2),
+    "docs/still.md": e("sha256:aa"; {"src/": o2}; t2),
+    "docs/unstamped.md": e("sha256:aa"; {"src/": o2}; t1),
+    "docs/rec.md": (e("sha256:aa"; {"src/": o2}; t2) | .doc_type = "plan"),
+    "docs/archive/a.md": e("sha256:aa"; {"src/": o2}; t2),
+    "docs/dep.md": (e("sha256:aa"; {"src/": o2}; t2) | .status = "deprecated"),
+    "docs/kept.md": (ae("rk"; t1) | .code_oids["lib/"] = l1 | .last_verified = t2)}'
+  local out o1=1111111111111111111111111111111111111111 o2=2222222222222222222222222222222222222222 \
+    l1=3333333333333333333333333333333333333333
+  out=$("$DOC_TOOLS" attested --range main...topic 2>&1)
+  assert_json_field "$out" '.unexplained | map(.doc) | join(",")' "docs/hand.md,docs/kept.md" \
+    "hand-stamped and an old attestation that no longer explains: unexplained; edited, attested, nothing moved, not re-stamped, record, archived, deprecated: not"
+  assert_json_field "$out" '.unexplained_count' "2" "unexplained_count 2"
+  assert_json_field "$out" '.unexplained[0] | tojson' \
+    "{\"doc\":\"docs/hand.md\",\"doc_type\":\"architecture\",\"last_verified\":\"2026-12-05T10:00:00Z\",\"refs\":[{\"ref\":\"new/\",\"from\":null,\"to\":\"$o1\"},{\"ref\":\"old/\",\"from\":\"$l1\",\"to\":null},{\"ref\":\"src/\",\"from\":\"$o1\",\"to\":\"$o2\"}]}" \
+    "each item: doc, doc_type, last_verified, the changed refs sorted (added, removed, moved)"
+  assert_json_field "$out" '.unexplained[1].refs | tojson' "[{\"ref\":\"lib/\",\"from\":null,\"to\":\"$l1\"}]" \
+    "kept: only the ref that changed"
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/attested.md" "the attested stamp is listed as attested"
+  teardown
+}
+
+test_attested_range_errors() {
+  echo "test: attested --range: a bad range or a head without the index exits 1 with one line; misuse is a usage error"
+  setup
+  _avb_index '{"docs/a.md": ae("ra"; t1)}'
+  git add -A && git commit -m "index" --quiet
+  local out rc lines
+  rc=0
+  out=$("$DOC_TOOLS" attested --range no-such-ref...HEAD 2>&1) || rc=$?
+  assert_eq "1" "$rc" "unresolvable base: exit 1"
+  lines=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+  assert_eq "1" "$lines" "unresolvable base: one line"
+  assert_contains "$out" "no-such-ref" "…naming the revision"
+
+  rc=0
+  out=$("$DOC_TOOLS" attested --range HEAD...HEAD~1 2>&1) || rc=$?
+  assert_eq "1" "$rc" "head without the index: exit 1"
+  lines=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+  assert_eq "1" "$lines" "head without the index: one line"
+
+  rc=0
+  out=$("$DOC_TOOLS" attested --range HEAD~1...HEAD 2>&1) || rc=$?
+  assert_eq "0" "$rc" "base without the index: exit 0"
+  assert_json_field "$out" '.attested | map(.doc) | join(",")' "docs/a.md" "base without the index: every head attestation is new"
+
+  printf '{"docs": []}\n' > docs/.doc-index.json
+  git add -A && git commit -m "bad index" --quiet
+  rc=0
+  out=$("$DOC_TOOLS" attested --range HEAD~1...HEAD 2>&1) || rc=$?
+  assert_eq "1" "$rc" "head index of the wrong shape: exit 1"
+  lines=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+  assert_eq "1" "$lines" "head index of the wrong shape: one line"
+
+  local bad
+  for bad in "HEAD..HEAD" "...HEAD" "HEAD..." "HEAD"; do
+    rc=0
+    "$DOC_TOOLS" attested --range "$bad" >/dev/null 2>&1 || rc=$?
+    assert_eq "2" "$rc" "--range '$bad' (not <a>...<b>): usage error"
+  done
+  rc=0
+  "$DOC_TOOLS" attested --range HEAD...HEAD --tree HEAD >/dev/null 2>&1 || rc=$?
+  assert_eq "2" "$rc" "--range with --tree: usage error"
+  teardown
+}
+
 test_attested_older_writer_paths() {
   echo "test: an older writer's stamps over an entry carrying attested leave it inert; build-index --force drops it"
   local has='.docs["docs/architecture.md"] | has("attested")' h
@@ -12521,6 +12742,13 @@ run_tests() {
   test_check_freshness_attested_in_force
   test_check_freshness_attested_inert_cases
   test_status_attested
+  test_attested_lists_in_force
+  test_attested_tree
+  test_attested_range_new_changed_unchanged
+  test_attested_range_inert_at_head
+  test_attested_range_renamed_doc
+  test_attested_range_unexplained
+  test_attested_range_errors
   test_check_freshness_attested_on_legacy_entry
   test_attested_older_writer_paths
   test_update_index_moved_unedited_needs_reason
