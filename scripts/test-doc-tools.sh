@@ -4492,6 +4492,100 @@ test_move_entry_repoints_legacy_code_refs() {
   teardown
 }
 
+# _mv_att_fixture: docs/workflows.md cites docs/architecture.md and src/, is
+# re-baselined, and then written by hand as attested on the doc it cites;
+# docs/guide.md cites src/ only, with no attested. Leaves the cwd in the fixture.
+_mv_att_fixture() {
+  setup
+  echo "# W" > docs/workflows.md
+  echo "# G" > docs/guide.md
+  git add -A && git commit -m "add" --quiet
+  printf 'docs/architecture.md:src/:architecture\ndocs/workflows.md:docs/architecture.md,src/:workflows\ndocs/guide.md:src/:guide\n' \
+    | "$DOC_TOOLS" build-index 2>/dev/null
+  "$DOC_TOOLS" update-index docs/workflows.md >/dev/null 2>&1
+  jq '.docs["docs/workflows.md"] |= (.attested = {reason: "a cited page was renamed", at: .last_verified,
+        content_hash: .content_hash,
+        refs: {"docs/architecture.md": {from: "1111111111111111111111111111111111111111",
+                                        to: .code_oids["docs/architecture.md"]}}})' \
+    docs/.doc-index.json > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+}
+
+# _mv_att_check <label> <before-json>: after the move of docs/architecture.md
+# to docs/arch-renamed.md, workflows.md's attested.refs key followed the
+# code_oids key with the same {from, to}, the object is still in force, and no
+# entry gained an attested it did not have.
+_mv_att_check() {
+  local label="$1" before="$2" json out want
+  json=$(cat docs/.doc-index.json)
+  want=$(printf '%s' "$before" | jq -c '.docs["docs/workflows.md"].attested.refs["docs/architecture.md"]')
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs | keys | join(",")' \
+    "docs/arch-renamed.md" "$label: the attested ref key names the new path, the old one is gone"
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs["docs/arch-renamed.md"] | tojson' \
+    "$want" "$label: the moved ref keeps its {from, to}"
+  assert_json_field "$json" '.docs["docs/workflows.md"].attested.refs["docs/arch-renamed.md"].to == .docs["docs/workflows.md"].code_oids["docs/arch-renamed.md"]' \
+    "true" "$label: to still equals the repointed code_oids id"
+  assert_json_field "$json" '[.docs[] | select(has("attested"))] | length' "1" \
+    "$label: no entry without attested gained one"
+  assert_eq "$(printf '%s' "$before" | jq -c '.docs["docs/guide.md"]')" \
+    "$(printf '%s' "$json" | jq -c '.docs["docs/guide.md"]')" "$label: an entry with no attested is unchanged"
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/workflows.md"].attested.reason' "a cited page was renamed" \
+    "$label: check-freshness still reports the attested in force"
+  assert_json_field "$out" '.docs["docs/workflows.md"].attested.refs | map(.ref) | join(",")' \
+    "docs/arch-renamed.md" "$label: under the new ref path"
+}
+
+test_move_entry_repoints_attested_refs() {
+  echo "test: move-entry repoints attested.refs keys as it repoints code_oids keys, in both forms"
+  local before
+  _mv_att_fixture
+  before=$(cat docs/.doc-index.json)
+  git mv docs/architecture.md docs/arch-renamed.md
+  git commit -m "rename" --quiet
+  "$DOC_TOOLS" move-entry docs/architecture.md docs/arch-renamed.md >/dev/null 2>&1
+  _mv_att_check "positional" "$before"
+  teardown
+
+  _mv_att_fixture
+  before=$(cat docs/.doc-index.json)
+  git mv docs/architecture.md docs/arch-renamed.md
+  git commit -m "rename" --quiet
+  printf 'docs/architecture.md\tdocs/arch-renamed.md\n' | "$DOC_TOOLS" move-entry --stdin >/dev/null 2>&1
+  _mv_att_check "--stdin" "$before"
+  teardown
+}
+
+test_move_entry_attested_refs_own_key_wins() {
+  echo "test: move-entry keeps an attested ref the entry already records under the new path, as code_oids does"
+  _mv_att_fixture
+  jq '.docs["docs/workflows.md"].attested.refs["docs/arch-renamed.md"] = {from: null, to: "2222222222222222222222222222222222222222"}' \
+    docs/.doc-index.json > docs/.idx.tmp && mv docs/.idx.tmp docs/.doc-index.json
+  git mv docs/architecture.md docs/arch-renamed.md
+  "$DOC_TOOLS" move-entry docs/architecture.md docs/arch-renamed.md >/dev/null 2>&1
+  assert_json_field "$(cat docs/.doc-index.json)" \
+    '.docs["docs/workflows.md"].attested.refs | to_entries | map("\(.key)=\(.value.to)") | join(",")' \
+    "docs/arch-renamed.md=2222222222222222222222222222222222222222" "the own key wins, no stray key"
+  teardown
+}
+
+test_move_entry_keeps_a_moved_entrys_attested_in_force() {
+  echo "test: an attested entry that is itself moved (unedited) keeps an attested in force"
+  _att_fixture
+  local before out
+  before=$(jq -c '.docs["docs/architecture.md"].attested' docs/.doc-index.json)
+  git mv docs/architecture.md docs/arch-renamed.md
+  "$DOC_TOOLS" move-entry docs/architecture.md docs/arch-renamed.md >/dev/null 2>&1
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/arch-renamed.md"].attested | tojson' \
+    "$before" "the object travels with the entry unchanged"
+  assert_json_field "$(cat docs/.doc-index.json)" \
+    '.docs["docs/arch-renamed.md"] | .attested.content_hash == .content_hash' "true" \
+    "the re-hash of an unedited doc still equals the object's content_hash (rule 2)"
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/arch-renamed.md"].attested.reason' "r" "check-freshness reports it attested"
+  assert_json_field "$out" '.summary.attested' "1" "summary.attested 1"
+  teardown
+}
+
 # --- audit-merges: replay index merges through the driver as an oracle ---------
 
 # A fixture with two indexed docs, the index merge attribute, and a side branch
@@ -12557,6 +12651,9 @@ run_tests() {
   test_move_entry_stdin_reports_code_refs_repoint
   test_move_entry_stdin_chain_repoints_code_refs_once
   test_move_entry_repoints_legacy_code_refs
+  test_move_entry_repoints_attested_refs
+  test_move_entry_attested_refs_own_key_wins
+  test_move_entry_keeps_a_moved_entrys_attested_in_force
   test_audit_merges_finds_a_silent_revert
   test_audit_merges_clean_through_the_driver
   test_audit_merges_reports_a_refusal

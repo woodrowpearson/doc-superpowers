@@ -5743,7 +5743,8 @@ cmd_move_entry() {
   # key moves with it and keeps its recorded id: a rename keeps the blob, so the
   # citing doc's verdict is unchanged, and a rename-plus-edit reads stale, as it
   # should. When an entry also records the new path as a ref of its own, that
-  # ref's id wins over the moved one's. The batch is one simultaneous rename, so
+  # ref's id wins over the moved one's. attested.refs keys move the same way.
+  # The batch is one simultaneous rename, so
   # a chain a→b, b→c maps every old path through $m once, never twice.
   # shellcheck disable=SC2016  # jq program, not shell expansion
   _index_apply '$mv[0] as $m
@@ -5773,6 +5774,17 @@ cmd_move_entry() {
           | (if (.code_oids | type) == "object"
                 and any(.code_oids | keys[]; $m[.] != null)
              then .code_oids |= ([to_entries[]
+                    | {k: (if $m[.key] != null then $m[.key].new else .key end),
+                       v: .value, moved: ($m[.key] != null)}] as $p
+                  | reduce $p[] as $e ({};
+                      if has($e.k) and $e.moved then . else .[$e.k] = $e.v end))
+             else . end)
+          # attested.refs is keyed by ref path like code_oids, and its keys
+          # move the same way (an own key for the new path wins), so a renamed
+          # ref keeps its attestation. An entry without the object is untouched.
+          | (if (.attested | type) == "object" and (.attested.refs | type) == "object"
+                and any(.attested.refs | keys[]; $m[.] != null)
+             then .attested.refs |= ([to_entries[]
                     | {k: (if $m[.key] != null then $m[.key].new else .key end),
                        v: .value, moved: ($m[.key] != null)}] as $p
                   | reduce $p[] as $e ({};
