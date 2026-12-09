@@ -1515,12 +1515,51 @@ test_attested_merged_result_never_inert() {
     assert_json_field "$DRV_OUT" "$ATT_OF" "none" "an attested older than last_verified is dropped ($way)"
     assert_json_field "$DRV_OUT" '.docs["docs/a.md"].doc_type' "guide" "the other side's change kept ($way)"
   done
-  # whole-entry picks are left as that side wrote them (no field merge ran)
+  # An entry only one side changed is that side's as written, an inert attested
+  # included (coordinator ruling): no field merge runs, and readers ignore the
+  # object. Theirs changes another entry, so both sides changed the file and git
+  # really runs the driver. Ours' object is inert by rule 4 (at before last_verified).
   att_base_attested
+  derive "$B" '.docs["docs/b.md"] = .docs["docs/a.md"] | del(.docs["docs/b.md"].attested)'
   derive "$O" '.docs["docs/a.md"] += {code_commit: "c1", last_verified: "2026-01-01T00:00:03Z"}'
-  cp "$B" "$T"
+  derive "$T" '.docs["docs/b.md"].doc_type = "guide"'
+  local ours_att fresh
+  ours_att=$(jq -c '.docs["docs/a.md"].attested' "$O")
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "one-sided entry beside a change of another ($way): exit 0"
+    assert_eq "$ours_att" "$(jq -c '.docs["docs/a.md"].attested' <<<"$DRV_OUT")" "the one-sided entry's inert attested is ours', byte for byte ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/b.md"].doc_type' "guide" "the other entry's change merged ($way)"
+  done
+  # ...and a reader does not report it: check-freshness on the merged index
+  setup
+  echo "# a" > docs/a.md
+  echo "# b" > docs/b.md
+  echo "// a" > src/a.js
+  echo "// b" > src/b.js
+  git add -A && git commit -qm "files"
   drive
-  assert_json_field "$DRV_OUT" "$ATT_OF" "fixture: base reason 2026-01-01T00:00:01Z src/a.js" "an entry only one side changed is that side's, byte for byte"
+  printf '%s\n' "$DRV_OUT" > docs/.doc-index.json
+  fresh=$("$DOC_TOOLS" check-freshness 2>/dev/null || true)
+  assert_json_field "$fresh" '.docs | has("docs/a.md")' "true" "check-freshness reports the one-sided doc"
+  assert_json_field "$fresh" '.docs["docs/a.md"] | has("attested")' "false" "check-freshness does not show the inert attested"
+  assert_json_field "$fresh" '.summary.attested' "0" "check-freshness counts no attested doc"
+  teardown
+}
+
+test_attested_rekey_rehash_drops() {
+  echo ""
+  echo "--- a re-key whose move re-hashed the doc: the base's attested, now inert against the new hash, is dropped ---"
+  att_base_attested
+  derive "$O" '.docs |= with_entries(if .key == "docs/a.md" then .key = "docs/a2.md" | .value.content_hash = "sha256:h9" else . end)'
+  derive "$T" '.docs["docs/a.md"].doc_type = "guide"'
+  for way in drive drive_swapped; do
+    "$way"
+    assert_eq "0" "$DRV_RC" "re-key with a re-hash vs a change ($way): exit 0"
+    assert_json_field "$DRV_OUT" '.docs | keys | join(",")' "docs/a2.md" "re-keyed ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/a2.md"] | "\(.content_hash) \(.doc_type)"' "sha256:h9 guide" "the mover's hash and the other side's change ($way)"
+    assert_json_field "$DRV_OUT" '.docs["docs/a2.md"] | has("attested")' "false" "the attested inert against the mover's hash is dropped ($way)"
+  done
 }
 
 test_attested_case1_one_side
@@ -1532,6 +1571,7 @@ test_attested_case5_newer_whole
 test_attested_case6_tie
 test_attested_case7_rekey
 test_attested_merged_result_never_inert
+test_attested_rekey_rehash_drops
 write_index "$B" "{\"docs/a.md\": $ENTRY}"
 
 echo ""
