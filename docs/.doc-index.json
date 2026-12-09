@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2026-12-09T13:53:04Z",
+  "generated_at": "2026-12-09T14:20:32Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
@@ -14,16 +14,16 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "1273a66ce781d8fa0270a90c09fff6cada7d02f1",
+      "code_commit": "5b9d05f560df8dc485577ad20e4a9041f10109f4",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T13:53:04Z",
+      "last_verified": "2026-12-09T14:20:32Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "e4a751d481ad8330afccadf70adfac472af3ade3",
-        "scripts/": "4c4b6b32594f52edc32f1fed7bb64d752da2e89e",
-        "references/": "4990c7e800f21ac8bb49428c63df255e8e5d4a90",
+        "scripts/": "d8842abd6c019ef4debf3329dc082960377bac9a",
+        "references/": "8beb37aa2496530fc43aca7a74c6e839cc186359",
         "evals/": "dd9b4491d9e2c66f8c170ed20e749fe3d61d608f",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "123bad795c15aefa305cf0823cdd72a555cbda0e"
@@ -39,16 +39,16 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "1273a66ce781d8fa0270a90c09fff6cada7d02f1",
+      "code_commit": "5b9d05f560df8dc485577ad20e4a9041f10109f4",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T13:53:04Z",
+      "last_verified": "2026-12-09T14:20:32Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "e4a751d481ad8330afccadf70adfac472af3ade3",
-        "scripts/": "4c4b6b32594f52edc32f1fed7bb64d752da2e89e",
-        "references/": "4990c7e800f21ac8bb49428c63df255e8e5d4a90",
+        "scripts/": "d8842abd6c019ef4debf3329dc082960377bac9a",
+        "references/": "8beb37aa2496530fc43aca7a74c6e839cc186359",
         "evals/": "dd9b4491d9e2c66f8c170ed20e749fe3d61d608f",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "123bad795c15aefa305cf0823cdd72a555cbda0e"
@@ -63,17 +63,17 @@
         "scripts/doc-tools.sh",
         "scripts/hooks"
       ],
-      "code_commit": "1273a66ce781d8fa0270a90c09fff6cada7d02f1",
+      "code_commit": "5b9d05f560df8dc485577ad20e4a9041f10109f4",
       "doc_type": "conventions",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T13:53:04Z",
+      "last_verified": "2026-12-09T14:20:32Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "e4a751d481ad8330afccadf70adfac472af3ade3",
-        "references/doc-spec.md": "b14517c00b9a0c218ecbcf36a3feccc696e11e89",
+        "references/doc-spec.md": "2429c4dd09dec164b405524f87c75af5ef5ec93b",
         "references/spec-lifecycle-actions.md": "c522bd3b3e69b10c4786c99a18c983bfa9ccfb46",
-        "scripts/doc-tools.sh": "ab3555f01cf3c0205b2882dbe72277e683d1de7c",
+        "scripts/doc-tools.sh": "be89a5c85e0a5a101f4690a6e1a3b2c91b52b7f3",
         "scripts/hooks": "6e9a37e11c2e2e98d5be3394b9f662b6095804c1"
       }
     },
@@ -85,17 +85,17 @@
         "scripts/hooks/install.sh",
         "scripts/doc-tools.sh"
       ],
-      "code_commit": "1273a66ce781d8fa0270a90c09fff6cada7d02f1",
+      "code_commit": "5b9d05f560df8dc485577ad20e4a9041f10109f4",
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T13:53:04Z",
+      "last_verified": "2026-12-09T14:20:32Z",
       "implementation": [],
       "code_oids": {
         "README.md": "d0c77cf040f4499b5a9ad8231ddec55ff7fb5e28",
         "skills/doc-superpowers/SKILL.md": "e4a751d481ad8330afccadf70adfac472af3ade3",
         "scripts/hooks/install.sh": "e07f68396deec71f9174bca79f2abde3bcfd643e",
-        "scripts/doc-tools.sh": "ab3555f01cf3c0205b2882dbe72277e683d1de7c"
+        "scripts/doc-tools.sh": "be89a5c85e0a5a101f4690a6e1a3b2c91b52b7f3"
       }
     },
     "docs/workflows/doc-superpowers.md": {
@@ -105,16 +105,16 @@
         "scripts/",
         "references/"
       ],
-      "code_commit": "1273a66ce781d8fa0270a90c09fff6cada7d02f1",
+      "code_commit": "5b9d05f560df8dc485577ad20e4a9041f10109f4",
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T13:53:04Z",
+      "last_verified": "2026-12-09T14:20:32Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "e4a751d481ad8330afccadf70adfac472af3ade3",
-        "scripts/": "4c4b6b32594f52edc32f1fed7bb64d752da2e89e",
-        "references/": "4990c7e800f21ac8bb49428c63df255e8e5d4a90"
+        "scripts/": "d8842abd6c019ef4debf3329dc082960377bac9a",
+        "references/": "8beb37aa2496530fc43aca7a74c6e839cc186359"
       }
     },
     "docs/plans/2026-03-26-audit-report.md": {
