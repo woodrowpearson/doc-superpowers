@@ -1,6 +1,7 @@
 # Archive verb for terminal documents — design
 
-**Status:** Draft — 2026-12-08. Project P3 of the doc-truth program.
+**Status:** Approved with conditions — 2026-12-08, by the coordinator's independent review. Its items are folded in
+below and marked C1, I1–I7 and M1–M4. Project P3 of the doc-truth program.
 
 ## Intent
 
@@ -93,15 +94,24 @@ doc-tools.sh archive --apply [<doc>...] [--base <ref>] [--quiet-days <N>]
   `origin/HEAD` points at, else `origin/main`.
 - **`--quiet-days <N>`:** a whole number, default 30 or the config's value. `0` makes any landed doc quiet.
 - **`--json`:** list only. Usage error with `--apply`.
+- **In CI (C1):** `--apply` refuses with exit 1 and moves nothing when `GITHUB_ACTIONS` or `CI` is set to a
+  non-empty value. The AI templates allow `Bash(.github/scripts/doc-tools.sh:*)` and run `update`, and
+  `commit-changes.sh` would commit whatever moved, so without this refusal CI could move files. No opt-in variable
+  overrides it: CI never moves files. A list run in CI is allowed.
 
 ### What a candidate is
 
 The verb reads `docs/.doc-index.json`. Entries whose key is under `docs/archive/` are never candidates, and
 neither are keys outside `docs/` (they have no archive destination, see below). For each remaining entry it reads:
 
-- **The index's own state.** An entry with `status: "deprecated"` or a non-null `superseded_by` is a `status`
-  candidate of any doc type, with detail `deprecated in index` or `superseded by <doc>`. These docs were retired
-  but never moved.
+- **The index's own state (I3).** An entry with index `status: "deprecated"` is a `status` candidate of any doc
+  type (`deprecated in index`). These docs were retired but never moved.
+  - A non-null `superseded_by` alone is not enough: `undeprecate-entry` without `--clear-superseded-by` leaves it
+    set on a doc that is back in use.
+  - Such a doc is a `status` candidate only when its text status is also terminal for its type (detail
+    `superseded by <doc>`).
+  - Otherwise it is listed as a `quiet` candidate, the weaker reason, whatever its type and subject to the quiet
+    rule's checks, and moves only when named.
 - **The doc's status text.** Front-matter `status:` comes first. Otherwise it is the first `**Status**:` line
   (either colon placement) within 20 lines after the front matter, outside fenced blocks. This is the same rule
   and the same window that doc-search's `corpus.py` uses, so a doc this verb calls terminal by status is one
@@ -128,12 +138,15 @@ neither are keys outside `docs/` (they have no archive destination, see below). 
 - **On a ledger host** (`docs/ledger/config.json` exists), the ledger decides for its own items, so the two
   cannot disagree:
   - The verb runs `doc-tools.sh ledger ls --json` once.
+  - It runs with `DOC_TOOLS_LEDGER_OFFLINE=1`, as V5 does, so no adapter and no network is touched.
   - Any indexed doc whose path is an item's `path` (whatever its `doc_type`, and wherever `items.globs` put it) is
-    a `status` candidate exactly when its `class` is `fixed`, `closed` or `wontfix` and it is not `archived`. The
-    ledger's own status field names and phrase lists apply, and the phrase table is not used for it.
+    a `status` candidate exactly when the item's `derived` status is `superseded`, `won't fix`, `closed` or
+    `shipped`, and it is not `archived` (I4).
+  - `class` is not used, because the `fixed` class also holds `merged · owed: …` items that still owe work.
+  - The ledger's own status field names and phrase lists apply. The phrase table is not used for its items.
   - An `issue`-typed doc that is not a ledger item falls back to the table.
-  - If `ledger ls` cannot run (exit 2), the list says `ledger items: unavailable (<reason>)` and lists no ledger
-    item. Nothing is guessed.
+  - If `ledger ls` cannot run, the list says `ledger items: unavailable (<reason>)`. No ledger item and no
+    `issue`-typed doc is then a status candidate. Nothing is guessed.
 - **`docs/archive/config.json`** (optional; my call, see D7) can override the table per doc type, plus
   `quiet_days`:
 
@@ -162,7 +175,10 @@ hold:
 5. **Its last change on the base is at least N days old.** The age is the committer date of the newest
    first-parent commit on `<base>` that changed the doc (`git log --first-parent -1 --format=%H%x09%ct <base> --
    <doc>`).
-   - With `--first-parent`, a merge commit counts as changing the doc when it differs from its first parent.
+   - The pass uses `--first-parent --diff-merges=first-parent` explicitly (M1), so a merge commit counts as
+     changing the doc when it differs from its first parent.
+   - `--diff-merges` needs git 2.31 or later. With an older git the list says `quiet: unavailable (git older than
+     2.31)` instead of guessing.
    - The date is therefore the day the work reached the base: a squash merge is dated by the squash, and a merge
      commit by the merge, never by an old commit on the feature branch.
    - All quiet-eligible docs are covered by one `git log --first-parent --name-only` pass over `<base>`, limited
@@ -189,8 +205,15 @@ candidate is listed with `blocked: destination not in items.archive_globs`, beca
 legacy or finalized maps is blocked too (`blocked: path named in <map file>`): a moved item would break that
 lookup, and the verb writes no ledger file.
 
-**Spec claims.** When `docs/spec-claims/` exists, a candidate named by a sidecar's `doc` field is blocked while any
-of that sidecar's claims is not `retired` (`blocked: spec claims not retired (<sidecar>)`). Moving it would turn
+**Spec claims.** When `docs/spec-claims/` exists, a candidate is blocked in three cases:
+
+- a sidecar's `doc` field names it and any of that sidecar's claims is not `retired` (`blocked: spec claims not
+  retired (<sidecar>)`);
+- an unretired claim's `tracker` is its path, so V5 would fire (`blocked: tracker of unretired claim <id>`; I5);
+- it is a plan with a `docs/spec-claims/gates/<plan stem>/` directory that holds no `final.json`, so the plan's
+  claims gate is still open (`blocked: claims gate open (<dir>)`; I5).
+
+In the first case, Moving it would turn
 every such claim into a V1 finding, and the next commit's claims check would fail. The skill flow tells the user to
 retire or move those claims first (`references/spec-claims.md`). A sidecar whose claims are all retired does not
 block. The verb never writes a sidecar.
@@ -198,7 +221,7 @@ block. The verb never writes a sidecar.
 ### List output
 
 ```
-Archive candidates (base origin/main, quiet after 30 days)
+Archive candidates (base origin/main at 9f8e7d6, 2026-06-12; quiet after 30 days)
 
 By status (3) — `archive --apply` moves these:
   docs/issues/2026-01-04-cache-miss.md      issue  Resolved          → docs/archive/issues/…
@@ -213,14 +236,20 @@ Mentioned elsewhere (fix these links after moving):
   docs/adr/0003-queue.md: docs/architecture/overview.md, docs/adr/0007-stream.md
 ```
 
+- The header names the base commit and its committer date (M4). A local `origin/main` that has not been fetched
+  lately makes the quiet rule older than it looks.
 - Each section is printed only when it has rows.
 - Nothing found prints `No archive candidates.`
 - Blocked candidates (destination taken, not tracked by git, outside `archive_globs`) are listed under
   `Blocked`, each with its reason. A plain `--apply` skips them and reports them.
 
-**Mentions:** tracked `*.md` files, outside `docs/archive/` and other than the doc itself, that contain the doc's
-repository path or its file name. This is one `git grep -F -o` pass with every candidate's path and file name as
-patterns. File names catch relative links, and the dated names that plans and issues use are specific enough.
+**Mentions (M2):** tracked files of any kind (docs, JSON sidecars, workflows, evals, scripts) that contain the doc's
+path. Files under `docs/archive/`, the doc itself and `docs/.doc-index.json` are left out.
+
+- This is one `git grep -F -o` pass with each candidate's paths as patterns.
+- The patterns are the repository path (`docs/plans/a.md`) and the path below `docs/` (`plans/a.md`), which is how
+  most relative links from other docs are written.
+- A bare file name is not used, because it over-matches.
 
 **`--json`:**
 
@@ -243,13 +272,21 @@ All checks run before anything moves.
    - On a ledger host, the destination matches `archive_globs`.
    - Any failure means exit 1 and nothing moved. A plain `--apply` leaves blocked docs out instead of failing; a
      named doc that is blocked fails the batch.
-2. **Move the files:** `mkdir -p` each destination directory, then `git mv <old> <new>` for each doc. If one fails,
-   the ones already moved are moved back in reverse, and the verb exits 1.
-3. **Re-key the index** with one `move-entry --stdin` batch of `<old>\t<new>` lines, through the verb's own
-   dispatch so all of `move-entry`'s checks run. `move-entry` also repoints other entries' `replaces`,
-   `superseded_by` and `code_refs`. If it fails, every `git mv` is reversed and the verb exits 1, leaving the index
-   unchanged (the batch is all or nothing).
-4. **Deprecate:** run `deprecate-entry <new>...` on the moved docs. It keeps each existing `superseded_by`. After a
+2. **Move the files.**
+   - `mkdir -p` each destination directory, remembering each directory it creates, then `git mv <old> <new>` for
+     each doc.
+   - An INT/TERM/EXIT trap is set before the first move and stays until step 3 succeeds (I1).
+   - If a move fails or the trap fires, the finished moves are reversed in reverse order, the directories this
+     run created are removed when empty (M3), and the verb exits 1.
+   - If a reverse `git mv` fails, the verb prints the exact `git mv` lines still to run and exits 1.
+3. **Re-key the index** with one `move-entry --stdin` batch of `<old>\t<new>` lines.
+   - It runs as a child process (`"$BASH" "$0" move-entry --stdin`), so `move-entry`'s own `exit`, `_die` and
+     `_usage_error` cannot end the run before the rollback (I1). The verb holds no index lock of its own while the
+     child runs.
+   - `move-entry` also repoints other entries' `replaces`, `superseded_by` and `code_refs`.
+   - If it fails, the moves are reversed as in step 2 and the verb exits 1. The index is unchanged, because the
+     batch is all or nothing.
+4. **Deprecate:** run `deprecate-entry <new>...` on the moved docs, also as a child process. It keeps each existing `superseded_by`. After a
    successful `move-entry` every new key exists, so this cannot report a missing key. If it fails anyway, the verb
    prints the command to re-run and exits 1, without reversing: the files and keys already agree.
 5. **Report** `Archived N doc(s)`, the moves, and the mentions left to fix.
@@ -268,28 +305,41 @@ There is a new action, `/doc-superpowers archive`, and the same flow runs as a s
    - move these named docs (any mix of status and quiet);
    - move nothing.
    For quiet candidates, say plainly that the age rule cannot see another branch still using a plan.
-3. On a yes, run `archive --apply` or `archive --apply <doc>...`.
+3. On a yes, run `archive --apply <doc>...` naming exactly the docs shown and agreed to, never a plain `--apply`,
+   so that the yes covers exactly the list shown (I2). A plain `--apply` is for a person at a terminal.
 4. For each mention reported, update the link to the new path (each is an edit to the mentioning doc, under the
    normal `update` rules), then show the diff.
 5. Commit nothing unless the user asks.
+
+In a CI run (`GITHUB_ACTIONS` or `CI` set), the flow only lists: it shows the candidates in its report and never
+runs `--apply`, which would refuse anyway (C1).
 
 The *Safety Rules*' "Confirm before moving docs" covers this. The manual recipe rows in SKILL.md (*Doc
 archived*, the `update` and `sync` archive lines) point at the verb as the way to do it.
 
 ### doc-search's default `terminal_statuses`
 
-The default widens from `["deprecated", "superseded", "archived"]` to the words that mean "done" in every doc type
-in which they appear:
+`is_terminal` reads only a status's first word, whatever the doc type. Widening the flat list would hide a spec, ADR
+or guide whose status begins `Completed` or `Done` forever, and the verb would never list it (I6). The change is
+made per doc type instead:
 
-`deprecated`, `superseded`, `archived`, `rejected`, `withdrawn`, `abandoned`, `cancelled`, `canceled`,
-`completed`, `done`, `finished`, `fixed`, `resolved`, `closed`, `obsolete`, `wontfix`.
+- `search.terminal_statuses` keeps its meaning and its default, `["deprecated", "superseded", "archived"]`, for
+  every type.
+- A new key, `search.terminal_statuses_by_type` (`{"<doc_type>": ["<word>", …]}`), adds words for one doc type.
+  `is_terminal` reads the type from `DocMeta.doc_type`.
+- Its default mirrors the verb's table, in single words:
+  - `adr`: `rejected`, `withdrawn`;
+  - `design-spec`: `rejected`, `abandoned`, `withdrawn`;
+  - `plan`: `completed`, `complete`, `done`, `finished`, `implemented`, `abandoned`, `cancelled`, `canceled`;
+  - `audit`: `completed`, `done`, `closed`;
+  - `issue`: `fixed`, `resolved`, `done`, `completed`, `closed`, `obsolete`, `wontfix`.
+- A project's entry for a type replaces that type's default.
 
-- **Left out:** `implemented` (a living spec), `accepted`, `active`, `approved`, `complete` (too often a
-  descriptive word in a living doc's status line). `won't fix` and `not planned` are also left out: doc-search
-  reads only the first word, and `won` and `not` would hide the wrong docs. Such a doc is hidden once it is
-  archived.
-- **The change is narrow:** the default in `search/src/doc_search/config.py`, its tests, and the
-  `search.terminal_statuses` row and *Terminal docs* paragraph in `references/search.md`. No parsing changes.
+- **Left out:** `won't fix` and `not planned`. doc-search reads only the first word, and `won` and `not` would hide
+  the wrong docs. Such a doc is hidden once it is archived.
+- **The change is narrow:** `config.py` (the new key, its validation and default), `is_terminal` in `corpus.py`,
+  their tests, and in `references/search.md` a new row beside `search.terminal_statuses` and the *Terminal docs*
+  paragraph. Status parsing does not change.
 - **It changes what a search returns by default.** A repository that wants the old set sets
   `search.terminal_statuses` in `docs/search/config.json`. The release notes say this.
 
@@ -300,12 +350,14 @@ in which they appear:
   - A new step script, `doc-superpowers-steps/archive-report.sh`, runs the vendored `doc-tools.sh archive --json
     --base origin/<base branch>` and keeps the result in `$RUNNER_TEMP`. Only scalars reach step outputs
     (`status`, `count`, `report`), as `freshness-check.sh` does.
-  - `doc-freshness-schedule.yml` runs it after the freshness step, and the issue script appends an *Archive
-    candidates* section (status and quiet rows, up to 200, with the `archive --apply` lines to run locally).
-  - **The section never opens the issue on its own** (my call, D8). It is added when the issue is created or
-    updated for stale docs or claims.
-  - The step never fails the job on candidates. It fails only when the verb cannot run, and then the section reads
-    "could not list archive candidates".
+  - `doc-freshness-schedule.yml` runs it after the claims step (I7). The issue script appends an *Archive
+    candidates* section: status and quiet rows, up to 200, with the `archive --apply` lines to run locally.
+  - **D8 (ruled A):** the section never opens the issue and never keeps it open. It is added only while the issue
+    is open for stale docs or claims. The close step is unchanged.
+  - Every week, issue or not, the step writes the candidate list to `$GITHUB_STEP_SUMMARY`.
+  - The step always exits 0 (I7). The create and close steps have no `if: always()`, so a failing archive step
+    would stop the stale-docs issue from updating. When the verb cannot run, the step sets `status=error`, and the
+    section and the summary read "could not list archive candidates".
   - The PR workflow is unchanged.
 - **No hook notice.** Hooks run per commit, the list is a repository-wide scan, and a large index already makes
   the pre-commit tier too slow for one consumer. The scheduled report and the skill steps are enough.
@@ -331,6 +383,12 @@ in which they appear:
   - The config override, the ledger-host phrases and `archive_globs` blocking.
   - The quiet rule: a squash-merged plan, a merge-commit plan dated by the merge, a plan only on a feature branch,
     an edit at HEAD, an uncommitted edit, a shallow clone, a missing base, `--quiet-days 0`.
+  - CI refusal: `--apply` exits 1 and moves nothing with `GITHUB_ACTIONS` set and with `CI` set; a list still
+    runs.
+  - Rollback: a `move-entry` child that fails, a TERM mid-batch, a reverse move that fails (the remaining lines are
+    printed), and removal of the directories the run created.
+  - Ledger: `derived` decides, and a `merged · owed` item is not a candidate.
+  - Claims: a block for an unretired `doc` sidecar, for an unretired claim's `tracker`, and for an open gate.
   - Apply: a plain `--apply` leaves quiet docs, named quiet docs move, a named non-candidate refuses the whole
     batch, a destination taken, an untracked file, rollback when `move-entry` fails (forced with a fixture),
     deprecation kept with `superseded_by`, mentions.
@@ -355,16 +413,16 @@ in which they appear:
 - **D6.** Mentions are reported, never rewritten by the verb. The skill flow fixes them with the user.
 - **D7.** An optional `docs/archive/config.json` for project vocabularies and `quiet_days`, because consumers name
   their statuses differently. It sits beside the archived docs, which it describes.
-- **D8.** The scheduled section never opens the issue by itself, and does not keep it open: the existing "close
-  when nothing is stale" step is unchanged. So candidates appear in the issue only while it is open for another
-  reason. There is no hook notice. (Sent to the coordinator for a ruling.)
+- **D8 (ruled A by the coordinator).** The scheduled section never opens the issue and never keeps it open, and
+  the close step is unchanged. The weekly step summary lists the candidates every week. There is no hook notice.
 - **D11.** On a ledger host, the ledger's own `ls --json` classes decide for its items (above).
-- **D12.** A candidate stays where it is (`Blocked`) when unretired spec claims or a ledger map name its path.
+- **D12.** A candidate stays where it is (`Blocked`) when unretired spec claims name its path (as `doc` or
+  `tracker`), when a claims gate is open for it, or when a ledger map names its path.
   The verb writes no file other than through `git mv`, `move-entry` and `deprecate-entry`.
 - **D9.** `release` and `spec-verify` do not start writing a finished status into plans. The quiet rule covers
   finished plans without it, and a writer there would overlap with P4's spec-first work. This is a possible
   follow-up.
-- **D10.** doc-search's default widens to the single words listed above.
+- **D10.** doc-search gains `terminal_statuses_by_type`, whose default is the verb's table in single words (I6).
 
 ## Left to the builder
 
