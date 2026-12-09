@@ -16,6 +16,12 @@
 # matrix leg.
 BASH_BIN="${BASH_BIN:-${BASH:-bash}}"
 
+# A suite runs the same inside GitHub Actions as on a laptop: update-index
+# skips an attested stamp when GITHUB_ACTIONS or CI is "true" (its CI gate),
+# so the runner's own values would turn every fixture that attests into a
+# skip. A test of the gate sets them on the one call it makes.
+unset GITHUB_ACTIONS CI DOC_SUPERPOWERS_ALLOW_ATTEST
+
 # --- Suite scratch root, cleanup and signal handling ------------------------
 #
 # Everything a suite writes lives under one private root: the bash shims, the

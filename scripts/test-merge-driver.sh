@@ -200,7 +200,7 @@ commit_all "A: deprecate a"
 git checkout -q -b B main
 echo "// a changed" > src/a.js
 git add -A && git commit -qm "B: code"
-dt "$T3" update-index docs/a.md
+dt "$T3" update-index docs/a.md --unchanged-because "fixture: a read against the new code, still true"
 commit_all "B: re-verify a"
 A_OID=$(git rev-parse B:src/a.js)
 run_ways
@@ -223,7 +223,7 @@ commit_all "A: undeprecate a"
 git checkout -q -b B main
 echo "// a changed" > src/a.js
 git add -A && git commit -qm "B: code"
-dt "$T3" update-index docs/a.md
+dt "$T3" update-index docs/a.md --unchanged-because "fixture: a read against the new code, still true"
 commit_all "B: re-verify a"
 run_ways
 assert_ways '.docs["docs/a.md"] | has("status")' "false" "the undeprecation survives the re-verify"
@@ -286,7 +286,7 @@ commit_all "A: remove c"
 git checkout -q -b B main
 echo "// c changed" > src/c.js
 git add -A && git commit -qm "B: code"
-dt "$T3" update-index docs/c.md
+dt "$T3" update-index docs/c.md --unchanged-because "fixture: c read against the new code, still true"
 commit_all "B: re-verify c"
 run_ways
 assert_ways_conflict "docs/c.md" "delete vs modify"
@@ -301,7 +301,7 @@ commit_all "A: remove c"
 git checkout -q -b B main
 echo "// b changed" > src/b.js
 git add -A && git commit -qm "B: code"
-dt "$T3" update-index docs/b.md
+dt "$T3" update-index docs/b.md --unchanged-because "fixture: b read against the new code, still true"
 commit_all "B: re-verify b"
 run_ways
 assert_ways '.docs | has("docs/c.md")' "false" "deletion applies in every direction"
@@ -646,7 +646,7 @@ base_repo
 git checkout -q -b A
 echo "// a changed" > src/a.js
 git add -A && git commit -qm "A: code"
-dt "$T3" update-index docs/a.md
+dt "$T3" update-index docs/a.md --unchanged-because "fixture: a read against the new code, still true"
 commit_all "A: re-verify a (new code)"
 git checkout -q -b B main
 echo "# a, revised" > docs/a.md
@@ -677,7 +677,7 @@ echo "--- one-sided change with an OLDER last_verified (a reverted re-verify) --
 base_repo
 echo "// a changed" > src/a.js
 git add -A && git commit -qm "code"
-dt "$T2" update-index docs/a.md
+dt "$T2" update-index docs/a.md --unchanged-because "fixture: a read against the new code, still true"
 commit_all "re-verify a"
 git checkout -q -b B
 git revert --no-edit HEAD > /dev/null
@@ -728,7 +728,7 @@ base_repo
 git checkout -q -b A
 echo "// a changed" > src/a.js
 git add -A && git commit -qm "A: code"
-dt "$T2" update-index docs/a.md
+dt "$T2" update-index docs/a.md --unchanged-because "fixture: a read against the new code, still true"
 commit_all "A: re-verify a (new code)"
 A_OID=$(git rev-parse A:src/a.js)
 git checkout -q -b B main
@@ -794,7 +794,7 @@ echo "--- git revert of a re-verify keeps a later deprecation ---"
 base_repo
 echo "// a changed" > src/a.js
 git add -A && git commit -qm "code"
-dt "$T2" update-index docs/a.md
+dt "$T2" update-index docs/a.md --unchanged-because "fixture: a read against the new code, still true"
 commit_all "re-verify a"
 VER=$(git rev-parse HEAD)
 dt "$T3" deprecate-entry docs/a.md

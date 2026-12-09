@@ -50,7 +50,10 @@ indexed_fixture() {
   echo "util" > src/util.js
   git add src/util.js && git commit -qm "util"
   echo "docs/architecture.md:${1:-src/}:architecture" | "$DOC_TOOLS" build-index >/dev/null 2>&1
-  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1
+  # src/util.js came after the doc's last commit, so src/ moved since its
+  # baseline and the stamp needs a reason.
+  "$DOC_TOOLS" update-index docs/architecture.md \
+    --unchanged-because "fixture: the doc read against src/util.js, still true" >/dev/null 2>&1
   git add docs/.doc-index.json && git commit -qm "index"
 }
 
@@ -1341,7 +1344,9 @@ test_claude_gate_judges_the_staged_index() {
   echo "test: the gate and git pre-commit judge the staged doc-index, not the working copy's (update-index without git add)"
   hooked_fixture
   stage_stale_change
-  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1   # not staged
+  # not staged; the doc's text is unchanged, so the re-verify carries a reason
+  "$DOC_TOOLS" update-index docs/architecture.md \
+    --unchanged-because "fixture: re-verified in the working copy, index not staged" >/dev/null 2>&1
   run_claude_hook PreToolUse pre-commit-gate "$(pretool_json 'git commit -m x')" DOC_SUPERPOWERS_STRICT=1
   assert_eq "2" "$RUN_RC" "gate: the commit would record the old index, so it is blocked"
   assert_contains "$RUN_ERR" "docs/architecture.md" "gate: names the doc"
@@ -1416,7 +1421,8 @@ test_session_summary_silent_after_reverify() {
   echo "test: session-summary is silent once the changed code's doc is re-verified in the working tree"
   hooked_fixture
   echo "changed" > src/index.js
-  "$DOC_TOOLS" update-index docs/architecture.md >/dev/null 2>&1
+  "$DOC_TOOLS" update-index docs/architecture.md \
+    --unchanged-because "fixture: the doc read against the changed code, still true" >/dev/null 2>&1
   run_claude_hook Stop session-summary "$STOP_JSON"
   assert_eq "0" "$RUN_RC" "exits 0"
   assert_eq "" "$RUN_OUT$RUN_ERR" "silent: the doc was verified against this working tree"
