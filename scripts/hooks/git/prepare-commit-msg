@@ -185,7 +185,7 @@ block=$(jq -r --arg cc "$cc" --arg adv "$adv" '
         + (if .value.reason then " (\(.value.reason)"
              + (if ((.value.code_refs_changed // []) | length) > 0 then ": \(.value.code_refs_changed | join(", "))" else "" end)
              + ")" else "" end)),
-      "\($cc) Update them\(if $adv != "" then " with \($adv)" else "" end), then re-verify each (doc-tools.sh update-index <doc>)."
+      "\($cc) Update them\(if $adv != "" then " with \($adv)" else "" end), then doc-tools.sh update-index <doc>; a doc you read and found still true: doc-tools.sh update-index <doc> --unchanged-because \"<why>\"."
     end
 ' < "$work/out" 2>/dev/null) || _fail "cannot read the freshness report"
 [[ -z "$block" ]] && exit 0

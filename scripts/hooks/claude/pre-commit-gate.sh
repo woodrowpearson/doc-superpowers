@@ -261,7 +261,7 @@ if _strict; then
   _clip "$report" $((HOOK_MAX_CHARS - 400)) >&2
   how=""
   [[ -z "$adv" ]] || how=" ('$adv')"
-  echo "  Commit blocked by DOC_SUPERPOWERS_STRICT=1: update the docs$how and re-verify them (doc-tools.sh update-index <doc>), or set DOC_SUPERPOWERS_SKIP=1 to bypass." >&2
+  echo "  Commit blocked by DOC_SUPERPOWERS_STRICT=1: update the docs$how, then doc-tools.sh update-index <doc>; a doc you read and found still true: doc-tools.sh update-index <doc> --unchanged-because \"<why>\"; or set DOC_SUPERPOWERS_SKIP=1 to bypass." >&2
   exit 2
 fi
 _quiet && exit 0

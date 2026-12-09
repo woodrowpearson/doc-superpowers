@@ -121,7 +121,7 @@ summary=$(_report_jq '
   | [.docs | to_entries[] | select(.value.status == "missing") | .key] as $m
   | [if ($s | length) > 0 then "\($s | length) doc(s) cite code changed in the working tree and are not re-verified: \($s | dsp_list | join(", "))" else empty end,
      if ($m | length) > 0 then "\($m | length) indexed doc(s) missing from disk: \($m | dsp_list | join(", "))" else empty end]
-  | if length > 0 then "doc-superpowers: " + join("; ") + ". Update them\(if $adv != "" then " (\($adv))" else "" end) and re-verify each one you reviewed (doc-tools.sh update-index <doc>)." else "" end
+  | if length > 0 then "doc-superpowers: " + join("; ") + ". Update them\(if $adv != "" then " (\($adv))" else "" end), then doc-tools.sh update-index <doc>; a doc you read and found still true: doc-tools.sh update-index <doc> --unchanged-because \"<why>\"." else "" end
 ' -r --arg adv "$adv" < "$work/out" 2>/dev/null) || _fail "cannot read the freshness report"
 
 [[ -z "$summary" ]] && exit 0

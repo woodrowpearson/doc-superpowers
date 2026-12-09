@@ -149,10 +149,10 @@ report=$(_report_jq '
 
 adv=$(_advice update)
 if [[ -n "$adv" ]]; then
-  adv="Run '$adv' to refresh stale documentation, then re-verify"
+  adv="Run '$adv' to refresh stale documentation"
 else
-  adv="Refresh stale documentation, then re-verify"
+  adv="Refresh stale documentation"
 fi
 _emit "$summary" "$report
-  $adv each doc you reviewed (doc-tools.sh update-index <doc>)."
+  $adv, then doc-tools.sh update-index <doc>; a doc you read and found still true: doc-tools.sh update-index <doc> --unchanged-because \"<why>\"."
 exit 0
