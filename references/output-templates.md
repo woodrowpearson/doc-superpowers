@@ -44,7 +44,7 @@
 
 ### Actions
 - Run `/doc-superpowers update --report=<this file>` to apply the Update Tasks below
-- Run `doc-tools.sh update-index <doc>` after manual review
+- After a manual update, run `doc-tools.sh update-index <doc>`; for a doc read against its code and found still true, its text unchanged, `doc-tools.sh update-index <doc> --unchanged-because "<what you checked>"`
 - If CLAUDE.md flagged stale above, update it per `references/doc-spec.md` CLAUDE.md update rules (in a doc-superpowers CI workflow, `update` reports the change instead)
 - If README.md flagged stale above, update it per `references/doc-spec.md` README.md update rules (in a doc-superpowers CI workflow, `update` reports the change instead)
 - If RELEASE-NOTES.md flagged stale above, run `/doc-superpowers release` to draft a new version entry

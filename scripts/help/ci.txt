@@ -26,6 +26,11 @@ Workflows:  11 templates.
                      (they need CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY)
 Options:    base branch main, cron "0 9 * * 1", strict off (strict makes a
             stale doc fail the PR check instead of warn).
+Stamps:     the PR check's comment also lists docs re-stamped current in the
+            PR: attested (a reason recorded with update-index
+            --unchanged-because) and unexplained (code moved, text unchanged,
+            no reason). Report-only, strict or not. Attesting in CI needs
+            DOC_SUPERPOWERS_ALLOW_ATTEST=1; no template sets it.
 Pinned:     the Claude-powered ones fetch the plugin at the commit recorded at
             install (the one network read of an install); every job installs
             a checksum-verified jq. Re-run install --ci after upgrading.
