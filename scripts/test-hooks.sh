@@ -1719,6 +1719,32 @@ test_claude_hooks_bound_a_huge_report() {
   teardown
 }
 
+# The STRICT block's last line holds the advice command; a long custom one
+# must not push stderr past HOOK_MAX_CHARS (9,000) nor cut the routes off.
+test_claude_gate_strict_bounded_with_long_advice() {
+  echo "test: claude pre-commit-gate STRICT stderr stays within 9,000 chars with a 2,000-char advice command and a report at its largest, and ends with the routes"
+  big_report_fixture
+  stage_stale_change
+  local adv len tail
+  adv="run-docs-$(printf '%01990d' 0)"
+  run_claude_hook PreToolUse pre-commit-gate "$(pretool_json 'git commit -m x')" \
+    DOC_TOOLS="$BIG_DT" DOC_SUPERPOWERS_STRICT=1 DOC_SUPERPOWERS_ADVICE="$adv"
+  assert_eq "2" "$RUN_RC" "blocks"
+  len=$(printf '%s' "$RUN_ERR" | jq -Rs 'length')
+  assert_true "stderr within HOOK_MAX_CHARS ($len chars)" test "$len" -le 9000
+  # Each of the three sections is held to HOOK_SECTION_CHARS, so this report,
+  # every section at its cap, is about as long as a report gets.
+  assert_true "the report is near its largest ($len chars)" test "$len" -gt 7000
+  assert_true "the report says where the full list is" _bounded_has_err "$HOOK_FULL_LIST_CMD"
+  tail=$(printf '%s\n' "$RUN_ERR" | tail -n 1)
+  assert_contains "$tail" "Commit blocked by DOC_SUPERPOWERS_STRICT=1: update the docs ('run-docs-" "last line: the advice, cut"
+  assert_not_contains "$tail" "$adv" "…not the whole 2,000-char command"
+  assert_contains "$tail" "--unchanged-because \"<why>\"" "last line: the --unchanged-because route"
+  assert_contains "$tail" "DOC_SUPERPOWERS_SKIP=1 to bypass." "last line ends with the SKIP route"
+  teardown
+}
+_bounded_has_err() { grep -qF -- "$1" <<<"$RUN_ERR"; }
+
 test_claude_hooks_cap_lists_with_real_doc_tools() {
   echo "test: with the real doc-tools.sh, a commit staling 41 docs is reported as the first few plus '…and N more'"
   hooked_fixture
@@ -1910,6 +1936,7 @@ test_claude_hooks_share_one_library() {
 echo ""
 echo "=== Claude Code hooks: bounded output, time budget, shared library ==="
 test_claude_hooks_bound_a_huge_report
+test_claude_gate_strict_bounded_with_long_advice
 test_claude_hooks_cap_lists_with_real_doc_tools
 test_claude_gate_and_sync_budget
 test_claude_gate_and_sync_release_output_promptly

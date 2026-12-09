@@ -255,13 +255,19 @@ report=$(printf '%s\n%s\n' "$result" "$ondisk" | _report_jq '
 [[ "$counts" == "0 0 0" ]] && exit 0
 
 # A block's stderr is Claude's feedback: QUIET silences the advisory only.
-# The report is held under the limit with room for that last line.
+# The last line is built first, a custom advice template in it cut to 300
+# characters (so the routes after it always show), and the report is held
+# under the limit with room for that line.
 adv=$(_advice update)
 if _strict; then
-  _clip "$report" $((HOOK_MAX_CHARS - 400)) >&2
   how=""
-  [[ -z "$adv" ]] || how=" ('$adv')"
-  echo "  Commit blocked by DOC_SUPERPOWERS_STRICT=1: update the docs$how, then doc-tools.sh update-index <doc>; a doc you read and found still true: doc-tools.sh update-index <doc> --unchanged-because \"<why>\"; or set DOC_SUPERPOWERS_SKIP=1 to bypass." >&2
+  if [[ -n "$adv" ]]; then
+    [[ ${#adv} -le 300 ]] || adv="${adv:0:299}…"
+    how=" ('$adv')"
+  fi
+  line="  Commit blocked by DOC_SUPERPOWERS_STRICT=1: update the docs$how, then doc-tools.sh update-index <doc>; a doc you read and found still true: doc-tools.sh update-index <doc> --unchanged-because \"<why>\"; or set DOC_SUPERPOWERS_SKIP=1 to bypass."
+  _clip "$report" $((HOOK_MAX_CHARS - ${#line} - 2)) >&2
+  printf '%s\n' "$line" >&2
   exit 2
 fi
 _quiet && exit 0
