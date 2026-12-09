@@ -264,9 +264,12 @@ path. Files under `docs/archive/`, the doc itself and `docs/.doc-index.json` are
 - The patterns are the repository path (`docs/plans/a.md`) and the path below `docs/` (`plans/a.md`), which is how
   most relative links from other docs are written.
 - A pattern counts only where it stands alone as a path. No path character (`[A-Za-z0-9._/-]`) is right before it,
-  past any leading `./` or `../` (and, for the repository path, one `/`, a link from the repository root). None is
-  right after it, past one `.`, a sentence's full stop. So `../plans/a.md`, `./plans/a.md`, `/docs/plans/a.md` and
-  `docs/plans/a.md#x` count; `superpowers/plans/a.md`, `plans/a.md.bak` and `plans/a.mdx` do not. A string that is
+  past any leading `./` or `../`. For the repository path, one `/` is also allowed (a link from the repository
+  root), and so is a GitHub URL's `/blob/<ref>/`, `/tree/<ref>/` or `/raw/<ref>/`, `<ref>` one path segment (a moved
+  doc breaks those links too). None is right after it, past one `.`, a sentence's full stop. So `../plans/a.md`,
+  `./plans/a.md`, `/docs/plans/a.md`, `docs/plans/a.md#x` and `https://github.com/o/r/blob/main/docs/plans/a.md`
+  count; `superpowers/plans/a.md`, `plans/a.md.bak`, `plans/a.mdx` and `https://example.com/docs/plans/a.md` do
+  not. A string that is
   one candidate's repository path and another's path below `docs/` counts for the first.
 - A bare file name is not used, because it over-matches.
 

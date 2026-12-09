@@ -11098,6 +11098,51 @@ test_archive_mentions_both_ends() {
   teardown
 }
 
+# _ar_url_mention <url text>: index docs/plans/a.md as a Completed plan,
+# write <url text> into docs/guides/u.md, and list; AR_OUT holds the JSON.
+_ar_url_mention() {
+  _ar_doc docs/plans/a.md "---\nstatus: Completed\n---\n# A\n"
+  echo "docs/plans/a.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_doc docs/guides/u.md "# U\n\nSee [it]($1).\n"
+  _ar_run --json
+}
+
+test_archive_mentions_github_blob_url() {
+  echo "test: archive counts a GitHub /blob/<ref>/ URL to a candidate as a mention"
+  setup
+  _ar_url_mention "https://github.com/acme/widgets/blob/main/docs/plans/a.md#plan"
+  assert_json_field "$AR_OUT" '.candidates[0].mentions | join(",")' "docs/guides/u.md" "a blob URL counts"
+  teardown
+}
+
+test_archive_mentions_github_tree_url() {
+  echo "test: archive counts a GitHub /tree/<ref>/ URL to a candidate as a mention"
+  setup
+  _ar_url_mention "https://github.com/acme/widgets/tree/v1.2.0/docs/plans/a.md"
+  assert_json_field "$AR_OUT" '.candidates[0].mentions | join(",")' "docs/guides/u.md" "a tree URL counts"
+  teardown
+}
+
+test_archive_mentions_github_raw_url() {
+  echo "test: archive counts a GitHub /raw/<ref>/ URL to a candidate as a mention"
+  setup
+  _ar_url_mention "https://github.com/acme/widgets/raw/1a2b3c4/docs/plans/a.md"
+  assert_json_field "$AR_OUT" '.candidates[0].mentions | join(",")' "docs/guides/u.md" "a raw URL counts"
+  teardown
+}
+
+test_archive_mentions_other_url_is_none() {
+  echo "test: archive does not count a URL whose path is not /blob/, /tree/ or /raw/<ref>/ before the doc's path"
+  setup
+  _ar_url_mention "https://example.com/docs/plans/a.md"
+  assert_json_field "$AR_OUT" '.candidates[0].mentions | length' "0" "a plain host path is no mention"
+  _ar_doc docs/guides/u.md "# U\n\nSee https://github.com/acme/widgets/blob/feature/x/docs/plans/a.md and https://github.com/acme/widgets/blob/plans/a.md.\n"
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].mentions | length' "0" \
+    "nor a ref of two segments, nor the path below docs/ after /blob/"
+  teardown
+}
+
 test_archive_mentions_many_candidates() {
   echo "test: archive finds the mentions of 300 candidates, side by side and one character apart"
   setup
@@ -11885,6 +11930,10 @@ run_tests() {
   test_archive_mentions_segment_boundary
   test_archive_mentions_top_level_doc
   test_archive_mentions_both_ends
+  test_archive_mentions_github_blob_url
+  test_archive_mentions_github_tree_url
+  test_archive_mentions_github_raw_url
+  test_archive_mentions_other_url_is_none
   test_archive_mentions_many_candidates
   test_archive_text_cuts_long_status
   test_archive_ledger_unavailable_no_glob_helper_prefix_mutes

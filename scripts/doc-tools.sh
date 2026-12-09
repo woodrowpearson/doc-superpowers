@@ -2280,8 +2280,9 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   type) holds no final.json. Each candidate's mentions are the tracked files
   that hold its path or, when that holds a "/", its path below docs/, each
   standing alone as a path: no path character ([A-Za-z0-9._/-]) right
-  before it, past a leading ./ or ../ (or, for its repository path, one /),
-  and none right after it, past one "." (docs/archive/, the index and the
+  before it, past a leading ./ or ../ (or, for its repository path, one /,
+  or a GitHub URL's /blob/<ref>/, /tree/<ref>/ or /raw/<ref>/), and none
+  right after it, past one "." (docs/archive/, the index and the
   doc itself left out); the list prints them under Mentioned elsewhere, and
   cuts a status text past 60 characters (--json keeps it whole). When
   ledger ls fails, a doc items.globs matches is no candidate (without
@@ -7216,7 +7217,8 @@ _JQ_ARCHIVE_MENTION_PATTERNS='.candidates[].doc | select(test("\n") | not)
 # NUL or newline, a file name no NUL). The fixed-string pass only finds the
 # lines; a pattern counts where it stands alone as a path: no path character
 # ([A-Za-z0-9._/-]) right before it, past any ./ and ../ it starts with (and,
-# for a path from the repository root, one /), and none right after it, past
+# for a path from the repository root, one /, or a GitHub URL's
+# /blob/<ref>/, /tree/<ref>/ or /raw/<ref>/), and none right after it, past
 # one "." (a sentence's full stop). Each file's lines are joined by newlines,
 # which are no path character. A string that is one candidate's path and
 # another's path below docs/ counts for the first. docs/archive/, the index
@@ -7232,10 +7234,12 @@ _JQ_ARCHIVE_MENTIONS='def pathc: test("^[A-Za-z0-9._/-]");
     | ($s | startswith("docs/")) as $root
     | ($t | split($s)) as $p | ($p | length) as $n
     | any(range(0; $n - 1); . as $k
-          | ((if $k > 0 then $s else "" end) + $p[$k] | rel
-             | if $root and endswith("/") then .[0:(length - 1)] else . end) as $b
+          | ((if $k > 0 then $s else "" end) + $p[$k] | rel) as $r
+          # A GitHub link to the file: .../blob/<ref>/docs/…, /tree/ or /raw/.
+          | ($root and ($r | test("/(blob|tree|raw)/[^/\n]+/$"))) as $gh
+          | ($r | if $root and endswith("/") then .[0:(length - 1)] else . end) as $b
           | ($p[$k + 1] + (if $k + 1 < $n - 1 then $s else "" end)) as $a
-          | ($b == "" or ($b[(($b | length) - 1):] | pathc | not))
+          | ($gh or $b == "" or ($b[(($b | length) - 1):] | pathc | not))
             and ($a == "" or ($a[0:1] | pathc | not)
                  or ($a[0:1] == "." and ($a[1:2] == "" or ($a[1:2] | pathc | not)))));
   ($list[0].candidates | map(.doc)) as $ds
