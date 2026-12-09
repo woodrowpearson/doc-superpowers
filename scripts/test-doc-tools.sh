@@ -1461,6 +1461,192 @@ test_status_stale_includes_code_refs_changed() {
   teardown
 }
 
+# --- attested: the validity rule and its readers --------------------------
+# The fixture: docs/architecture.md on refs src/ and lib/, src/ moved and
+# committed after build-index, and the entry written by hand as an attested
+# stamp would leave it: code_oids the current ids, last_verified and the
+# object's at equal, the object's content_hash the entry's, its one ref src/.
+# _ATT_SRC / _ATT_LIB hold the ids. Leaves the cwd in the fixture (teardown).
+_att_fixture() {
+  setup
+  mkdir -p lib
+  echo "module.exports = 1" > lib/a.js
+  git add -A && git commit -m "lib" --quiet
+  echo "docs/architecture.md:src/,lib/:architecture" | "$DOC_TOOLS" build-index >/dev/null
+  echo "console.log('moved')" > src/index.js
+  git add -A && git commit -m "move code" --quiet
+  _ATT_SRC=$(git rev-parse HEAD:src/)
+  _ATT_LIB=$(git rev-parse HEAD:lib/)
+  _att_write '.code_oids = {"src/": $s, "lib/": $l}
+    | .last_verified = "2026-12-08T10:00:00Z"
+    | .attested = {reason: "r", at: "2026-12-08T10:00:00Z", content_hash: .content_hash,
+                   refs: {"src/": {from: "x", to: $s}}}'
+}
+
+# _att_write <filter> [jq args…]: apply <filter> to the fixture's entry, with
+# $s / $l bound to the current ids of src/ and lib/.
+_att_write() {
+  local filter="$1" tmp="docs/.doc-index.json.tmp"
+  shift
+  jq --arg s "$_ATT_SRC" --arg l "$_ATT_LIB" "$@" \
+    ".docs[\"docs/architecture.md\"] |= ($filter)" docs/.doc-index.json > "$tmp"
+  mv "$tmp" docs/.doc-index.json
+}
+
+# _att_assert_inert <label>: check-freshness shows no attested for the doc,
+# counts none, and the doc's status is <status> (default current).
+_att_assert_inert() {
+  local label="$1" status="${2:-current}" out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/architecture.md"].status' "$status" "$label: status $status"
+  assert_json_field "$out" '.docs["docs/architecture.md"] | has("attested")' "false" "$label: no attested shown"
+  assert_json_field "$out" '.summary.attested' "0" "$label: summary.attested 0"
+}
+
+test_check_freshness_attested_in_force() {
+  echo "test: check-freshness shows an attested in force on a current doc, counted in summary.attested"
+  _att_fixture
+  local out k='.docs["docs/architecture.md"]'
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" "$k.status" "current" "status stays current"
+  assert_json_field "$out" "$k.attested.reason" "r" "attested.reason"
+  assert_json_field "$out" "$k.attested.at" "2026-12-08T10:00:00Z" "attested.at"
+  assert_json_field "$out" "$k.attested.refs | tojson" "[{\"ref\":\"src/\",\"from\":\"x\",\"to\":\"$_ATT_SRC\"}]" \
+    "attested.refs as [{ref, from, to}]"
+  assert_json_field "$out" "$k.attested | keys | tojson" '["at","reason","refs"]' "the view holds reason, at, refs only"
+  assert_json_field "$out" '.summary.attested' "1" "summary.attested 1"
+  assert_json_field "$out" '.summary.current' "1" "summary.current 1 (the attested doc counted once)"
+  assert_json_field "$out" '.summary.stale' "0" "summary.stale 0"
+
+  # Without the object the counts read the same: attested adds no status.
+  _att_write 'del(.attested)'
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.summary.current' "1" "summary.current unchanged without the object"
+  assert_json_field "$out" '.summary.attested' "0" "summary.attested 0 without the object"
+  teardown
+
+  # at later than last_verified (doc-index-resolve keeps the older
+  # last_verified): still in force.
+  _att_fixture
+  _att_write '.last_verified = "2026-12-08T09:00:00Z"'
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" "$k.attested.reason" "r" "at later than last_verified: in force"
+  assert_json_field "$out" '.summary.attested' "1" "at later than last_verified: counted"
+  teardown
+
+  # No last_verified at all: rule 4 holds.
+  _att_fixture
+  _att_write 'del(.last_verified)'
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" "$k.attested.reason" "r" "no last_verified: in force"
+  teardown
+
+  # refs listed by ref, whatever order the object holds them in; a ref no
+  # longer in code_oids does not make the object inert while another holds.
+  _att_fixture
+  _att_write '.attested.refs = {"src/": {from: "x", to: $s}, "lib/": {from: null, to: $l}, "gone/": {from: "a", to: "b"}}'
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" "$k.attested.refs | map(.ref) | join(\",\")" "gone/,lib/,src/" "refs sorted by ref"
+  assert_json_field "$out" "$k.attested.refs[1].from" "null" "a from of null stays null"
+  teardown
+}
+
+test_check_freshness_attested_inert_cases() {
+  echo "test: check-freshness ignores an attested that is not in force (rules 1-4), on stale and on record docs"
+  local spec label filter
+  for spec in \
+    'rule 2: content_hash differs|.attested.content_hash = "sha256:0000"' \
+    'rule 3: to differs|.attested.refs["src/"].to = "0000000000000000000000000000000000000000"' \
+    'rule 3: no ref key in code_oids|.attested.refs = {"gone/": {from: "x", to: $s}}' \
+    'rule 4: at before last_verified|.attested.at = "2026-12-08T09:00:00Z"' \
+    'rule 4: at not a string|.attested.at = null' \
+    'rule 1: empty reason|.attested.reason = ""' \
+    'rule 1: reason not a string|.attested.reason = 1' \
+    'rule 1: refs not an object|.attested.refs = [{"src/": {from: "x", to: $s}}]' \
+    'rule 1: not an object|.attested = "yes"' \
+    'rule 3: a ref value not an object|.attested.refs["src/"] = $s'; do
+    label="${spec%%|*}" filter="${spec#*|}"
+    _att_fixture
+    _att_write "$filter"
+    _att_assert_inert "$label"
+    teardown
+  done
+
+  # A stale doc never shows it, even with an object that is in force.
+  _att_fixture
+  echo "console.log('moved again')" > src/index.js
+  git add -A && git commit -m "move again" --quiet
+  _att_assert_inert "stale doc" stale
+  teardown
+
+  # Nor does a record doc.
+  _att_fixture
+  _att_write '.doc_type = "plan"'
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/architecture.md"].record' "true" "record doc: reported as a record"
+  _att_assert_inert "record doc"
+  teardown
+}
+
+test_status_attested() {
+  echo "test: status shows an attested in force, and not an inert one"
+  _att_fixture
+  local out
+  out=$("$DOC_TOOLS" status docs/architecture.md)
+  assert_json_field "$out" '.status' "current" "status current"
+  assert_json_field "$out" '.attested.reason' "r" "attested.reason"
+  assert_json_field "$out" '.attested.refs[0].to' "$_ATT_SRC" "attested.refs[0].to"
+  _att_write '.attested.reason = ""'
+  out=$("$DOC_TOOLS" status docs/architecture.md)
+  assert_json_field "$out" 'has("attested")' "false" "inert: not shown"
+  teardown
+}
+
+test_attested_older_writer_paths() {
+  echo "test: an older writer's stamps over an entry carrying attested leave it inert; build-index --force drops it"
+  local has='.docs["docs/architecture.md"] | has("attested")' h
+
+  # Re-stamp after a real edit: the hash moves (rule 2).
+  _att_fixture
+  echo "# Architecture, edited" > docs/architecture.md
+  h="sha256:$(_i4_sha docs/architecture.md)"
+  _att_write '.content_hash = $h | .last_verified = "2026-12-08T11:00:00Z"' --arg h "$h"
+  assert_json_field "$(cat docs/.doc-index.json)" "$has" "true" "edit: the older writer kept the field"
+  _att_assert_inert "edit re-stamp"
+  teardown
+
+  # Re-stamp over newly moved code: the attested ref's id moves (rule 3).
+  _att_fixture
+  echo "console.log('moved again')" > src/index.js
+  git add -A && git commit -m "move again" --quiet
+  _ATT_SRC=$(git rev-parse HEAD:src/)
+  _att_write '.code_oids["src/"] = $s | .last_verified = "2026-12-08T11:00:00Z"'
+  _att_assert_inert "moved-code re-stamp"
+  teardown
+
+  # Re-stamp after another ref moved: rules 2 and 3 hold, rule 4 does not.
+  _att_fixture
+  echo "module.exports = 2" > lib/a.js
+  git add -A && git commit -m "move lib" --quiet
+  _ATT_LIB=$(git rev-parse HEAD:lib/)
+  _att_write '.code_oids["lib/"] = $l | .last_verified = "2026-12-08T11:00:00Z"'
+  _att_assert_inert "other-ref re-stamp"
+  teardown
+
+  # Re-stamp with nothing moved: last_verified passes at (rule 4).
+  _att_fixture
+  _att_write '.last_verified = "2026-12-08T11:00:00Z"'
+  _att_assert_inert "nothing-moved re-stamp"
+  teardown
+
+  # build-index --force re-records the entry without it.
+  _att_fixture
+  echo "docs/architecture.md:src/,lib/:architecture" | "$DOC_TOOLS" build-index --force >/dev/null 2>&1
+  assert_json_field "$(cat docs/.doc-index.json)" "$has" "false" "build-index --force drops the field"
+  teardown
+}
+
 test_update_index_preserves_superseded_by() {
   echo "test: update-index preserves superseded_by field"
   setup
@@ -11680,6 +11866,10 @@ run_tests() {
   test_check_freshness_current_includes_last_verified
   test_check_freshness_stale_includes_code_refs_changed
   test_status_stale_includes_code_refs_changed
+  test_check_freshness_attested_in_force
+  test_check_freshness_attested_inert_cases
+  test_status_attested
+  test_attested_older_writer_paths
   test_update_index_preserves_superseded_by
   test_update_index_updates_generated_at
   test_build_index_empty_stdin

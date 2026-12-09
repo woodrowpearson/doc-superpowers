@@ -1164,12 +1164,51 @@ _check_tree_opt() {
 # now run _freshness_scan, and the fields travel \x1f-separated (not
 # whitespace, so an empty field stays a field) in NUL-terminated records.
 
+# jq defs: whether an entry's `attested` object is in force, and what readers
+# show of it. Every jq program that reads `attested` prefixes these. In force
+# only when (1) it is an object with a non-empty string reason and an object
+# refs; (2) its content_hash is the entry's; (3) every key of refs that is
+# also a key of the entry's code_oids has `to` equal to that id, and at least
+# one is; (4) at is a string and at >= last_verified (both written as
+# %Y-%m-%dT%H:%M:%SZ, so string order is time order; >= because
+# doc-index-resolve may keep an older last_verified), or the entry has no
+# last_verified. Otherwise the object is inert: readers ignore it. Decided
+# from the entry alone, no git lookup. attested_view lists refs by ref.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ATTESTED='
+  def attested_in_force($e):
+    ($e | type) == "object"
+    and ($e.attested | type) == "object"
+    and ($e.attested as $a
+      | ($a.reason | type) == "string" and $a.reason != ""
+        and ($a.refs | type) == "object"
+        and ($a.content_hash | type) == "string" and $a.content_hash == $e.content_hash
+        and ($e.code_oids | type) == "object"
+        and ([$a.refs | keys[] | select(. as $r | $e.code_oids | has($r))] as $live
+          | ($live | length) > 0
+            and all($live[]; . as $r
+              | ($a.refs[$r] | type) == "object" and $a.refs[$r].to == $e.code_oids[$r]))
+        and ($a.at | type) == "string"
+        and ($e.last_verified == null
+             or (($e.last_verified | type) == "string" and $a.at >= $e.last_verified)));
+  def attested_view($e):
+    $e.attested as $a
+    | {reason: $a.reason, at: $a.at,
+       refs: ([$a.refs | to_entries[]
+               | {ref: .key,
+                  from: (.value | if type == "object" then .from else null end),
+                  to: (.value | if type == "object" then .to else null end)}]
+              | sort_by(.ref))};'
+
 # jq: every entry (or only $only) that passes the --code-refs filter, as
 #   key \x1f status \x1f doc_type \x1f last_verified \x1f content_hash
-#     \x1f code_commit \x1f mode \x1f <n refs> [\x1f ref]… [\x1f oid]… \0
+#     \x1f code_commit \x1f mode \x1f <n refs> [\x1f ref]… [\x1f oid]…
+#     \x1f attested \0
 # mode is "record" for a record doc (no refs follow: it is never compared),
 # "oids" when the entry has code_oids (then the stored object id of each ref
-# follows the refs, "" for a ref code_oids lacks), else "legacy". Refs are
+# follows the refs, "" for a ref code_oids lacks), else "legacy". attested is the
+# entry's attested_view as compact JSON when its object is in force and the
+# doc is not a record, else "" ($_JQ_ATTESTED is prefixed). Refs are
 # the stored strings minus empties (a legacy "" is not a path). A field holding
 # \x1f or \0 (only a hand-made index has one) has them replaced: they would
 # shift the fields after them, and the ref count reaches an array slice, which
@@ -1219,7 +1258,8 @@ _JQ_FRESH_EXTRACT='
       ($v.code_commit // "" | tostring), $mode, ($refs | length | tostring)] + $refs
      + (if $mode == "oids"
         then [$refs[] as $r | $v.code_oids[$r] | if type == "string" then . else "" end]
-        else [] end))
+        else [] end)
+     + [if $record or (attested_in_force($v) | not) then "" else attested_view($v) | tojson end])
   | (if (join("") | (split("\u001f") | length) > 1 or (split("\u0000") | length) > 1)
      then map(gsub("[\u0000\u001f]"; "_")) else . end)
   | join("\u001f") + "\u0000"'
@@ -1227,9 +1267,11 @@ _JQ_FRESH_EXTRACT='
 # jq (after $_JQ_REC_FIELDS): the _freshness_scan stream as def results:
 # {key: result}. The stream opens with the commits_behind of each distinct
 # stale (code_commit, refs) group — <G>, then G pairs <group> <count or "">
-# — and then holds 8 fields per doc: key status doc_type last_verified reason
-# doc_modified commits_behind changed-refs (\x1f-joined). commits_behind is a
-# count, "" (null) or "?<group>". Field order is the report's. A record doc
+# — and then holds 9 fields per doc: key status doc_type last_verified reason
+# doc_modified commits_behind changed-refs (\x1f-joined) attested (the
+# attested_view as JSON, or ""). commits_behind is a count, "" (null) or
+# "?<group>". Field order is the report's; a current, non-record doc with an
+# attested in force gains "attested" (status stays "current"). A record doc
 # (status "record" in the stream) is reported current, with "record": true
 # and commits_behind null (not evaluated) — no new status value, so every
 # consumer that counts stale or current reads it as before. last_verified
@@ -1245,7 +1287,7 @@ _JQ_FRESH_RESULTS='
         elif startswith("?") then ($B[.[1:]] // "" | if . == "" then null else tonumber end)
         else tonumber end;
       def lv: if . == "" then null else . end;
-    [range(1 + 2 * $g; $f | length; 8) as $i
+    [range(1 + 2 * $g; $f | length; 9) as $i
        | {key: $f[$i], value: (
            if $f[$i + 1] == "deprecated" then
              {status: "deprecated", doc_type: $f[$i + 2], last_verified: ($f[$i + 3] | lv)}
@@ -1262,6 +1304,8 @@ _JQ_FRESH_RESULTS='
                 then {code_refs_changed: ($f[$i + 7] | if . == "" then [] else split("\u001f") end)}
                 else {} end)
              + {doc_type: $f[$i + 2], last_verified: ($f[$i + 3] | lv)}
+             + (if $f[$i + 1] == "current" and $f[$i + 8] != ""
+                then {attested: ($f[$i + 8] | fromjson)} else {} end)
            end)}]
     | from_entries;'
 
@@ -1310,7 +1354,7 @@ _freshness_scan() {
   local pairs="$_SCRATCH/fresh.pairs" recs="$_SCRATCH/fresh.recs"
   local flt=(--argjson flt null)
   [ -z "$filter" ] || flt=(--rawfile flt "$filter")
-  jq -j --arg only "$only" "${flt[@]}" "$_JQ_FRESH_EXTRACT" < "$snap" > "$fields" \
+  jq -j --arg only "$only" "${flt[@]}" "$_JQ_ATTESTED$_JQ_FRESH_EXTRACT" < "$snap" > "$fields" \
     || _die "cannot read the entries of $INDEX_FILE"
   _head_init
 
@@ -1374,16 +1418,16 @@ _freshness_scan() {
   # Pass 2: fd 4 the hashes (one per live doc), fd 5 the looked-up object ids
   # and fd 6 their normalized paths (one per ref of a live v3 entry), fd 7 the
   # stale groups needing commits_behind.
-  local k=0 hash mod st reason behind changed stored now path gpaths
+  local k=0 hash mod st reason behind changed stored now path gpaths att
   {
     while IFS=$'\x1f' read -r -d '' -a f <&3; do
       case "${cls[$k]}" in
-        d) _rec_put "${f[0]}" deprecated "${f[2]}" "${f[3]}" "" "" "" "" ;;
-        m) _rec_put "${f[0]}" missing "${f[2]}" "${f[3]}" "" "" "" "" ;;
+        d) _rec_put "${f[0]}" deprecated "${f[2]}" "${f[3]}" "" "" "" "" "" ;;
+        m) _rec_put "${f[0]}" missing "${f[2]}" "${f[3]}" "" "" "" "" "" ;;
         r)
           IFS= read -r hash <&4 || _die "cannot read the doc hashes"
           if [ "$hash" = "${f[4]}" ]; then mod=false; else mod=true; fi
-          _rec_put "${f[0]}" record "${f[2]}" "${f[3]}" "" "$mod" "" ""
+          _rec_put "${f[0]}" record "${f[2]}" "${f[3]}" "" "$mod" "" "" ""
           ;;
         *)
           IFS= read -r hash <&4 || _die "cannot read the doc hashes"
@@ -1420,7 +1464,15 @@ _freshness_scan() {
             _freshness_legacy "${f[5]}" ${f[8]+"${f[@]:8:$n}"}
             st="$_F_STATUS" reason="$_F_REASON" behind="$_F_BEHIND" changed="$_F_CHANGED"
           fi
-          _rec_put "${f[0]}" "$st" "${f[2]}" "${f[3]}" "$reason" "$mod" "$behind" "$changed"
+          # The record's last field, after the refs (and, in oids mode, their
+          # ids); :- because read -a drops it when it is "". Shown only on a
+          # current doc.
+          att=""
+          if [ "$st" = current ]; then
+            if [ "${f[6]}" = oids ]; then j=$((8 + 2 * n)); else j=$((8 + n)); fi
+            att="${f[$j]:-}"
+          fi
+          _rec_put "${f[0]}" "$st" "${f[2]}" "${f[3]}" "$reason" "$mod" "$behind" "$changed" "$att"
           ;;
       esac
       k=$((k + 1))
@@ -4864,7 +4916,8 @@ cmd_check_freshness() {
       checked_at: $checked_at,
       repo_head: (if $repo_head == "" then null else $repo_head end),
       summary: {current: count("current"), stale: count("stale"), missing: count("missing"),
-                deprecated: count("deprecated"), untracked: ($untracked | length)},
+                deprecated: count("deprecated"), untracked: ($untracked | length),
+                attested: ([$docs[] | select(.status == "current" and has("attested"))] | length)},
       untracked_docs: $untracked,
       docs: $docs
     }' < "$results"
