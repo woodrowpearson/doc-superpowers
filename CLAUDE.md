@@ -61,7 +61,7 @@ doc-superpowers/
 │   │                     #   base, --set, requires), lib-probe.sh (status --json, records, host checks, hints), lib-plan.sh (the steps,
 │   │                     #   summary, review), lib-exec.sh (running them; records, exclude block, env hook, shim), lib-harness.sh (the
 │   │                     #   per-harness doc-search entries), lib-prompt.sh (prompt UI), lib-tui.sh (TUI), search-config.json, shim.sh
-│   ├── doc-tools.sh      # Bundled freshness tooling (build-index, check-freshness, update-index, add-entry, remove-entry, move-entry, set-code-refs, set-doc-type, upgrade-entries, deprecate-entry, undeprecate-entry, status, attested, audit-merges, bump-version, check-version, implementation-status, set-implementation, fragments, tools, writing, claims, ledger, archive)
+│   ├── doc-tools.sh      # Bundled freshness tooling (build-index, check-freshness, update-index, add-entry, remove-entry, move-entry, set-code-refs, set-doc-type, upgrade-entries, deprecate-entry, undeprecate-entry, status, attested, audit-merges, bump-version, check-version, implementation-status, set-implementation, fragments, tools, writing, diagram, claims, ledger, archive)
 │   ├── test-doc-tools.sh # Test suite for doc-tools.sh
 │   ├── test-doc-pr-release.sh # Test suite for doc-pr-release helpers
 │   ├── test-helpers.sh   # Shared test utilities

@@ -195,7 +195,7 @@ Every change to `docs/.doc-index.json` goes through exactly one verb. Never hand
 | Doc deleted | `git rm`, then `remove-entry <doc>` | leaving the old key `missing` |
 | Doc edited and read against its code | `update-index <doc>` — a baseline reset | running it on a doc nobody read against its code |
 | Doc's code moved, its text did not, and you read it and found it still true | `update-index <doc> --unchanged-because "<why it is still true>"` — an attested stamp (`--bulk-attest` above 5 docs) | editing the doc only to re-stamp it · a reason that says nothing about what was checked · `--bulk-attest` over a stale list nobody read |
-| Doc's code refs changed | `set-code-refs <doc> --refs a,b` (literal paths), then `update-index` after reading | hand-editing `code_refs` |
+| Doc's code refs changed | `set-code-refs <doc> --refs a,b` (literal paths), then `update-index` after reading; when it reports moved refs and the doc's text did not change, `--unchanged-because "<what you checked>"` | hand-editing `code_refs` |
 | Doc's type changed, or it became a record (e.g. a design spec indexed as `spec`) | `set-doc-type <doc> <type>` (`set-doc-type --stdin` for many) | `remove-entry` + `add-entry` (drops its baseline, deprecation and links) · hand-editing `doc_type` |
 | Index from before v3 (entries without `code_oids`: slow `check-freshness`) | `upgrade-entries --all` — no baseline reset | `update-index` on docs nobody read (records them re-baselined) |
 | Doc superseded | `deprecate-entry <old> --superseded-by <new>` (also sets the successor's `replaces`) | hand-editing `replaces` / `superseded_by` |
