@@ -1655,6 +1655,141 @@ _avb_range() {
   git add -A && git commit -m "head index" --quiet
 }
 
+# --- doc sources (sources_changed / sources_retired) -------------------------
+
+# _dl_fix <arch refs>: docs/adr/a.md (cites src/) and docs/arch.md (cites
+# <arch refs>), both recorded and committed.
+_dl_fix() {
+  mkdir -p docs/adr
+  printf '# A\n' > docs/adr/a.md
+  printf '# Arch\n' > docs/arch.md
+  printf '%s\n' "docs/adr/a.md:src/:adr" "docs/arch.md:$1:architecture" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  git add -A && git commit -m "docs" --quiet
+}
+
+test_doc_links_source_moved() {
+  echo "test: a doc whose source doc changed reads reason sources_changed, in check-freshness and status"
+  setup
+  _dl_fix docs/adr/a.md
+  printf '# A edited\n' > docs/adr/a.md
+  git add -A && git commit -m "edit source" --quiet
+  local out st
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/arch.md"].reason' "sources_changed" "reason=sources_changed"
+  assert_json_field "$out" '.docs["docs/arch.md"].sources_changed | tojson' '["docs/adr/a.md"]' "sources_changed lists the source"
+  assert_json_field "$out" '.docs["docs/arch.md"].code_refs_changed | tojson' '["docs/adr/a.md"]' "code_refs_changed keeps it"
+  assert_json_field "$out" '.summary.sources_changed' "1" "summary.sources_changed=1"
+  st=$("$DOC_TOOLS" status docs/arch.md)
+  assert_json_field "$st" '.reason' "sources_changed" "status: reason"
+  assert_json_field "$st" '.sources_changed | tojson' '["docs/adr/a.md"]' "status: sources_changed"
+  assert_json_field "$st" '.code_refs_changed | tojson' '["docs/adr/a.md"]' "status: code_refs_changed"
+  teardown
+}
+
+test_doc_links_mixed_refs() {
+  echo "test: a doc citing a doc and code stays code_changed unless only docs moved"
+  setup
+  _dl_fix docs/adr/a.md,src/
+  echo "console.log('changed')" > src/index.js
+  git add -A && git commit -m "code only" --quiet
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/arch.md"].reason' "code_changed" "only code moved: code_changed"
+  assert_json_field "$out" '.docs["docs/arch.md"] | has("sources_changed")' "false" "no sources_changed key"
+  assert_json_field "$out" '.summary.sources_changed' "0" "summary 0"
+  printf '# A edited\n' > docs/adr/a.md
+  git add -A && git commit -m "source too" --quiet
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/arch.md"].reason' "code_changed" "both moved: code_changed"
+  assert_json_field "$out" '.docs["docs/arch.md"].sources_changed | tojson' '["docs/adr/a.md"]' "both moved: the source is listed"
+  teardown
+}
+
+test_doc_links_no_links_unchanged() {
+  echo "test: a project with no doc links reads as before"
+  setup
+  echo "docs/architecture.md:src/:architecture" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  echo "console.log('changed')" > src/index.js
+  git add -A && git commit -m "change code" --quiet
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/architecture.md"].reason' "code_changed" "code_changed"
+  assert_json_field "$out" '.docs["docs/architecture.md"] | [has("sources_changed"), has("sources_retired")] | tojson' \
+    '[false,false]' "neither key"
+  assert_json_field "$out" '.summary | [.sources_changed, .sources_retired] | tojson' '[0,0]' "summary counts 0"
+  teardown
+}
+
+test_doc_links_retired() {
+  echo "test: a live doc citing a deprecated doc carries sources_retired; a record doc does not"
+  setup
+  _dl_fix docs/adr/a.md
+  mkdir -p docs/plans
+  printf '# P\n' > docs/plans/p.md
+  echo "docs/plans/p.md:docs/adr/a.md:plan" | "$DOC_TOOLS" add-entry >/dev/null 2>&1
+  "$DOC_TOOLS" deprecate-entry docs/adr/a.md >/dev/null 2>&1
+  git add -A && git commit -m "deprecate" --quiet
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/arch.md"].status' "current" "arch is current"
+  assert_json_field "$out" '.docs["docs/arch.md"].sources_retired | tojson' '["docs/adr/a.md"]' "sources_retired lists it"
+  assert_json_field "$out" '.docs["docs/plans/p.md"] | has("sources_retired")' "false" "a record doc has none"
+  assert_json_field "$out" '.summary.sources_retired' "1" "summary.sources_retired=1"
+  teardown
+}
+
+test_doc_links_follow_archive() {
+  echo "test: archive --apply repoints a citing doc, which stays current and reads sources_retired"
+  setup
+  mkdir -p docs/issues
+  printf -- '---\nstatus: Resolved\n---\n# I\n' > docs/issues/i.md
+  printf '# Arch\n' > docs/arch.md
+  printf '%s\n' "docs/issues/i.md::issue" "docs/arch.md:docs/issues/i.md:architecture" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  git add -A && git commit -m "docs" --quiet
+  local before
+  before=$(jq -r '.docs["docs/arch.md"].code_oids["docs/issues/i.md"]' docs/.doc-index.json)
+  _ar_run --apply docs/issues/i.md
+  assert_eq "0" "$AR_RC" "archive --apply exits 0"
+  git add -A && git commit -m "archive" --quiet
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/arch.md"].code_refs | tojson' '["docs/archive/issues/i.md"]' "code_refs repointed"
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/arch.md"].code_oids["docs/archive/issues/i.md"]' "$before" "code_oids holds the pre-move id"
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/arch.md"].status' "current" "arch current"
+  assert_json_field "$out" '.docs["docs/arch.md"].sources_retired | tojson' '["docs/archive/issues/i.md"]' "sources_retired names the archived doc"
+  teardown
+}
+
+test_doc_links_follow_move_stdin() {
+  echo "test: move-entry --stdin repoints a citing doc; the target is live, so no sources_retired"
+  setup
+  _dl_fix docs/adr/a.md
+  git mv docs/adr/a.md docs/adr/b.md
+  printf 'docs/adr/a.md\tdocs/adr/b.md\n' | "$DOC_TOOLS" move-entry --stdin >/dev/null 2>&1
+  git add -A && git commit -m "move" --quiet
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/arch.md"].code_refs | tojson' '["docs/adr/b.md"]' "code_refs repointed"
+  assert_json_field "$out" '.docs["docs/arch.md"].status' "current" "arch current"
+  assert_json_field "$out" '.docs["docs/arch.md"] | has("sources_retired")' "false" "no sources_retired"
+  teardown
+}
+
+test_doc_links_attest_needed() {
+  echo "test: re-recording a doc whose source changed needs a reason; the attestation names the source"
+  setup
+  _dl_fix docs/adr/a.md
+  printf '# A edited\n' > docs/adr/a.md
+  git add -A && git commit -m "edit source" --quiet
+  local out rc=0
+  out=$("$DOC_TOOLS" update-index docs/arch.md 2>&1) || rc=$?
+  assert_eq "1" "$rc" "no reason: exit 1"
+  assert_contains "$out" "docs/adr/a.md" "the skip names the source"
+  "$DOC_TOOLS" update-index docs/arch.md --unchanged-because "only wording" >/dev/null 2>&1
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/arch.md"].attested.refs | has("docs/adr/a.md")' "true" "attested.refs has the source"
+  teardown
+}
+
 test_attested_lists_in_force() {
   echo "test: attested with no option lists the working index's attested entries in force, sorted by doc"
   setup
@@ -13485,6 +13620,13 @@ run_tests() {
   test_check_freshness_attested_in_force
   test_check_freshness_attested_inert_cases
   test_status_attested
+  test_doc_links_source_moved
+  test_doc_links_mixed_refs
+  test_doc_links_no_links_unchanged
+  test_doc_links_retired
+  test_doc_links_follow_archive
+  test_doc_links_follow_move_stdin
+  test_doc_links_attest_needed
   test_attested_lists_in_force
   test_attested_tree
   test_attested_range_new_changed_unchanged
