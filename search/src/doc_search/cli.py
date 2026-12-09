@@ -283,12 +283,17 @@ def _serve(args: argparse.Namespace) -> int:
 # than 3.11.0 rejects the first two as unknown, and one older than 3.19.0 `security_floor`, so a repository that
 # never opted into the gate must not carry them.
 INIT_OMITS = ("required", "requires", "security_floor")
+# Keys of the `search` section `init` leaves out, for the same reason: an older plugin rejects
+# `search.terminal_statuses_by_type` as unknown, and absent, a repository keeps following the default lists.
+INIT_SEARCH_OMITS = ("terminal_statuses_by_type",)
 
 
 def init_config() -> dict[str, Any]:
-    """The config `init` writes: DEFAULTS without INIT_OMITS (setup's copy, scripts/setup/search-config.json, is
-    this, byte for byte)."""
-    return {key: value for key, value in DEFAULTS.items() if key not in INIT_OMITS}
+    """The config `init` writes: DEFAULTS without INIT_OMITS and INIT_SEARCH_OMITS (setup's copy,
+    scripts/setup/search-config.json, is this, byte for byte)."""
+    out = {key: value for key, value in DEFAULTS.items() if key not in INIT_OMITS}
+    out["search"] = {key: value for key, value in out["search"].items() if key not in INIT_SEARCH_OMITS}
+    return out
 
 
 def _init(args: argparse.Namespace) -> int:

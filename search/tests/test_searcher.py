@@ -885,6 +885,21 @@ def test_status_edit_is_seen_after_the_rescan_interval(git_repo, tiny_model: str
     assert "docs/shipping.md" in paths(world.search("shipping", scope="docs", include_terminal=True))
 
 
+def test_resolved_issue_hidden_by_default_shown_with_include_terminal(git_repo, tiny_model: str) -> None:
+    """An issue whose status is `Resolved` is terminal for its type; a guide saying `Resolved` is not."""
+    repo = git_repo()
+    seed(repo)
+    repo.write("docs/issues/ISS-7.md", "---\nstatus: Resolved\n---\n" + SHIPPING)
+    repo.write("docs/guides/shipping-guide.md", "---\nstatus: Resolved\n---\n" + SHIPPING)
+    repo.commit("an issue and a guide")
+    world = make_world(repo, tiny_model)
+
+    live = paths(world.search("shipping", scope="docs", limit=10))
+    assert "docs/issues/ISS-7.md" not in live
+    assert "docs/guides/shipping-guide.md" in live
+    assert "docs/issues/ISS-7.md" in paths(world.search("shipping", scope="docs", limit=10, include_terminal=True))
+
+
 # --- file-level fusion ---------------------------------------------------------------------------------
 
 

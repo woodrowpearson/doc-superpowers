@@ -198,8 +198,10 @@ def _status_word(value: str | None) -> str | None:
 
 
 def is_terminal(meta: DocMeta, cfg: Config) -> bool:
-    """A doc whose status is terminal (`search.terminal_statuses`) or that lives under docs/archive/."""
-    terminal = {status.lower() for status in cfg.search.terminal_statuses}
+    """A doc whose status is terminal (`search.terminal_statuses`, or `search.terminal_statuses_by_type` for its
+    doc type) or that lives under docs/archive/."""
+    by_type = cfg.search.terminal_statuses_by_type.get(meta.doc_type, ())
+    terminal = {status.lower() for status in (*cfg.search.terminal_statuses, *by_type)}
     return (meta.status or "").lower() in terminal or meta.path.startswith(ARCHIVE_PREFIX)
 
 

@@ -36,9 +36,9 @@ def meta_of(corpus: Corpus, path: str) -> DocMeta:
     return meta
 
 
-def doc_meta(path: str = "docs/a.md", status: str | None = None) -> DocMeta:
+def doc_meta(path: str = "docs/a.md", status: str | None = None, doc_type: str = "other") -> DocMeta:
     return DocMeta(
-        path=path, title="T", doc_type="other", status=status, code_refs=(), replaces=None, superseded_by=None
+        path=path, title="T", doc_type=doc_type, status=status, code_refs=(), replaces=None, superseded_by=None
     )
 
 
@@ -376,6 +376,40 @@ def test_is_terminal(git_repo) -> None:
     assert custom is not None
     assert is_terminal(doc_meta(status="Rejected"), custom)
     assert not is_terminal(doc_meta(status="deprecated"), custom)
+
+
+def test_is_terminal_issue_resolved(git_repo) -> None:
+    repo = git_repo()
+    repo.write("docs/search/config.json", "{}")
+    cfg = load_config(repo.root, {})
+    assert cfg is not None
+
+    assert is_terminal(doc_meta("docs/issues/x.md", status="Resolved", doc_type="issue"), cfg)
+    assert is_terminal(doc_meta("docs/plans/x.md", status="done", doc_type="plan"), cfg)
+    assert is_terminal(doc_meta("docs/adr/x.md", status="Rejected", doc_type="adr"), cfg)
+    assert not is_terminal(doc_meta("docs/issues/x.md", status="open", doc_type="issue"), cfg)
+    # the flat list still holds for every type
+    assert is_terminal(doc_meta("docs/issues/x.md", status="deprecated", doc_type="issue"), cfg)
+
+    # an empty list clears a type's default; other types keep theirs
+    repo.write("docs/search/config.json", json.dumps({"search": {"terminal_statuses_by_type": {"issue": []}}}))
+    cleared = load_config(repo.root, {})
+    assert cleared is not None
+    assert not is_terminal(doc_meta("docs/issues/x.md", status="resolved", doc_type="issue"), cleared)
+    assert is_terminal(doc_meta("docs/plans/x.md", status="done", doc_type="plan"), cleared)
+
+
+def test_is_terminal_spec_completed_not_hidden(git_repo) -> None:
+    repo = git_repo()
+    repo.write("docs/search/config.json", "{}")
+    cfg = load_config(repo.root, {})
+    assert cfg is not None
+
+    assert not is_terminal(doc_meta("docs/specs/x.md", status="Completed", doc_type="spec"), cfg)
+    assert not is_terminal(doc_meta("docs/guides/x.md", status="Done", doc_type="guide"), cfg)
+    assert not is_terminal(doc_meta("docs/x.md", status="resolved", doc_type="other"), cfg)
+    # a word of another type's list does not cross over: an ADR is not hidden for `completed`
+    assert not is_terminal(doc_meta("docs/adr/x.md", status="completed", doc_type="adr"), cfg)
 
 
 # --- caches ---------------------------------------------------------------------------

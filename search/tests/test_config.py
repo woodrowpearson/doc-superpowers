@@ -271,6 +271,55 @@ def test_invalid_values_raise(tmp_path: Path, value: object, key: str) -> None:
     assert key in str(err.value)
 
 
+DEFAULT_BY_TYPE = {
+    "adr": ("rejected", "withdrawn"),
+    "design-spec": ("rejected", "abandoned", "withdrawn"),
+    "plan": ("completed", "complete", "done", "finished", "implemented", "abandoned", "cancelled", "canceled"),
+    "audit": ("completed", "done", "closed"),
+    "issue": ("fixed", "resolved", "done", "completed", "closed", "obsolete", "wontfix"),
+}
+
+
+def test_terminal_statuses_by_type_default(tmp_path: Path) -> None:
+    cfg = load(tmp_path, {})
+    assert dict(cfg.search.terminal_statuses_by_type) == DEFAULT_BY_TYPE
+    # the flat list keeps its meaning and its default beside it
+    assert cfg.search.terminal_statuses == ("deprecated", "superseded", "archived")
+
+
+def test_terminal_statuses_by_type_override_replaces_type(tmp_path: Path) -> None:
+    cfg = load(
+        tmp_path,
+        {"search": {"terminal_statuses_by_type": {"issue": ["resolved"], "guide": ["retired"]}}},
+    )
+    expected = {**DEFAULT_BY_TYPE, "issue": ("resolved",), "guide": ("retired",)}
+    assert dict(cfg.search.terminal_statuses_by_type) == expected
+
+
+def test_terminal_statuses_by_type_empty_list_clears_type(tmp_path: Path) -> None:
+    cfg = load(tmp_path, {"search": {"terminal_statuses_by_type": {"plan": []}}})
+    assert cfg.search.terminal_statuses_by_type["plan"] == ()
+    assert cfg.search.terminal_statuses_by_type["issue"] == DEFAULT_BY_TYPE["issue"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        ["issue"],
+        "issue",
+        {"issue": "resolved"},
+        {"issue": ["resolved", ""]},
+        {"issue": [3]},
+        {"": ["resolved"]},
+    ],
+)
+def test_terminal_statuses_by_type_invalid(tmp_path: Path, value: object) -> None:
+    write_config(tmp_path, {"search": {"terminal_statuses_by_type": value}})
+    with pytest.raises(ConfigError) as err:
+        load_config(tmp_path, {})
+    assert "search.terminal_statuses_by_type" in str(err.value)
+
+
 def test_unreadable_config_raises(tmp_path: Path) -> None:
     (tmp_path / "docs" / "search" / "config.json").mkdir(parents=True)
     with pytest.raises(ConfigError):
