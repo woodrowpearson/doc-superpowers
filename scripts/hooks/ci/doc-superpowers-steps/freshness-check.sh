@@ -227,7 +227,7 @@ case "$MODE" in
          else [] end)
       | .[]' "$report" || echo "Attested stamps: cannot be printed from $report."
     if [ "$MODE" = gate ] && [ "$STRICT" = 1 ] && [ "$count" -gt 0 ]; then
-      echo "::error::$count doc(s) stale or missing for this change (DOC_SUPERPOWERS_STRICT=1). Update them (/doc-superpowers update, then doc-tools.sh update-index <doc>), or, for a doc you read against its code and found still true, record why: doc-tools.sh update-index <doc> --unchanged-because \"<why>\"."
+      echo "::error::$count doc(s) stale or missing for this change (DOC_SUPERPOWERS_STRICT=1). Update them with /doc-superpowers update, then doc-tools.sh update-index <doc>; a doc you read and found still true: doc-tools.sh update-index <doc> --unchanged-because \"<why>\"."
       exit 1
     fi
     ;;

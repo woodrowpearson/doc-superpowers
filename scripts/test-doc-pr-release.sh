@@ -5819,6 +5819,8 @@ test_freshness_strict_error_offers_both_ways() {
   assert_contains "$log" '--unchanged-because "<why>"' "the error offers --unchanged-because for a doc read and still true"
   assert_contains "$log" "/doc-superpowers update" "…and the update"
   assert_not_contains "$log" "re-verify with doc-tools.sh update-index" "…never a bare update-index re-verify as the fix"
+  assert_not_contains "$log" "update-index <doc>)" "…no clause ending in a bare update-index <doc>"
+  assert_contains "$log" 'then doc-tools.sh update-index <doc>; a doc you read and found still true: doc-tools.sh update-index <doc> --unchanged-because "<why>".' "…in the hooks' words: edit it, or record why it is still true"
 }
 
 # pr_comment <dir> [ENV=value…]: run doc-freshness-pr.yml's "Comment on PR"
