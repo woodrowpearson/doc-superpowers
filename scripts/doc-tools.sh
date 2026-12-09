@@ -2267,10 +2267,15 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   disk or as an index key), git does not track it, it is a ledger item
   whose destination no items.archive_globs matches, a ledger map (legacy
   or finalized) names its path, a docs/spec-claims/ sidecar for it holds a
-  claim not retired, it is the tracker of a claim not retired, or it is a
-  plan whose docs/spec-claims/gates/<stem>/ holds no final.json. --json
-  prints the list as JSON. --json with --apply is a usage error; so is an
-  empty --base.
+  claim not retired, it is the tracker of a claim not retired, or
+  docs/spec-claims/gates/<stem>/ (its file's stem, whatever its type)
+  holds no final.json. Each candidate's mentions are the tracked files
+  that hold its path or its path below docs/ (docs/archive/, the index and
+  the doc itself left out); the list prints them under Mentioned
+  elsewhere. When ledger ls fails, a doc items.globs matches is no
+  candidate. --json prints the list as JSON; its summary.status and
+  summary.quiet count the unblocked candidates. --json with --apply is a
+  usage error; so is an empty --base.
 set-code-refs|cmd_set_code_refs|repo|refs= stdin null
   <doc_path> --refs <ref>[,<ref>...] | --stdin [--null] < batch
   Replace an indexed doc's code_refs in place (--refs '' leaves none); the
@@ -6715,6 +6720,8 @@ _JQ_ARCHIVE_CONFIG_CHECK='def phrases: type == "array" and all(.[]; type == "str
 # the phrases. Each candidate carries every field of the --json shape; the
 # ones later checks fill start empty. $ledger is null off a ledger host, else
 # _archive_ledger_json's object: an item's derived status decides for it.
+# $ig holds the docs items.globs matches, one per line, filled only when the
+# ledger did not answer.
 # shellcheck disable=SC2016  # jq program, not shell expansion
 _JQ_ARCHIVE_CANDIDATES='def phrase_hit($s; $p):
     ($s | startswith($p))
@@ -6723,6 +6730,7 @@ _JQ_ARCHIVE_CANDIDATES='def phrase_hit($s; $p):
     [($phrases["*"] + (if $t != null then ($phrases[$t] // []) else [] end))[]
      | select(phrase_hit($s; .))] | length > 0;
   $lg[0] as $ledger
+  | ($ig | split("\n") | map(select(. != "") | {key: ., value: true}) | from_entries) as $item_hit
   | ($keys | split("\u0000") | map(select(. != ""))) as $ks
   | (reduce ($st | split("\n")[] | select(. != "") | split("\t")) as $r
        ({}; .[$ks[($r[0] | tonumber) - 1]] = ($r[1:] | join("\t")))) as $status
@@ -6737,8 +6745,9 @@ _JQ_ARCHIVE_CANDIDATES='def phrase_hit($s; $p):
       | (if $text == null then null else ($text | sub("[*_`\\s]+$"; "")) end) as $shown
       | (if $ledger == null then null else $ledger.items[$k] end) as $item
       # On a ledger host whose ledger did not answer, no issue doc is a
-      # status candidate.
+      # status candidate, and a doc items.globs matches ($ig) is none.
       | ($ledger != null and $ledger.available != true and $t == "issue") as $mute
+      | ($ledger != null and $ledger.available != true and $item_hit[$k] == true) as $unknown_item
       | (if $mute then null
          elif $e.status == "deprecated" then "deprecated in index"
          elif $hit and ($e.superseded_by | type) == "string" and $e.superseded_by != ""
@@ -6746,7 +6755,8 @@ _JQ_ARCHIVE_CANDIDATES='def phrase_hit($s; $p):
          elif $hit then $shown
          else null end) as $detail
       | (($e.superseded_by | type) == "string" and $e.superseded_by != "") as $sup
-      | if $item != null then
+      | if $unknown_item then empty
+        elif $item != null then
           # A ledger item: the ledger decides, whatever its text.
           ($item.derived.status // null) as $ds
           | if $item.archived != true and any(("superseded", "won'"'"'t fix", "closed", "shipped"); . == $ds)
@@ -6808,22 +6818,24 @@ _JQ_ARCHIVE_QUIET='def tree($s; $type_at; $oid_at; $want):
                quiet: ($c | map(select(.reason == "quiet")) | length),
                blocked: ($c | map(select(.blocked != null)) | length)}}'
 
-# The text list (design: "List output"), from the --json object.
+# The text list (design: "List output"), from the --json object. Every
+# section is one table: the doc and type columns share one width across the
+# sections; a section pads its other columns to its own widest.
 # shellcheck disable=SC2016  # jq program, not shell expansion
 _JQ_ARCHIVE_TEXT='def pad($n): . + (" " * ($n - length));
-  def rows: (map(.doc | length) | max) as $w1 | (map(.doc_type // "—" | length) | max) as $w2
-    | .[] | "  " + (.doc | pad($w1)) + "  " + ((.doc_type // "—") | pad($w2)) + "  "
-            + .detail + " → " + .dest;
-  def qrows: (map(.doc | length) | max) as $w1 | (map(.doc_type // "—" | length) | max) as $w2
-    | (map(.detail // "—" | length) | max) as $w3
-    | .[] | "  " + (.doc | pad($w1)) + "  " + ((.doc_type // "—") | pad($w2)) + "  "
-            + ((.detail // "—") | pad($w3)) + "  last change " + .last_change.date
-            + " (" + .last_change.commit + "), \(.last_change.days) days";
-  def brows: (map(.doc | length) | max) as $w1 | (map(.doc_type // "—" | length) | max) as $w2
-    | .[] | "  " + (.doc | pad($w1)) + "  " + ((.doc_type // "—") | pad($w2)) + "  " + .blocked;
+  # Rows (arrays of strings) as lines: each column but the last padded to
+  # its widest (at least $w[i]), column i joined to the one before by
+  # $sep[i - 1].
+  def table($w; $sep): . as $r | ($r[0] | length) as $n
+    | [range(0; $n) as $i | [($r[] | .[$i] | length), ($w[$i] // 0)] | max] as $cw
+    | $r[] | . as $row
+    | "  " + (reduce range(0; $n) as $i (""; . + (if $i == 0 then "" else $sep[$i - 1] end)
+                + (if $i < $n - 1 then ($row[$i] | pad($cw[$i])) else $row[$i] end)));
   (.candidates | map(select(.reason == "status" and .blocked == null))) as $s
   | (.candidates | map(select(.reason == "quiet" and .blocked == null))) as $q
   | (.candidates | map(select(.blocked != null))) as $bl
+  | (.candidates | map(select((.mentions | length) > 0))) as $m
+  | [(.candidates | map(.doc | length) | max), (.candidates | map(.doc_type // "—" | length) | max)] as $w
   | ((if .quiet_available then [] else ["quiet: unavailable (\(.quiet_unavailable_reason))"] end)
      + (if .ledger_available == false then ["ledger items: unavailable (\(.ledger_unavailable_reason))"] else [] end))
     as $note
@@ -6833,14 +6845,22 @@ _JQ_ARCHIVE_TEXT='def pad($n): . + (" " * ($n - length));
            + "; quiet after \(.quiet_days) days)"]
           + $note
           + (if ($s | length) > 0
-             then ["", "By status (\($s | length)) — `archive --apply` moves these:"] + [$s | rows]
+             then ["", "By status (\($s | length)) — `archive --apply` moves these:"]
+                  + [$s | map([.doc, (.doc_type // "—"), .detail, "→ " + .dest]) | table($w; ["  ", "  ", " "])]
              else [] end)
           + (if ($q | length) > 0
              then ["", "Landed and quiet, no terminal status (\($q | length)) — move only by name (`archive --apply <doc>`):"]
-                  + [$q | qrows]
+                  + [$q | map([.doc, (.doc_type // "—"), (.detail // "—"),
+                               "last change \(.last_change.date) (\(.last_change.commit)), \(.last_change.days) days"])
+                        | table($w; ["  ", "  ", "  "])]
              else [] end)
           + (if ($bl | length) > 0
-             then ["", "Blocked (\($bl | length)) — `archive --apply` skips these:"] + [$bl | brows]
+             then ["", "Blocked (\($bl | length)) — `archive --apply` skips these:"]
+                  + [$bl | map([.doc, (.doc_type // "—"), .blocked]) | table($w; ["  ", "  "])]
+             else [] end)
+          + (if ($m | length) > 0
+             then ["", "Mentioned elsewhere (fix these links after moving):"]
+                  + [$m[] | "  " + .doc + ": " + (.mentions | join(", "))]
              else [] end))
          | join("\n")
     end'
@@ -6886,10 +6906,29 @@ _archive_candidates_json() {
     LC_ALL=C awk "$_AWK_FENCE$_AWK_ARCHIVE_STATUS" "${files[@]}" > "$stfile" \
       || _die "cannot read the docs' status lines"
   fi
-  local first="$_SCRATCH/archive-first.json" ledger="$_SCRATCH/archive-ledger.json"
+  local first="$_SCRATCH/archive-first.json" ledger="$_SCRATCH/archive-ledger.json" \
+    ig="$_SCRATCH/archive-item-glob-hits"
   _archive_ledger_json "$ledger"
+  : > "$ig"
+  # When the ledger did not answer, its items are the docs items.globs
+  # matches (the ledger's own matcher, scripts/ledger/glob.sh): none of them
+  # is judged by its text.
+  if [ "$(jq '. != null and .available != true' "$ledger")" = true ] && [ -s "$keyfile" ] \
+     && [ -f "$SCRIPT_DIR/ledger/glob.sh" ]; then
+    local iglobs="$_SCRATCH/archive-item-globs" ikeys="$_SCRATCH/archive-item-keys"
+    jq -r '.item_globs[] | select(test("\n") | not)' "$ledger" > "$iglobs" || _die "cannot read items.globs"
+    jq -rRs 'split("\u0000")[] | select(. != "" and (test("\n") | not))' "$keyfile" > "$ikeys" \
+      || _die "cannot list the archive candidates"
+    # shellcheck source=scripts/ledger/glob.sh
+    . "$SCRIPT_DIR/ledger/glob.sh"
+    # A bad glob matches nothing (ledger validate reports it).
+    AR_GLOBS="$iglobs" LC_ALL=C awk "$_LG_AWK_GLOB"'
+      BEGIN { globs = ENVIRON["AR_GLOBS"]; while ((getline g < globs) > 0) gx_add(++k, g) }
+      { gx_match($0); if (GX_MN) print }' "$ikeys" > "$ig" || : > "$ig"
+  fi
   jq -n --slurpfile idx "$snap" --rawfile keys "$keyfile" --rawfile st "$stfile" --slurpfile lg "$ledger" \
-    --argjson phrases "$phrases" "$_JQ_ARCHIVE_CANDIDATES" > "$first" || _die "cannot list the archive candidates"
+    --rawfile ig "$ig" --argjson phrases "$phrases" "$_JQ_ARCHIVE_CANDIDATES" > "$first" \
+    || _die "cannot list the archive candidates"
 
   # The quiet rule. The base: --base, else what origin/HEAD points at, else
   # origin/main (review-pr's default). N: --quiet-days, else the config's
@@ -6963,17 +7002,20 @@ _archive_candidates_json() {
     --arg base_ref "$base" --arg bsha "$bsha" --arg bct "$bct" --arg reason "$reason" \
     --argjson n "$n" --argjson now "$(date +%s)" \
     "$_JQ_ARCHIVE_QUIET" > "$_SCRATCH/archive-listed.json" || _die "cannot list the archive candidates"
-  _archive_blocks "$_SCRATCH/archive-listed.json" "$snap" "$ledger"
+  _archive_blocks "$_SCRATCH/archive-listed.json" "$snap" "$ledger" > "$_SCRATCH/archive-blocked.json"
+  _archive_mentions "$_SCRATCH/archive-blocked.json"
 }
 
 # The work ledger's word on its items, as one JSON object in a file, or
 # "null" when this is no ledger host (no docs/ledger/config.json):
 #   {available, reason, items: {<path>: {derived, archived, display}},
-#    archive_globs: [...], maps: [{file, values: [<string values>]}]}
+#    item_globs: [...], archive_globs: [...],
+#    maps: [{file, values: [<string values>]}]}
 # The items come from `ledger ls` run as a child, offline; when it fails,
-# available is false and reason its first stderr line. archive_globs and
-# the map files come from the config merged over the ledger's defaults
-# (scripts/ledger/config.jq), or the defaults' paths when that fails.
+# available is false and reason its first stderr line. items.globs,
+# archive_globs and the map files come from the config merged over the
+# ledger's defaults (scripts/ledger/config.jq), or the defaults' paths when
+# that fails.
 _archive_ledger_json() {
   local out="$1"
   if [ ! -e docs/ledger/config.json ] && [ ! -L docs/ledger/config.json ]; then
@@ -6991,7 +7033,7 @@ _archive_ledger_json() {
   if ! { [ -f "$SCRIPT_DIR/ledger/config.jq" ] \
          && jq -nc --argjson h "$(cat -- docs/ledger/config.json 2>/dev/null)" \
               -f "$SCRIPT_DIR/ledger/config.jq" > "$lcfg" 2>/dev/null; }; then
-    echo '{"items":{"archive_globs":[]},"legacy":"docs/ledger/legacy.json"}' > "$lcfg"
+    echo '{"items":{"globs":["docs/issues/*.md"],"archive_globs":[]},"legacy":"docs/ledger/legacy.json"}' > "$lcfg"
   fi
   # The map files' string values: a legacy value is an item's key or path
   # (or an {"archived": anchor}); finalized.json maps keys to keys.
@@ -7007,19 +7049,20 @@ _archive_ledger_json() {
     '{available: ($why == ""), reason: (if $why == "" then null else $why end),
       items: ([$ls[0].items[] | select((.path | type) == "string")
                | {key: .path, value: {derived, archived, display}}] | from_entries),
+      item_globs: [($cfg[0] | objects | .items | objects | .globs) // [] | .[]? | strings],
       archive_globs: [($cfg[0] | objects | .items | objects | .archive_globs) // [] | .[]? | strings],
       maps: $maps}' > "$out" || _die "cannot read the ledger's answer"
 }
 
 # What blocks each candidate of the listed object ($1), with the index
 # snapshot ($2) and the ledger's object ($3, _archive_ledger_json): print the
-# --json object with "blocked" filled, summary.blocked, ledger_available and
-# ledger_unavailable_reason. The first reason that applies, in this order:
-# destination exists (on disk or as an index key), not tracked by git,
+# --json object with "blocked" filled, the summary counted again,
+# ledger_available and ledger_unavailable_reason. The first reason that
+# applies, in this order: destination exists (on disk or as an index key), not tracked by git,
 # destination not in items.archive_globs (a ledger item), path named in a
 # ledger map, spec claims not retired (a sidecar's doc), tracker of an
-# unretired claim, claims gate open (a plan's gates/<stem>/ with no
-# final.json).
+# unretired claim, claims gate open (gates/<stem>/ of the doc's file stem,
+# whatever its type, with no final.json).
 # shellcheck disable=SC2016  # jq program, not shell expansion
 _JQ_ARCHIVE_BLOCKS='def set($s; $sep): $s | split($sep) | map(select(. != "") | {key: ., value: true}) | from_entries;
   set($ex; "\u0000") as $exists | set($tr; "\u0000") as $tracked | set($gl; "\n") as $globok
@@ -7041,7 +7084,11 @@ _JQ_ARCHIVE_BLOCKS='def set($s; $sep): $s | split($sep) | map(select(. != "") | 
            | .[0]
          end) as $b
       | .blocked = $b)
-  | .summary.blocked = (.candidates | map(select(.blocked != null)) | length)
+  # status and quiet count the unblocked candidates: summary.status is what
+  # a plain --apply moves.
+  | .summary = {status: (.candidates | map(select(.reason == "status" and .blocked == null)) | length),
+                quiet: (.candidates | map(select(.reason == "quiet" and .blocked == null)) | length),
+                blocked: (.candidates | map(select(.blocked != null)) | length)}
   | .ledger_available = (if $l == null then null else $l.available end)
   | .ledger_unavailable_reason = (if $l == null then null else $l.reason end)'
 
@@ -7076,7 +7123,8 @@ _archive_blocks() {
         BEGIN { globs = ENVIRON["AR_GLOBS"]; while ((getline g < globs) > 0) gx_add(++k, g) }
         { gx_match($0); if (GX_MN) print }' "$dests" > "$gl" || : > "$gl"
     fi
-    # A plan's claims gate is open while gates/<stem>/ holds no final.json.
+    # A doc's claims gate (any type: an untyped plan has one too) is open
+    # while gates/<stem>/ holds no final.json.
     if [ -d docs/spec-claims/gates ]; then
       local stem g
       while IFS= read -r -d '' d; do
@@ -7084,7 +7132,7 @@ _archive_blocks() {
         stem="${stem%.md}"
         g="docs/spec-claims/gates/$stem/"
         if [ -d "$g" ] && [ ! -e "${g}final.json" ]; then printf '%s\t%s\n' "$d" "$g" >> "$gt"; fi
-      done < <(jq -j '.candidates[] | select(.doc_type == "plan" and (.doc | test("[\t\n]") | not))
+      done < <(jq -j '.candidates[] | select(.doc | test("[\t\n]") | not)
                  | .doc + "\u0000"' "$list")
     fi
     # The sidecars: docs/spec-claims/*.json but config.json. Each as
@@ -7104,6 +7152,45 @@ _archive_blocks() {
   jq -n --slurpfile list "$list" --slurpfile idx "$snap" --slurpfile ledger "$ledger" --slurpfile side "$side" \
     --rawfile ex "$ex" --rawfile tr "$tr" --rawfile gl "$gl" --rawfile gt "$gt" \
     "$_JQ_ARCHIVE_BLOCKS" || _die "cannot list the archive candidates"
+}
+
+# Each candidate's mentions (design: "Mentions (M2)"), from the listed
+# object ($list) and one `git grep -F -o -z` pass ($gg: "<file>\0<match>\n"
+# per match; a match holds no NUL or newline, a file name no NUL). A match is
+# a candidate's path or its path below docs/; a full path is taken before
+# another candidate's path below docs/. git grep takes the leftmost match,
+# so a shorter pattern inside a longer one counts once, for the longer one's
+# candidate. docs/archive/, the index and the doc itself are left out.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_ARCHIVE_MENTIONS='($list[0].candidates | map(.doc)) as $ds
+  | (reduce $ds[] as $d ({}; .[$d[5:]] = $d) | reduce $ds[] as $d (.; .[$d] = $d)) as $owner
+  | ($gg | split("\u0000")) as $t
+  # split, not index: jq 1.6 gives index in bytes and slices in codepoints.
+  | [range(1; $t | length) as $i
+     | ($t[$i] | split("\n")) as $cur
+     | select(($cur | length) > 1)
+     | (if $i == 1 then $t[0] else ($t[$i - 1] | split("\n") | .[1:] | join("\n")) end) as $file
+     | {file: $file, doc: $owner[$cur[0]]}
+     | select(.doc != null and .file != .doc and .file != "docs/.doc-index.json"
+              and (.file | startswith("docs/archive/") | not))]
+  | group_by(.doc) | map({key: .[0].doc, value: (map(.file) | unique)}) | from_entries as $m
+  | $list[0] | .candidates |= map(.mentions = ($m[.doc] // []))'
+
+# Fill each candidate's mentions in the listed object ($1); print the object.
+_archive_mentions() {
+  local list="$1" pats="$_SCRATCH/archive-mention-patterns" gg="$_SCRATCH/archive-mention-hits" rc=0
+  : > "$gg"
+  # A doc whose name holds a newline cannot be a fixed-string pattern.
+  jq -r '.candidates[].doc | select(test("\n") | not) | ., .[5:]' "$list" > "$pats" \
+    || _die "cannot read the archive candidates"
+  if [ -s "$pats" ]; then
+    # The user's grep settings cannot change the output's shape.
+    git -c grep.lineNumber=false -c grep.column=false -c grep.fullName=true -c submodule.recurse=false \
+      grep --no-color -I -F -o -z -f "$pats" > "$gg" || rc=$?
+    [ "$rc" -le 1 ] || _die "cannot search the tracked files for mentions"
+  fi
+  jq -n --slurpfile list "$list" --rawfile gg "$gg" "$_JQ_ARCHIVE_MENTIONS" \
+    || _die "cannot list the archive candidates"
 }
 
 cmd_archive() {

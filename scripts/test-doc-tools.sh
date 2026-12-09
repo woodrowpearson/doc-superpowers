@@ -10654,7 +10654,7 @@ test_archive_blocked_destination_exists() {
     "a destination on disk blocks"
   assert_json_field "$AR_OUT" '.candidates[] | select(.doc == "docs/issues/b.md") | .blocked' "null" \
     "a free destination does not"
-  assert_json_field "$AR_OUT" '[.summary.status, .summary.blocked] | tostring' "[2,1]" "summary.blocked counts it"
+  assert_json_field "$AR_OUT" '[.summary.status, .summary.blocked] | tostring' "[1,1]" "summary.blocked counts it; summary.status only the unblocked one"
   _ar_run
   assert_contains "$AR_OUT" "By status (1)" "the status section holds the unblocked candidate"
   assert_contains "$AR_OUT" "Blocked (1)" "a Blocked section holds the other"
@@ -10829,6 +10829,139 @@ test_archive_claims_open_gate_blocks_plan() {
   _ar_doc docs/spec-claims/gates/2026-01-01-p/final.json '{"schema": 1}\n'
   _ar_run --json
   assert_json_field "$AR_OUT" '.candidates[0].blocked' "null" "a final.json closes it"
+  teardown
+}
+
+test_archive_claims_open_gate_blocks_any_type() {
+  echo "test: archive blocks any candidate with an open claims gate, an untyped one too"
+  setup
+  _ar_doc docs/plans/2026-01-02-u.md "# U\n"
+  echo "docs/plans/2026-01-02-u.md::" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  "$DOC_TOOLS" deprecate-entry docs/plans/2026-01-02-u.md >/dev/null 2>&1
+  _ar_doc docs/spec-claims/gates/2026-01-02-u/chunk-1.json '{"schema": 1}\n'
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0] | [.doc, .doc_type, .reason] | tostring' \
+    '["docs/plans/2026-01-02-u.md",null,"status"]' "the untyped plan is a status candidate"
+  assert_json_field "$AR_OUT" '.candidates[0].blocked' "claims gate open (docs/spec-claims/gates/2026-01-02-u/)" \
+    "its open gate blocks it"
+  teardown
+}
+
+test_archive_summary_counts_unblocked() {
+  echo "test: archive's summary.status and summary.quiet count only unblocked candidates"
+  setup
+  _ar_doc docs/issues/a.md "---\nstatus: Resolved\n---\n# A\n"
+  mkdir -p docs/issues
+  printf -- '---\nstatus: Resolved\n---\n# U\n' > docs/issues/u.md
+  printf '%s\n' "docs/issues/a.md::issue" "docs/issues/u.md::issue" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.summary | [.status, .quiet, .blocked] | tostring' "[1,0,1]" \
+    "status counts the movable one, blocked the other"
+  teardown
+}
+
+test_archive_columns_align_across_sections() {
+  echo "test: archive's sections share their doc and type columns; each pads its own detail"
+  setup
+  _ar_doc docs/plans/a-longer-name.md "---\nstatus: Completed\n---\n# A\n"
+  _ar_doc docs/adr/0001-b.md "# B\n\n**Status**: Superseded by ADR-9\n"
+  mkdir -p docs/issues
+  printf -- '---\nstatus: Resolved\n---\n# U\n' > docs/issues/u.md
+  printf '%s\n' "docs/plans/a-longer-name.md::plan" "docs/adr/0001-b.md::adr" "docs/issues/u.md::issue" \
+    | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run
+  assert_contains "$AR_OUT" "  docs/plans/a-longer-name.md  plan   Completed           → docs/archive/plans/a-longer-name.md" \
+    "a status row: the detail is padded to its section's widest"
+  assert_contains "$AR_OUT" "  docs/adr/0001-b.md           adr    Superseded by ADR-9 → docs/archive/adr/0001-b.md" \
+    "the widest detail"
+  assert_contains "$AR_OUT" "  docs/issues/u.md             issue  not tracked by git" \
+    "a blocked row uses the same doc and type columns"
+  teardown
+}
+
+test_archive_ledger_unavailable_item_globs_mute() {
+  echo "test: when ledger ls fails, a doc items.globs matches is no candidate, whatever its type"
+  setup
+  _ar_ledger '{"items":{"globs":["docs/work/*.md"]},"status":5}'
+  _ar_doc docs/work/w.md "---\nstatus: Completed\n---\n# W\n"
+  _ar_doc docs/plans/p.md "---\nstatus: Completed\n---\n# P\n"
+  printf '%s\n' "docs/work/w.md::plan" "docs/plans/p.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '.ledger_available' "false" "the ledger did not answer"
+  assert_json_field "$AR_OUT" '[.candidates[].doc] | join(",")' "docs/plans/p.md" \
+    "the plan items.globs matches is not listed; the other plan is"
+  git commit -q -m docs
+  _ar_land 40 docs/work/q.md plan "---\nstatus: Draft\n---\n# Q\n"
+  _ar_run --json --base main
+  assert_json_field "$AR_OUT" '[.candidates[] | select(.doc | startswith("docs/work/"))] | length' "0" \
+    "nor is a landed and quiet one"
+  teardown
+}
+
+test_archive_ledger_issue_outside_globs_uses_phrases() {
+  echo "test: on a ledger host an issue doc that is no ledger item is judged by the phrase table"
+  setup
+  _ar_ledger '{"items":{"globs":["docs/work/*.md"]}}'
+  _ar_doc docs/issues/x.md "---\nstatus: Resolved\n---\n# X\n"
+  echo "docs/issues/x.md::issue" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.ledger_available' "true" "the ledger answered"
+  assert_json_field "$AR_OUT" '.candidates[0] | [.doc, .reason, .detail] | tostring' \
+    '["docs/issues/x.md","status","Resolved"]' "Resolved makes it a status candidate"
+  teardown
+}
+
+# --- archive: mentions -------------------------------------------------------
+
+test_archive_mentions_paths() {
+  echo "test: archive lists the tracked files that name a candidate by its path or its path below docs/"
+  setup
+  _ar_doc docs/plans/a.md "---\nstatus: Completed\n---\n# A\n"
+  echo "docs/plans/a.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_doc docs/guides/g.md "# G\n\nSee [the plan](../plans/a.md).\n"
+  _ar_doc docs/data/a.json '{"source": "docs/plans/a.md"}\n'
+  _ar_doc .github/workflows/w.yml "on: push\njobs: {}\n# reads docs/plans/a.md\n"
+  _ar_doc "docs/odd naïve.md" "plans/a.md twice: docs/plans/a.md\n"
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].mentions | join(",")' \
+    ".github/workflows/w.yml,docs/data/a.json,docs/guides/g.md,docs/odd naïve.md" \
+    "a link, a JSON value and a workflow, sorted and once each"
+  _ar_run
+  assert_contains "$AR_OUT" "Mentioned elsewhere (fix these links after moving):" "the list has the section"
+  assert_contains "$AR_OUT" \
+    "  docs/plans/a.md: .github/workflows/w.yml, docs/data/a.json, docs/guides/g.md, docs/odd naïve.md" \
+    "one line per candidate"
+  teardown
+}
+
+test_archive_mentions_not_bare_filename() {
+  echo "test: archive does not count a bare file name as a mention"
+  setup
+  _ar_doc docs/plans/a.md "---\nstatus: Completed\n---\n# A\n"
+  echo "docs/plans/a.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  _ar_doc docs/guides/g.md "# G\n\nSee a.md and [this](a.md).\n"
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[0].mentions | length' "0" "a.md alone is no mention"
+  _ar_run
+  assert_not_contains "$AR_OUT" "Mentioned elsewhere" "and there is no section"
+  teardown
+}
+
+test_archive_mentions_exclusions() {
+  echo "test: archive leaves out docs/archive/, the index, the doc itself and untracked files; a longer path counts for its own candidate"
+  setup
+  _ar_doc docs/plans/a.md "---\nstatus: Completed\n---\n# A\n\nThis is docs/plans/a.md.\n"
+  _ar_doc docs/superpowers/plans/a.md "---\nstatus: Completed\n---\n# SA\n"
+  printf '%s\n' "docs/plans/a.md::plan" "docs/superpowers/plans/a.md::plan" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  git add docs/.doc-index.json
+  _ar_doc docs/archive/old.md "# Old\n\nsee docs/plans/a.md\n"
+  printf 'docs/plans/a.md\n' > docs/untracked.md
+  _ar_doc docs/guides/g.md "# G\n\nOnly docs/superpowers/plans/a.md and superpowers/plans/a.md here.\n"
+  _ar_run --json
+  assert_json_field "$AR_OUT" '.candidates[] | select(.doc == "docs/plans/a.md") | .mentions | length' "0" \
+    "the archive, the index, the doc itself and an untracked file are left out, and the longer path is not its mention"
+  assert_json_field "$AR_OUT" '.candidates[] | select(.doc == "docs/superpowers/plans/a.md") | .mentions | join(",")' \
+    "docs/guides/g.md" "the longer path counts for its own candidate"
   teardown
 }
 
@@ -11110,6 +11243,14 @@ run_tests() {
   test_archive_claims_doc_sidecar_blocks_until_retired
   test_archive_claims_tracker_blocks
   test_archive_claims_open_gate_blocks_plan
+  test_archive_claims_open_gate_blocks_any_type
+  test_archive_summary_counts_unblocked
+  test_archive_columns_align_across_sections
+  test_archive_ledger_unavailable_item_globs_mute
+  test_archive_ledger_issue_outside_globs_uses_phrases
+  test_archive_mentions_paths
+  test_archive_mentions_not_bare_filename
+  test_archive_mentions_exclusions
   test_i3_set_code_refs_edits_in_place
   test_i3_set_code_refs_on_a_legacy_entry
   test_i3_set_code_refs_added_ref_never_masks_commits_behind
