@@ -2306,16 +2306,26 @@ test_amend_and_spec_first_references() {
   assert_line_matches "$plan" '^- `--spec-first` — Optional.*opt-in' "Plan Phase: --spec-first is an optional, opt-in input"
   assert_contains "$plan" "### Task N.0: Write this chunk's spec changes first" "Plan Phase: the Task N.0 heading"
   assert_contains "$plan" '**Spec changes:**' "Plan Phase: Task N.0's Spec changes list"
-  assert_line_matches "$plan" '^2a\. \*\*Spec-first injection\*\*.*target or unsuffixed specs whose `code_refs` meet' \
+  assert_line_matches "$plan" '^1d\. \*\*Spec-first injection\*\*.*target or unsuffixed specs whose `code_refs` meet' \
     "Plan Phase: Task N.0 only for target or unsuffixed specs whose code_refs meet the chunk's files"
-  assert_line_matches "$plan" '^2a\. \*\*Spec-first injection\*\*.*never.*`constraint`.*`amends`' \
+  assert_line_matches "$plan" '^1d\. \*\*Spec-first injection\*\*.*never.*`constraint`.*`amends`' \
     "Plan Phase: Task N.0 never lists a constraint or amends spec"
   assert_contains "$plan" '--landed-by {plan-path}:N.0' "Plan Phase: Task N.0 amends with --landed-by {plan-path}:N.0"
   # Task N+1's template, from its heading to its Step 1: the spec-first check sits there.
   n1=$(awk '/### Task N\+1: Update governing specs for this chunk/ { s = 1 } s && /\*\*Step 1: Update spec status/ { exit } s' <<<"$ACTIONS")
+  assert_true "Task N+1: its heading-to-Step-1 text was extracted ($(grep -c . <<<"$n1") lines)" \
+    test -n "$n1" -a "$(grep -c . <<<"$n1")" -lt 15
   assert_contains "$n1" 'spec-first check' "Task N+1: the spec-first check comes before Step 1"
   assert_contains "$n1" 'landed-check' "Task N+1: the spec-first check runs the landed-check for an approved spec"
   assert_contains "$n1" 'git diff --quiet <merge-base> HEAD -- <spec>' "Task N+1: …and the base diff for an unapproved one"
+  assert_contains "$n1" 'status at plan time that `Task N.0` recorded' "Task N+1: approved is decided by Task N.0's plan-time status"
+  # One per-chunk writer: a spec Task N.0 amended through the verb is re-recorded there, not again in Step 4.
+  assert_line_matches "$plan" '^ *Skip a spec listed in `Task N\.0`.s \*\*Spec changes\*\* that was amended through `doc-tools\.sh amend`' \
+    "Task N+1 Step 4: skips update-index for a spec amended through the verb"
+  assert_line_matches "$plan" 'For a spec edited directly, and for every other spec, run `doc-tools\.sh update-index' \
+    "Task N+1 Step 4: still runs update-index for an edited-directly spec and the rest"
+  assert_line_matches "$(_section "$ACTIONS" '### Execute Phase' | grep -F '**One per-chunk writer.**')" \
+    '`Task N\.0`.s `amend` writes the index entry' "One per-chunk writer: Task N.0's amend writes that spec's index entry"
 
   post=$(_section "$ACTIONS" '### Post-Execute Mode')
   assert_line_matches "$post" '^ *- \*\*FAIL:\*\*.*spec-first change not landed' "spec-verify post-execute: FAIL names spec-first change not landed"
@@ -2326,12 +2336,15 @@ test_amend_and_spec_first_references() {
   assert_contains "$dirp" '`amend`' "Direction protocol: amend outside a plan"
   assert_contains "$dirp" '`DOC-STALE`' "Direction protocol: amend's ruling is DOC-STALE"
   assert_line_matches "$dirp" '`record`.*repository path.*URL is refused' "Direction protocol: the ruling's record is a repo path, a URL refused"
+  assert_line_matches "$dirp" 'presumption is `CODE-DIVERGES`' "Direction protocol: amend's outside-plan presumption is CODE-DIVERGES"
+  assert_contains "$dirp" '`doc_stale_outside_plan_requires`' "Direction protocol: amend's by is checked against doc_stale_outside_plan_requires"
 
   amd=$(_section "$DOCSPEC" '### Amending or superseding (ADRs and specs)')
   assert_true "doc-spec.md has ### Amending or superseding (ADRs and specs)" test -n "$amd"
   assert_line_matches "$amd" 'spec at `Approved`, `Implemented` or `Active`.*ADR at `Active` or `Accepted`' \
     "doc-spec: approved text is a spec at Approved/Implemented/Active, an ADR at Active/Accepted"
   assert_line_matches "$amd" '`## Decision`.*new ADR that supersedes' "doc-spec: a reversed ## Decision is a new superseding ADR"
+  assert_line_matches "$amd" 'Supersede an ADR.*user.s yes first' "doc-spec: superseding needs the user's yes first"
   assert_line_matches "$amd" 'not approved.*edit.*directly' "doc-spec: unapproved text is edited directly"
 
   # Every exit code the references state for amend is 0, 1 or 2.
