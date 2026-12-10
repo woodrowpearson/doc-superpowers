@@ -1,5 +1,55 @@
 # Release Notes
 
+## v3.22.0 (2026-12-10)
+
+This release makes the index say what is known about a doc, not only that someone re-stamped it. A doc whose code moved while its text did not now needs a stated reason to count as current. Docs can be sources of other docs, a pull request shows the code it changes that no doc covers, finished docs are found and archived, and approved specs and ADRs can be corrected on the record. The freshness hooks no longer take seconds to minutes on a large index.
+
+3.22.0 is a security release: it closes every Dependabot alert open on this repository, and removes `orjson` from doc-search, which has unpatched advisories (*Security*). A project with `"security_floor": true` halts below it until its plugin is updated.
+
+### Security
+- **doc-search no longer installs `orjson`.** Every release up to 3.13.0 has four advisories, public since 2026-12-10, with no fixed version: PYSEC-2026-4403 (CVE-2026-111182), PYSEC-2026-4404 (CVE-2026-111186), PYSEC-2026-4405 (CVE-2026-111189) and PYSEC-2026-4406 (CVE-2026-120506). Python's own `json` now does its work (`search/src/doc_search/_orjson.py`), no package is added, and existing indexes need no rebuild.
+  - **Reachability:** possible. semble and vicinity save and load the index with it, and the index holds the text and file names of the indexed repository, which someone else may have written. The flaws are memory corruption when writing, and one object key read as another. The use after free (PYSEC-2026-4405) is not reachable.
+- **`search/uv.lock`: `filelock` 4.4.2** (was 4.2.4). It closes 30 advisories, all fixed by 4.3.0.
+  - **Medium:** GHSA-fmp2-7mgr-gp5h, GHSA-22wc-j8c9-7gxg, GHSA-c7vg-7rqj-fjhq, GHSA-cx2x-xp53-fq3w, GHSA-jcf5-mpj4-xfg8.
+  - **Low:** GHSA-5qxg-3g64-7g62, GHSA-j77v-qg7h-37qr, GHSA-6hxh-7x44-pwfg, GHSA-jcqr-c9r9-vgjh, GHSA-7mx6-8qvh-pvc4, GHSA-gqj6-5294-r46r, GHSA-vggp-mrgc-7g8j, GHSA-v72p-9mx4-gh3c, GHSA-x3f4-g3q6-f985, GHSA-hjx8-83j4-9x3q, GHSA-8gxc-gmm5-cjc4, GHSA-h4mc-mqxc-5vrm, GHSA-jw9g-h6rh-jp8v, GHSA-fff3-xpx8-wvvv, GHSA-8f2v-28m2-26xx, GHSA-q5j8-xrw5-8mhf, GHSA-f37p-fqrx-f498, GHSA-6w8w-m5rc-xhvp, GHSA-qhq2-c99f-cqjv, GHSA-57mc-wxv7-332q, GHSA-qg3h-xpfc-449f, GHSA-f65c-c2qh-wf3m, GHSA-386w-3w6q-9c53, GHSA-69rv-9gxw-r2jh, GHSA-gvhc-qmqx-22pq.
+  - **Reachability:** doc-search pulls `filelock` in through huggingface-hub, which takes its locks in the per-user model cache. The advisories need another local user who can write, plant, swap or remove files in the lock's directory; several apply only on Windows, or only to lock classes doc-search does not use. On a single-user machine with a private home cache none is reachable. On a shared host with a shared cache, the Unix ones are.
+- **`scripts/diagram/package-lock.json`: `dompurify` 3.5.1** (was 3.4.18), through an exact npm override. It closes GHSA-hrxw-jjj6-2g2j (high): with `SAFE_FOR_TEMPLATES: true`, sanitised output can become a live template expression when a template engine compiles it.
+  - **Reachability:** none. The renderer still runs the DOMPurify 3.4.17 that Mermaid 12.3.0 and its ELK layout package bundle, which the override does not change; no stable Mermaid release bundles a fixed one yet. That copy is not exposed: Mermaid never sets `SAFE_FOR_TEMPLATES`, the renderer drops `dompurifyConfig` and keeps `securityLevel: strict`, its page compiles no template, and it refuses every outside request.
+
+### Features
+- **Attested stamps** (`references/doc-spec.md` → *Doc-Index Schema Reference*; SKILL.md → *Who may re-baseline*).
+  - **The rule.** `update-index` used to re-stamp a doc as current whether or not anyone had read it. Now it skips a doc whose code moved while its text did not (exit 1, the moved refs named) unless given `--unchanged-because "<why it is still true>"`. The entry then holds an `attested` object: the reason, and the moved refs' old and new ids. It is someone's stated reason, never a verification. More than 5 in one run need `--bulk-attest`.
+  - **Reading them.** `check-freshness` and `status` show a current doc's `attested` stamp. The new read-only `attested [--range <a>...<b>] [--tree <t>]` lists the stamps in force. With a range it lists the ones that range brings, and the *unexplained* ones: re-stamped with the code moved, the text unchanged and no reason.
+  - **CI.** The PR freshness comment lists both, report-only. Attesting is skipped under `CI` / `GITHUB_ACTIONS` unless `DOC_SUPERPOWERS_ALLOW_ATTEST=1`, which no template sets, and `commit-changes.sh` refuses a commit that adds or changes a stamp. This is not a security boundary.
+  - **Hooks.** They no longer offer a bare re-verify: update the doc, or attest it with a reason.
+  - `move-entry` and the merge driver carry the stamps.
+- **Doc sources.** A doc path in another entry's `code_refs` makes that doc a source of the entry. `check-freshness` names the changed ones in `sources_changed` (`reason: sources_changed` when every moved ref is a source), and a deprecated or archived one in `sources_retired`, which keeps the verdict. `move-entry` and `archive --apply` repoint the link.
+- **`doc-tools.sh coverage [--range <a>...<b>] [--tree <t>]`** lists the code no living doc lists and the docs the index lacks. It is read-only, leaves out `docs/`, and takes an optional `docs/coverage/config.json` `exclude`. `doc-freshness-pr` reports it in its summary and comment, `review-pr` and `audit` report it, and the new `--coverage-strict` installer option (off by default, separate from `--ci-strict`) fails the check on findings.
+- **New docs at commit time.** `pre-commit` and the Claude `pre-commit-gate` name the staged docs the index lacks. They never block on it and never write the index.
+- **`doc-tools.sh archive`** and the `archive` action (`references/doc-spec.md` → *Archiving*).
+  - It lists the docs whose status is terminal for their type, and the plans and audit reports that landed and have been quiet for 30 days (`--quiet-days`), with what blocks each and which files mention it. `docs/archive/config.json` is optional.
+  - `--apply` moves every unblocked status candidate, or exactly the docs named, into `docs/archive/`. It undoes a failed move, and refuses to run in CI. The skill action shows the list, asks, and moves only the docs the user named.
+  - `doc-freshness-schedule` reports the candidates and never moves one.
+- **`doc-tools.sh amend`** and the `amend` action (`references/doc-spec.md` → *Amending or superseding (ADRs and specs)*). It writes one dated `AMENDED` block into an approved spec or ADR, citing a record (`--cite`) or a plan task (`--landed-by`), then re-records the doc as an edit. An ADR is amended for a correction that leaves the decision standing; a reversed decision is a new ADR.
+- **`spec-inject --phase=plan --spec-first`** (opt-in) adds a `Task N.0` to each chunk that writes the chunk's spec changes before its code. `spec-verify` checks that they landed.
+
+### Changed
+- **The freshness hooks are fast on a large index.** `check-freshness --no-commits-behind` skips the history walk per stale group that was over 90% of a hook's time, and every hook passes it. pre-commit and the Claude pre-commit gate no longer print "(N commits behind)". Scoping by `--code-refs` / `--code-refs-from` is cheaper too, with identical results. `scripts/bench-hooks.sh <N>` is the maintainers' check; it is not run in CI.
+- **doc-search hides finished docs of more types.** `search.terminal_statuses_by_type` has default lists for `adr`, `design-spec`, `plan`, `audit` and `issue`, so a completed plan or a resolved issue is hidden unless a search sets `include_terminal`. A type in a project's config replaces that type's list, and `[]` clears it.
+- The `AMENDED` landed-check reads docs with CRLF line endings.
+
+### Upgrading
+- Re-run what the project installed and commit the result: `install.sh install --ci` (the new PR and schedule steps), `install --search` (the launcher), and, per clone or user, `install --git --claude` (the faster hooks). `install.sh status --check` names the committed copies that differ.
+- A script or agent that ran a bare `update-index` over stale docs it had not edited now gets exit 1 for them. Edit the doc, or pass `--unchanged-because`.
+- `check-freshness`'s `summary` gains `attested`, `sources_changed` and `sources_retired`. Read its named keys instead of summing them all.
+- A plugin older than 3.22.0 rejects `search.terminal_statuses_by_type` as an unknown key: set `requires` to `>=3.22.0` before adding it.
+- A project that copied the search-rule or writing-rule block copies it again only if it wants the new version marker; the rules' text did not change.
+- The first `diagram render` installs the new lock once into its cache. doc-search re-syncs its environment on first start.
+
+### Other
+- Verified locally, since GitHub Actions does not run on this account. Each change ran the suites that cover it. The last runs, under bash 5 and `/bin/bash` 3.2: `test-doc-tools.sh` (3000 passed, and its SIGINT self-test in an earlier run), `test-hooks.sh` (4973), `test-spec-status-model.sh` (1159), `test-doc-pr-release.sh` (1202) and `test-merge-driver.sh` (1083). doc-search's pytest suite passed (1172, the 2 live tests skipped). On the release itself, `test-spec-status-model.sh`, the self-install drift check, `zizmor`, `dep-audit` and `check-version` passed.
+- `test-spec-claims.sh` and `test-ledger.sh` last ran on the attested-stamps change and were not repeated. The full `check-ci.sh` did not run on the release. `test-spec-claims.sh` fails with macOS's own `sed` ahead of GNU's on `PATH`, as it did before this release.
+
 ## v3.21.0 (2026-11-23)
 
 This release gives doc-search a cloud leg over the code, beside the one over the docs. Before, code was searched by semble alone. That finds an identifier but misses most questions that describe code in other words: 0.467 recall@10 on the design's paraphrased questions, against 0.967 with the cloud leg fused in. With `cloud.code` set, the code goes to Vertex AI for embedding and to a Firestore collection of its own, and code results fuse the two legs. It is opt-in: a config without `cloud.code` sends no code and searches as before. A search that a configured cloud leg did not answer now says it is local-only, so an agent can ask before relying on it.
