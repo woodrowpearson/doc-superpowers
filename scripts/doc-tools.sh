@@ -8104,7 +8104,6 @@ _amend_inside() {
   _norm_path "$1" record 2>/dev/null
 }
 
-_AMEND_TMP=""
 cmd_amend() {
   local doc heading what cite landed plan="" task="" date_v body="" bad cite_out
   [ ${#_ARGS[@]} -eq 1 ] || _usage_error amend "takes exactly one doc path (got ${#_ARGS[@]})"
@@ -8257,23 +8256,17 @@ cmd_amend() {
     return 0
   fi
 
-  local tmp prev_int prev_term
+  local tmp
   tmp=$(mktemp "$(dirname "$doc")/.amend.XXXXXX") || _die "cannot create a temporary file beside '$doc'"
-  # A signal while the temp file exists removes it, then ends the run as the
-  # run's own traps do; those traps are put back after the write.
-  _AMEND_TMP="$tmp"
-  prev_int=$(trap -p INT)
-  prev_term=$(trap -p TERM)
-  trap '/bin/rm -f "$_AMEND_TMP"; exit 130' INT
-  trap '/bin/rm -f "$_AMEND_TMP"; exit 143' TERM
+  # The run's INT/TERM traps exit through the EXIT trap, whose cleanup
+  # removes every path in _TMP_PATHS: a signal mid-write leaves no temp file.
+  _TMP_PATHS+=("$tmp")
   if ! { cp -p "$doc" "$tmp" \
          && AMEND_AT="$at" AMEND_BLOCK="$block" LC_ALL=C awk "$_AWK_AMEND_WRITE" "./$doc" > "$tmp" \
          && mv "$tmp" "$doc"; }; then
     /bin/rm -f "$tmp"
     _die "cannot write '$doc'"
   fi
-  if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
-  if [ -n "$prev_term" ]; then eval "$prev_term"; else trap - TERM; fi
 
   # The amend is an edit: re-record the doc as one (its content_hash moved, so
   # update-index re-baselines and drops any attested record). Never passes

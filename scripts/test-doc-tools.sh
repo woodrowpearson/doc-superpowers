@@ -11782,6 +11782,14 @@ test_amend_landed_check_copy() {
   assert_eq "$ref" "$mine" "byte-identical to every copy in the reference"
 }
 
+test_amend_temp_file_registered() {
+  echo "test: amend registers its temp file for the EXIT cleanup, so INT/TERM mid-write leaves none"
+  local body
+  body=$(awk '/^cmd_amend\(\) \{/ { s = 1 } s { print } s && /^}/ { exit }' "$SCRIPT_DIR/doc-tools.sh")
+  assert_contains "$body" '  _TMP_PATHS+=("$tmp")' "the temp file is in _TMP_PATHS"
+  assert_eq "1" "$(grep -c 'mktemp' <<<"$body")" "one temp file"
+}
+
 test_amend_unclosed_fence() {
   echo "test: amend refuses a doc whose code fence never closes"
   setup
@@ -13729,6 +13737,7 @@ run_tests() {
   test_amend_last_section_no_newline
   test_amend_crlf
   test_amend_landed_check_copy
+  test_amend_temp_file_registered
   test_amend_unclosed_fence
   test_amend_refuses_outside_paths
   test_amend_what_trailing_period
