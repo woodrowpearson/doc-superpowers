@@ -34,9 +34,11 @@
 # docs the change deleted); freshness-report.json ({summary, docs}: only the
 # stale and missing docs; in gate mode with a range also attested and
 # unexplained, doc-tools.sh attested --range's two lists, or attested_error,
-# one line, when that verb could not run); attested.json (the verb's output).
-# Attested and unexplained stamps are report-only: never a failure, strict
-# or not.
+# one line, when that verb could not run) and uncovered and unindexed,
+# doc-tools.sh coverage --range's two lists, or coverage_error, one line);
+# attested.json and coverage.json (the verbs' output).
+# Attested and unexplained stamps, uncovered code and unindexed docs are
+# report-only: never a failure, strict or not.
 #
 # Outputs: status=ok|failed|no-index. With ok also stale, missing, count
 # (stale + missing), affected (record and deprecated docs never count) and
@@ -178,6 +180,32 @@ if [ "$MODE" = gate ] && [ -n "$base" ]; then
   fi
 fi
 
+# gate with a range: the code no living doc lists and the docs the index
+# lacks (doc-tools.sh coverage --range), added to the report as two arrays and
+# as the step outputs uncovered and unindexed. Report only. When the verb
+# cannot run, the arrays and outputs are absent and coverage_error holds one
+# line instead.
+coverage_err=""
+cov_uncovered="" cov_unindexed=""
+if [ "$MODE" = gate ] && [ -n "$base" ]; then
+  cov="$RUNNER_TEMP/coverage.json"
+  if "$DOC_TOOLS" coverage --range "$base...$head" > "$cov" 2> "$cov.err" \
+    && jq --slurpfile c "$cov" '
+         if ($c | length) == 1 and ($c[0].uncovered | type) == "array" and ($c[0].unindexed | type) == "array"
+         then . + {uncovered: $c[0].uncovered, unindexed: $c[0].unindexed}
+         else error("not a coverage result") end' "$report" > "$report.new" 2>/dev/null \
+    && mv "$report.new" "$report"; then
+    cov_uncovered=$(jq -r '.uncovered | length' "$report")
+    cov_unindexed=$(jq -r '.unindexed | length' "$report")
+  else
+    coverage_err=$(grep -m 1 '^ERROR' "$cov.err" 2>/dev/null || grep -m 1 '[^[:space:]]' "$cov.err" 2>/dev/null || true)
+    coverage_err="${coverage_err:-doc-tools.sh coverage gave no list}"
+    jq --arg e "$coverage_err" '. + {coverage_error: $e}' "$report" > "$report.new" \
+      && mv "$report.new" "$report" \
+      || fail "cannot write $report"
+  fi
+fi
+
 counts=$(jq -r '.summary | "\(.stale) \(.missing) \(.affected)"' "$report") || fail "cannot read $report"
 # shellcheck disable=SC2086  # three numbers
 set -- $counts
@@ -189,6 +217,10 @@ out missing "$missing"
 out count "$count"
 out affected "$affected"
 out report "$report"
+if [ -n "$cov_uncovered" ]; then
+  out uncovered "$cov_uncovered"
+  out unindexed "$cov_unindexed"
+fi
 
 scope_note="${base:+ for the changes in ${base:0:12}...${head:0:12}}"
 case "$MODE" in
@@ -208,6 +240,24 @@ case "$MODE" in
       # One line, never a workflow command (it holds a revision name).
       echo "Attested stamps: could not run: $(printf '%s' "$attested_err" | LC_ALL=C tr '\000-\037\177' '?')"
     fi
+    if [ -n "$coverage_err" ]; then
+      echo "Coverage: could not run: $(printf '%s' "$coverage_err" | LC_ALL=C tr '\000-\037\177' '?')"
+    fi
+    # Paths are untrusted text: control characters print as "?", and each line
+    # starts with a fixed label.
+    # shellcheck disable=SC2016  # jq program
+    jq -r '
+      def clean: tostring | gsub("[\u0000-\u001f\u007f]"; "?");
+      (.uncovered // []) as $c | (.unindexed // []) as $n
+      | (if ($c | length) > 0 then
+           ["Uncovered code in this change (no living doc lists it):"]
+           + [$c[:200][] | "  - \(clean)"]
+         else [] end)
+      + (if ($n | length) > 0 then
+           ["New docs not in the index (doc-tools.sh add-entry):"]
+           + [$n[:200][] | "  - \(clean)"]
+         else [] end)
+      | .[]' "$report" || echo "Coverage: cannot be printed from $report."
     # Docs, reasons and refs are untrusted text: every control character
     # (U+0000-U+001F, U+007F; the runner ends a line at \r as at \n) prints
     # as "?", and each line starts with a fixed label, so none can start
