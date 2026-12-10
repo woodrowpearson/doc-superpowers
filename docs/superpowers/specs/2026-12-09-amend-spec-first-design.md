@@ -191,7 +191,7 @@ first task:
   section of the file), each refusal, `--dry-run` writes nothing, `--json`, usage errors.
   **Never attested (P1):** an entry with an `attested` object in force, refs moved, then `amend` →
   the entry's `content_hash` changed, `attested` absent, `check-freshness` reports it current and
-  not attested, `attested --range` lists nothing for it; `amend … --unchanged-because x` exits 3.
+  not attested, `attested --range` lists nothing for it; `amend … --unchanged-because x` exits 2 (usage).
   The landed-check one-liner from the reference passes on the verb's output in both citation forms.
 - **spec-status-model suite:** SKILL.md's new action, routing and usage lines; the reference's new
   sections and the `--spec-first` and `amend` flags read from the code; the help text limits.
