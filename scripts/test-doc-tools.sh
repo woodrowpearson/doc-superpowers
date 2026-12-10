@@ -595,6 +595,59 @@ test_check_freshness_code_refs_bidirectional_prefix() {
   teardown
 }
 
+# The scope test `hit` in _JQ_FRESH_EXTRACT was made cheaper (object lookups
+# per listed-path length instead of every ancestor of every ref). This is the
+# differential proof: OLD_HIT is the pre-change text, verbatim, with $M built
+# the old way; the new text is cut from doc-tools.sh itself (_JQ_SEGS's defs,
+# then the extract from its opening line to the `.docs` line), so the shipped program is what is compared. Every
+# ref is tested against every filter list of up to 2 paths from the set below
+# (and the empty list); a mismatch prints its ref, list, old and new values.
+test_check_freshness_scope_equivalence() {
+  echo "test: check-freshness: the --code-refs scope test equals the old one on every ref and filter list"
+  # shellcheck disable=SC2016  # jq program, not shell expansion
+  local OLD_HIT='
+  def segs: split("/") | map(select(. != "" and . != "."));
+  def normref: segs | if length == 0 then "." else join("/") end;
+  def dirs: segs | . as $p | [range(1; ($p | length) + 1) as $i | $p[0:$i] | join("/")];
+  (if $flt == null then null
+   else ($flt | split("\n")
+         | map(if endswith("\r") then .[:-1] else . end | select(. != "") | normref)) as $F
+     | { empty: ($F | length == 0),
+         root: any($F[]; . == "."),
+         exact: (reduce $F[] as $f ({}; .[$f] = true)),
+         under: (reduce ($F[] | select(. != ".") | dirs[]) as $d ({}; .[$d] = true)) }
+   end) as $M
+  | def hit: normref as $n
+      | $M.root or $n == "." or ($M.under[$n] // false)
+        or any(($n | dirs[]); $M.exact[.] // false);
+'
+  local new_hit
+  # The shared segment defs (_JQ_SEGS, its body), then the extract's own text
+  # from its opening line to the `.docs` line.
+  new_hit=$(sed -n "/^_JQ_SEGS='\$/,/^  def dirs:/p" "$SCRIPT_DIR/doc-tools.sh" | sed '1d;$s/'"'"'$//'
+    sed -n "/^_JQ_FRESH_EXTRACT=\"\\\$_JQ_SEGS\"'\$/,/^  \\.docs\$/p" "$SCRIPT_DIR/doc-tools.sh" | sed '1d;$d')
+  assert_contains "$new_hit" "def hit:" "the shipped scope test is cut from doc-tools.sh between its markers"
+  # shellcheck disable=SC2016  # jq program, not shell expansion
+  local prog='
+    def old_hits($flt; $refs): '"$OLD_HIT"' [$refs[] | hit];
+    def new_hits($flt; $refs): '"$new_hit"' [$refs[] | hit];
+    $paths as $P
+    | ([[]] + [$P[] | [.]] + [range(0; $P | length) as $i | range($i + 1; $P | length) as $j | [$P[$i], $P[$j]]]) as $lists
+    | $lists[] as $F
+    | ($F | join("\n")) as $flt
+    | [old_hits($flt; $refs), new_hits($flt; $refs)] as [$o, $w]
+    | range(0; $refs | length) as $k
+    | select($o[$k] != $w[$k])
+    | "ref=\($refs[$k] | tojson) list=\($F | tojson) old=\($o[$k]) new=\($w[$k])"'
+  local refs paths out rc=0
+  refs='["src/a.js","src","src/","./src/a.js","src//a.js",".","./","src/m1","src/m10/x","a","ab/c","x/./y","deep/er/path/file","dö/ç.txt","x/.","/src","a//"]'
+  paths='["src/a.js","src","src/m1/",".","./src//m1","ab","deep/er","zz","dö"]'
+  out=$(jq -nr --argjson refs "$refs" --argjson paths "$paths" "$prog" 2>&1) || rc=$?
+  assert_eq "0" "$rc" "the differential program runs"
+  [ -z "$out" ] || printf '%s\n' "$out" | head -40
+  assert_eq "" "$out" "no ref and filter list where the old and the new scope test differ"
+}
+
 test_check_freshness_untracked_docs() {
   echo "test: check-freshness detects untracked docs not in the index"
   setup
@@ -13879,6 +13932,7 @@ run_tests() {
   test_check_freshness_no_commits_behind
   test_check_freshness_code_refs_filter
   test_check_freshness_code_refs_bidirectional_prefix
+  test_check_freshness_scope_equivalence
   test_check_freshness_untracked_docs
   test_check_freshness_scales_to_large_index
   test_update_index_refreshes_entry

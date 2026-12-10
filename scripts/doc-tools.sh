@@ -1245,6 +1245,12 @@ _JQ_SEGS='
   def segs: split("/") | map(select(. != "" and . != "."));
   def normref: segs | if length == 0 then "." else join("/") end;
   def dirs: segs | . as $p | [range(1; ($p | length) + 1) as $i | $p[0:$i] | join("/")];'
+# hit costs a few lookups per ref: a ref already in normal form (no "./" or
+# "/" start, no "//" or "/./", no "/." end, not ".") skips normref, losing
+# only a trailing "/"; under answers "equal, or the ref is above", and a
+# listed path above the ref is found by its length (lens): the ref's prefix
+# of that length is in exact and a "/" follows it. The old per-ancestor test
+# is kept in test_check_freshness_scope_equivalence, which proves them equal.
 # shellcheck disable=SC2016  # jq program, not shell expansion
 _JQ_FRESH_EXTRACT="$_JQ_SEGS"'
   (if $flt == null then null
@@ -1253,11 +1259,16 @@ _JQ_FRESH_EXTRACT="$_JQ_SEGS"'
      | { empty: ($F | length == 0),
          root: any($F[]; . == "."),
          exact: (reduce $F[] as $f ({}; .[$f] = true)),
-         under: (reduce ($F[] | select(. != ".") | dirs[]) as $d ({}; .[$d] = true)) }
+         under: (reduce ($F[] | select(. != ".") | dirs[]) as $d ({}; .[$d] = true)),
+         lens: ([$F[] | select(. != ".") | length] | unique) }
    end) as $M
-  | def hit: normref as $n
+  | def hit:
+      (if . == "." or startswith("./") or startswith("/") or endswith("/.")
+          or contains("//") or contains("/./")
+       then normref else rtrimstr("/") end) as $n
       | $M.root or $n == "." or ($M.under[$n] // false)
-        or any(($n | dirs[]); $M.exact[.] // false);
+        or (($n | length) as $l
+            | any($M.lens[]; . < $l and $n[.:. + 1] == "/" and ($M.exact[$n[:.]] // false)));
   .docs
   | (if $only == "" then to_entries[] else ({key: $only, value: .[$only]} | select(.value != null)) end)
   | .key as $k
