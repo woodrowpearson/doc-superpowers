@@ -2388,6 +2388,31 @@ archive|cmd_archive|repo|apply json base= quiet-days=
   file the same batch moved at its new path. It stages only the renames,
   writes the index, never commits, and refuses (exit 1) when
   GITHUB_ACTIONS or CI is set.
+amend|cmd_amend|repo|section= what= cite= landed-by= body= date= dry-run json
+  <doc> --section "<heading line>" --what "<summary>"
+        (--cite <record> | --landed-by <plan>:<task>)
+        [--body -] [--date YYYY-MM-DD] [--dry-run] [--json]
+  Write one dated AMENDED block at the end of a section of an approved
+  spec or ADR (a spec at Approved, Implemented or Active; an ADR at Active
+  or Accepted). The block is "> ⚠️ **AMENDED <date> — <what>.** Recorded in
+  `<record>`." (--cite: a repository path that exists, or a URL), or, with
+  --landed-by, "Landed by `<plan>` Task <task>." (the plan must exist; the
+  task is letters, digits, . + -). --body - reads the corrected statement
+  from stdin, one "> " line per line. The block goes after the last
+  non-blank line of the section (its subsections included), up to the next
+  heading of the same or a higher level, with one blank line on each
+  side; a heading line inside a fenced block is not a heading. --section
+  is the whole heading line, found by exact match (a CR ignored) and
+  exactly once. Refuses (exit 1, nothing written): a doc not in the index
+  or not a spec or ADR; a status that is not approved (a draft's text is
+  edited directly), or is terminal (not amendable); a section found no or
+  several times; a --cite or --landed-by path that does not exist.
+  --what, --cite and the plan hold no newline and no backtick (exit 2). A
+  CRLF doc gets CRLF lines. --date defaults to today. --dry-run prints the
+  block and the line it would start at, and writes nothing. Prints
+  "amended <doc> § <heading>", or with --json {doc, section, date, cite,
+  line} (line: the block's first line). Exit 0 done, 1 refused or failed,
+  2 usage.
 set-code-refs|cmd_set_code_refs|repo|refs= stdin null
   <doc_path> --refs <ref>[,<ref>...] | --stdin [--null] < batch
   Replace an indexed doc's code_refs in place (--refs '' leaves none); the
@@ -3898,6 +3923,7 @@ _shellcheck_opt_names() {
   _OPT_create="" _OPT_title="" _OPT_body_file="" _OPT_paths="" _OPT_sev=""
   _OPT_no_repo_adapters="" _OPT_strict="" _OPT_top="" _OPT_pr="" _OPT_config=""
   _OPT_unchanged_because=""
+  _OPT_section="" _OPT_what="" _OPT_cite="" _OPT_landed_by="" _OPT_body="" _OPT_date=""
   _OPTV_items=() _OPTV_claims=() _OPTV_code_refs=() _OPTV_code_refs_from=() _OPTV_config=() _OPTV_helper=() _OPTV_holds=()
   _OPTV_step=()
 }
@@ -8005,6 +8031,233 @@ cmd_archive() {
     cat "$list"
   else
     jq -r "$_JQ_ARCHIVE_TEXT" "$list" || _die "cannot render the archive list"
+  fi
+}
+
+# amend: one dated AMENDED block at the end of a section of an approved spec
+# or ADR. _AWK_AMEND_FIND scans for the section (exact heading line, CR
+# ignored, outside fences) and prints "<matches> <insert-after line>";
+# _AWK_AMEND_WRITE copies the doc with the block (ENVIRON AMEND_BLOCK, lines
+# joined by newlines) after that line. Both run after _AWK_FENCE, under
+# LC_ALL=C, with their inputs in ENVIRON, never -v (no escape processing).
+# shellcheck disable=SC2016  # awk program, not shell expansion
+_AWK_AMEND_FIND='
+BEGIN { h = ENVIRON["AMEND_HEADING"] }
+{
+  s = $0
+  sub(/\r$/, "", s)
+  if (blk_fence(s) || fence_c != "") { if (sec) last = NR; next }
+  if (s ~ /^#+ /) {
+    n = index(s, " ") - 1
+    if (sec && n <= lvl) { if (!ins) ins = last; sec = 0 }
+    if (s == h) {
+      cnt++
+      if (cnt == 1) { sec = 1; lvl = n }
+    }
+  }
+  if (sec && s !~ /^[[:space:]]*$/) last = NR
+}
+END { if (sec && !ins) ins = last; print cnt + 0, ins + 0 }'
+# shellcheck disable=SC2016  # awk program, not shell expansion
+_AWK_AMEND_WRITE='
+BEGIN { at = ENVIRON["AMEND_AT"] + 0; nb = split(ENVIRON["AMEND_BLOCK"], blk, "\n") }
+NR == 1 { eol = ($0 ~ /\r$/) ? "\r\n" : "\n" }
+NR <= at {
+  if (NR == at && eol == "\r\n" && $0 !~ /\r$/) printf "%s\r\n", $0
+  else print $0
+  if (NR == at) {
+    printf "%s", eol
+    for (i = 1; i <= nb; i++) printf "%s%s", blk[i], eol
+    need = 1
+  }
+  next
+}
+{
+  if (need && $0 !~ /^[[:space:]]*$/) printf "%s", eol
+  need = 0
+  print $0
+}'
+
+# _amend_phrase <text> <phrase>…: the lowercased status text starts with a
+# phrase followed by a non-word character or its end (archive's terminal match).
+_amend_phrase() {
+  local t="$1" x
+  shift
+  for x in "$@"; do
+    case "$t" in
+      "$x"|"$x"[!A-Za-z0-9_]*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+cmd_amend() {
+  local doc heading what cite landed plan="" task="" date_v body="" bad cite_out
+  [ ${#_ARGS[@]} -eq 1 ] || _usage_error amend "takes exactly one doc path (got ${#_ARGS[@]})"
+  { _opt_seen section && [ -n "${_OPT_section:-}" ]; } || _usage_error amend "--section <heading line> is required"
+  _opt_seen what || _usage_error amend "--what <summary> is required"
+  if _opt_seen cite && _opt_seen landed-by; then
+    _usage_error amend "--cite and --landed-by are exclusive"
+  fi
+  _opt_seen cite || _opt_seen landed-by || _usage_error amend "one of --cite <record> or --landed-by <plan>:<task> is required"
+  heading="${_OPT_section%$'\r'}"
+  [ -n "$heading" ] || _usage_error amend "--section <heading line> is required"
+  what="$_OPT_what"
+  cite="${_OPT_cite:-}"
+  landed="${_OPT_landed_by:-}"
+  if _opt_seen body && [ "${_OPT_body:-}" != "-" ]; then
+    _usage_error amend "--body takes '-' (the text is read from stdin)"
+  fi
+  # A value that holds a newline or a backtick would break the block's
+  # one-line citation, which the landed-check greps.
+  for bad in "$what" "$cite" "$landed"; do
+    case "$bad" in
+      *$'\n'*|*$'\r'*|*'`'*) _usage_error amend "--what, --cite and --landed-by hold no newline and no backtick" ;;
+    esac
+  done
+  case "$heading" in
+    *$'\n'*) _usage_error amend "--section is one heading line" ;;
+  esac
+  [ -n "$what" ] || _usage_error amend "--what is empty"
+  if _opt_seen cite; then
+    [ -n "$cite" ] || _usage_error amend "--cite is empty"
+  else
+    case "$landed" in
+      *:*) plan="${landed%:*}"; task="${landed##*:}" ;;
+      *) _usage_error amend "--landed-by takes <plan path>:<task>" ;;
+    esac
+    [ -n "$plan" ] || _usage_error amend "--landed-by: the plan path is empty"
+    case "$task" in
+      ''|*[!A-Za-z0-9.+-]*) _usage_error amend "--landed-by: the task is letters, digits and . + - (got '$task')" ;;
+    esac
+  fi
+  if _opt_seen date; then
+    date_v="$_OPT_date"
+    case "$date_v" in
+      [0-9][0-9][0-9][0-9]-0[1-9]-[0-3][0-9]|[0-9][0-9][0-9][0-9]-1[0-2]-[0-3][0-9]) ;;
+      *) _usage_error amend "--date takes YYYY-MM-DD (got '$date_v')" ;;
+    esac
+    local dy=$((10#${date_v:0:4})) dm=$((10#${date_v:5:2})) dd=$((10#${date_v:8:2})) dmax
+    case "$dm" in
+      1|3|5|7|8|10|12) dmax=31 ;;
+      4|6|9|11) dmax=30 ;;
+      *) if [ $((dy % 4)) -eq 0 ] && { [ $((dy % 100)) -ne 0 ] || [ $((dy % 400)) -eq 0 ]; }; then dmax=29; else dmax=28; fi ;;
+    esac
+    if [ "$dd" -lt 1 ] || [ "$dd" -gt "$dmax" ]; then
+      _usage_error amend "--date is not a calendar day (got '$date_v')"
+    fi
+  else
+    date_v=$(date +%F)
+  fi
+
+  doc=$(normalize_doc_path "${_ARGS[0]}") || exit 1
+  _scratch_init
+  local snap row dtype dstat
+  snap=$(_index_load) || exit 1
+  row=$(jq -r --arg k "$doc" '.docs[$k] | if type == "object"
+      then "\(.doc_type // "")\t\(.status // "")" else "-" end' "$snap") \
+    || _die "cannot read $INDEX_FILE"
+  if [ "$row" = "-" ]; then
+    echo "amend: $doc: not in the index" >&2; exit 1
+  fi
+  dtype="${row%%$'\t'*}"
+  dstat="${row#*$'\t'}"
+  case "$dtype" in
+    spec|adr) ;;
+    *) echo "amend: $doc: doc_type is '${dtype:-none}'; only a spec or an ADR is amended" >&2; exit 1 ;;
+  esac
+  if [ ! -f "$doc" ]; then
+    echo "amend: $doc: no such file" >&2; exit 1
+  fi
+  if [ "$dstat" = deprecated ]; then
+    echo "amend: $doc: deprecated in the index; not amendable" >&2; exit 1
+  fi
+  local st stext lt ok=0
+  st=$(LC_ALL=C awk "$_AWK_FENCE$_AWK_ARCHIVE_STATUS" "./$doc") || _die "cannot read the status of '$doc'"
+  stext="${st#*$'\t'}"
+  lt=$(printf '%s' "$stext" | tr '[:upper:]' '[:lower:]')
+  if [ "$dtype" = spec ]; then
+    _amend_phrase "$lt" approved implemented active && ok=1
+  else
+    _amend_phrase "$lt" active accepted && ok=1
+  fi
+  if [ "$ok" = 0 ]; then
+    if _amend_phrase "$lt" deprecated superseded archived rejected withdrawn abandoned; then
+      echo "amend: $doc: status '$stext' is terminal; not amendable" >&2
+    else
+      echo "amend: $doc: status '${stext:-none}' is not approved; edit the text directly, no AMENDED block" >&2
+    fi
+    exit 1
+  fi
+  if [ -n "$plan" ]; then
+    [ -e "$plan" ] || { echo "amend: $doc: --landed-by plan '$plan' does not exist" >&2; exit 1; }
+    cite_out="$plan:$task"
+  else
+    local url_re='^[a-z][a-z0-9+.-]*://'
+    if ! [[ $cite =~ $url_re ]]; then
+      [ -e "$cite" ] || { echo "amend: $doc: --cite '$cite' does not exist" >&2; exit 1; }
+    fi
+    cite_out="$cite"
+  fi
+
+  local found cnt at
+  found=$(AMEND_HEADING="$heading" LC_ALL=C awk "$_AWK_FENCE$_AWK_AMEND_FIND" "./$doc") \
+    || _die "cannot scan '$doc'"
+  cnt="${found% *}"
+  at="${found#* }"
+  if [ "$cnt" = 0 ]; then
+    echo "amend: $doc: section '$heading' not found" >&2; exit 1
+  fi
+  if [ "$cnt" != 1 ]; then
+    echo "amend: $doc: section '$heading' found $cnt times; it must be unique" >&2; exit 1
+  fi
+
+  local block first line nl=$'\n'
+  if [ -n "$plan" ]; then
+    first="> ⚠️ **AMENDED $date_v — $what.** Landed by \`$plan\` Task $task."
+  else
+    first="> ⚠️ **AMENDED $date_v — $what.** Recorded in \`$cite\`."
+  fi
+  block="$first"
+  if _opt_seen body; then
+    body=$(cat) || _die "cannot read the body from stdin"
+    if [ -n "$body" ]; then
+      while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        if [ -n "$line" ]; then block="$block$nl> $line"; else block="$block$nl>"; fi
+      done <<<"$body"
+    fi
+  fi
+  local first_line=$((at + 2))
+  if _opt_seen dry-run; then
+    printf '%s\n' "$block"
+    printf 'would insert at line %s\n' "$first_line"
+    return 0
+  fi
+
+  local tmp
+  tmp=$(mktemp "$(dirname "$doc")/.amend.XXXXXX") || _die "cannot create a temporary file beside '$doc'"
+  if ! { cp -p "$doc" "$tmp" \
+         && AMEND_AT="$at" AMEND_BLOCK="$block" LC_ALL=C awk "$_AWK_AMEND_WRITE" "./$doc" > "$tmp" \
+         && mv "$tmp" "$doc"; }; then
+    /bin/rm -f "$tmp"
+    _die "cannot write '$doc'"
+  fi
+
+  # The amend is an edit: re-record the doc as one (its content_hash moved, so
+  # update-index re-baselines and drops any attested record). Never passes
+  # --unchanged-because.
+  if ! "$BASH" "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" update-index "$doc" >/dev/null 2>&1; then
+    echo "amend: $doc: the block was written but the index was not updated; run doc-tools.sh update-index $doc" >&2
+    exit 1
+  fi
+
+  if _opt_seen json; then
+    jq -n --arg doc "$doc" --arg section "$heading" --arg date "$date_v" \
+      --arg cite "$cite_out" --argjson line "$first_line" \
+      '{doc: $doc, section: $section, date: $date, cite: $cite, line: $line}'
+  else
+    printf 'amended %s § %s\n' "$doc" "$heading"
   fi
 }
 

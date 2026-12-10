@@ -11811,6 +11811,84 @@ test_amend_url_test_and_date_and_section_cr() {
   teardown
 }
 
+# _am_attested_fixture: spec s.md on src/a.js, indexed, src moved and
+# committed, then attested (unedited, code moved). Leaves the cwd in it.
+_am_attested_fixture() {
+  setup
+  mkdir -p src docs/specs
+  echo "a1" > src/a.js
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  git add -A && git commit -m "base" --quiet
+  echo "docs/specs/s.md:src/:spec" | "$DOC_TOOLS" build-index --force >/dev/null 2>&1
+  git add -A && git commit -m "index" --quiet
+  git branch -f base-ref HEAD
+  echo "a2" > src/a.js
+  git add -A && git commit -m "move code" --quiet
+  "$DOC_TOOLS" update-index docs/specs/s.md --unchanged-because "checked the sort" >/dev/null 2>&1
+}
+
+test_amend_records_the_edit() {
+  echo "test: amend re-baselines the entry: current, last_verified set"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what 'Sort by date' --cite docs/issues/i.md
+  assert_eq "0" "$AM_RC" "exits 0"
+  assert_json_field "$("$DOC_TOOLS" status docs/specs/s.md)" '.status' "current" "status reports current"
+  assert_json_field "$(jq -c '.docs["docs/specs/s.md"]' docs/.doc-index.json)" '.last_verified != null' "true" "last_verified set"
+  assert_json_field "$("$DOC_TOOLS" check-freshness)" '.docs["docs/specs/s.md"].status' "current" "check-freshness lists it current"
+  _am_run docs/specs/s.md --section '## Design' --what 'Again' --cite docs/issues/i.md --dry-run
+  assert_eq "0" "$AM_RC" "a dry run still exits 0"
+  teardown
+}
+
+test_amend_is_never_attested() {
+  echo "test: amend after an attested stamp drops attested; the range check lists nothing for the doc"
+  _am_attested_fixture
+  local e
+  e=$(jq -c '.docs["docs/specs/s.md"]' docs/.doc-index.json)
+  assert_json_field "$e" 'has("attested")' "true" "precondition: the entry is attested"
+  assert_json_field "$("$DOC_TOOLS" attested)" '.count' "1" "precondition: attested lists the doc"
+  _am_run docs/specs/s.md --section '## Design' --what 'Sort by date' --cite docs/issues/i.md
+  assert_eq "0" "$AM_RC" "amend exits 0 ($AM_OUT)"
+  e=$(jq -c '.docs["docs/specs/s.md"]' docs/.doc-index.json)
+  assert_json_field "$e" 'has("attested")' "false" "the entry has no attested object"
+  assert_json_field "$("$DOC_TOOLS" attested)" '.count' "0" "attested count is 0"
+  assert_json_field "$("$DOC_TOOLS" check-freshness)" '.summary.attested' "0" "check-freshness attested is 0"
+  git add -A && git commit -m "amend" --quiet
+  local out
+  out=$("$DOC_TOOLS" attested --range base-ref...HEAD 2>&1)
+  assert_json_field "$out" '.count' "0" "range: not attested"
+  assert_json_field "$out" '.unexplained_count' "0" "range: not unexplained"
+  teardown
+}
+
+test_amend_takes_no_unchanged_because() {
+  echo "test: amend --unchanged-because is a usage error and leaves the file alone"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  local before
+  before=$(cat docs/specs/s.md)
+  _am_run docs/specs/s.md --section '## Design' --what 'x' --cite docs/issues/i.md --unchanged-because x
+  assert_eq "2" "$AM_RC" "exit 2"
+  assert_eq "$before" "$(cat docs/specs/s.md)" "file untouched"
+  teardown
+}
+
+test_amend_in_ci_is_still_an_edit() {
+  echo "test: amend under CI=true GITHUB_ACTIONS=true succeeds and carries no attested"
+  _am_attested_fixture
+  AM_RC=0
+  AM_OUT=$(CI=true GITHUB_ACTIONS=true "$DOC_TOOLS" amend docs/specs/s.md --section '## Design' --what 'Sort' --cite docs/issues/i.md 2>&1) || AM_RC=$?
+  assert_eq "0" "$AM_RC" "exits 0 ($AM_OUT)"
+  assert_json_field "$(jq -c '.docs["docs/specs/s.md"]' docs/.doc-index.json)" 'has("attested")' "false" "no attested"
+  teardown
+}
+
 test_archive_index_deprecated_is_status() {
   echo "test: archive lists an entry deprecated in the index, whatever its type and text"
   setup
@@ -13583,6 +13661,10 @@ run_tests() {
   test_amend_crlf
   test_amend_keeps_bytes_around_the_block
   test_amend_url_test_and_date_and_section_cr
+  test_amend_records_the_edit
+  test_amend_is_never_attested
+  test_amend_takes_no_unchanged_because
+  test_amend_in_ci_is_still_an_edit
   test_archive_index_deprecated_is_status
   test_archive_superseded_by_alone_is_not_status
   test_archive_skips_archive_and_outside_docs

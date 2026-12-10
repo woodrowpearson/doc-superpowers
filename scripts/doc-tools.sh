@@ -8244,8 +8244,13 @@ cmd_amend() {
     _die "cannot write '$doc'"
   fi
 
-  # TASK 2: re-record the doc here (a subprocess update-index; an edit, so
-  # its attested record is dropped). Not written in this task.
+  # The amend is an edit: re-record the doc as one (its content_hash moved, so
+  # update-index re-baselines and drops any attested record). Never passes
+  # --unchanged-because.
+  if ! "$BASH" "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" update-index "$doc" >/dev/null 2>&1; then
+    echo "amend: $doc: the block was written but the index was not updated; run doc-tools.sh update-index $doc" >&2
+    exit 1
+  fi
 
   if _opt_seen json; then
     jq -n --arg doc "$doc" --arg section "$heading" --arg date "$date_v" \
