@@ -1,6 +1,6 @@
 # Hook cost on large indexes: design (P5)
 
-**Status:** draft for the design gate, 2026-12-09. **Branch:** `claude/hook-cost`.
+**Status:** approved by the owner, 2026-12-09 (decisions below). **Branch:** `claude/hook-cost`.
 **Brief:** P5 in `docs/plans/2026-12-09-doc-truth-wave2-handoff.md` (on the handoff branch).
 
 ## Why
@@ -157,12 +157,12 @@ The test-hooks smoke is `bench-hooks.sh 300 --history-commits 200 --scale 3`.
 - An editor commit runs the check twice, in pre-commit and prepare-commit-msg. prepare-commit-msg could reuse
   pre-commit's report, keyed by the tree id. After A it costs about 1 s, so this is deferred.
 
-## Open decisions (for the owner)
+## Decisions (owner, 2026-12-09)
 
-1. Approach A, B or C. Recommendation: A plus the cheaper scope test.
-2. Drop the "(N commits behind)" suffix in pre-commit and `pre-commit-gate`, or keep it there through B?
-   Recommendation: drop it.
-3. The flag name: `--no-commits-behind`, `--fast`, or an environment variable. Recommendation: `--no-commits-behind`,
-   which says exactly what changes.
-4. The budgets above (≤ 2 s per hook, ≤ 1.5 s for session-summary, at N = 3,000), and the smoke run at N = 300,
-   ×3.
+1. Approach A: `check-freshness --no-commits-behind` reports `commits_behind: null` on stale docs; every hook call
+   passes it; plus the cheaper scope test in `_JQ_FRESH_EXTRACT`, held equal to the old one by a differential test.
+2. pre-commit and `pre-commit-gate` drop the "(N commits behind)" suffix.
+3. The flag is named `--no-commits-behind`.
+4. The budgets and `scripts/bench-hooks.sh` as proposed: not in CI, a smoke run in `test-hooks.sh` at 300 docs, ×3.
+
+The two follow-ups stay out of this PR and are listed in its body.
