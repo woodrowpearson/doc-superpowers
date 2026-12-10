@@ -10353,7 +10353,7 @@ test_diagram_packages_are_pinned() {
   # exact override holds it at a patched release (3.5.0 or later).
   assert_eq "3.5.1" "$(jq -r '.overrides.dompurify' "$pkg")" "package.json overrides dompurify to exactly 3.5.1"
   assert_eq "3.5.1" "$(jq -r '.packages["node_modules/dompurify"].version' "$lock")" "the lock installs dompurify 3.5.1"
-  assert_eq "1" "$(jq '[.packages | keys[] | select(test("(^|/)dompurify$"))] | length' "$lock")" "the lock installs one dompurify, no nested older copy"
+  assert_eq "1" "$(jq '[.packages | keys[] | select(test("(^|/)node_modules/dompurify$"))] | length' "$lock")" "the lock installs one dompurify, no nested older copy"
   assert_eq "0" "$(jq '[.packages | to_entries[] | select(.key != "") | select((.value.resolved // "" | startswith("https://registry.npmjs.org/") | not) or (.value.integrity == null))] | length' "$lock")" "every locked package resolves from registry.npmjs.org with an integrity hash"
   assert_eq "3" "$(jq -r '.lockfileVersion' "$lock")" "the lock is lockfileVersion 3 (npm 7 or later reads it)"
   assert_eq "0" "$(jq '[.dependencies | to_entries[] | select(.value | test("^[0-9]+\\.[0-9]+\\.[0-9]+$") | not)] | length' "$pkg")" "every dependency is an exact version, never a range"
