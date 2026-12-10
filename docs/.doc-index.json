@@ -1,11 +1,11 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2026-12-10T19:29:23Z",
+  "generated_at": "2026-12-10T19:33:51Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
-      "content_hash": "sha256:9fd6e7bee1b6c90d0f1ad6fd2caad8716bb339b067fd9ffcb4785c6f2e6755ed",
+      "content_hash": "sha256:b8bf616e7dcf3f14a1a0df4489f11e118af7c9387e6824c782aa4aa1d20d5d14",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
@@ -14,42 +14,23 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "03c3795740b52cd72f0ead57b7257e8a23ae9959",
+      "code_commit": "563f8edf4a47c839966fd31e5367f8729177ef73",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:32:02Z",
+      "last_verified": "2026-12-10T19:33:50Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "9b371170ea91e22329ab2fd5cce1a75b090b0648",
-        "scripts/": "cc8f5097cc85f2cd2e892217138114fc201702cc",
-        "references/": "f1ad23b09bf8d545b327a46722ac653a666b2ad5",
-        "evals/": "dd9b4491d9e2c66f8c170ed20e749fe3d61d608f",
+        "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
+        "scripts/": "a0df4b7afc8d75fe6a8d0f708e89f6a83d2d1db6",
+        "references/": "ab8fc5fa2787e5922449ef849b6fb7fa82329b3f",
+        "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "e532055bebe01e70836b0827102454341329d39f"
-      },
-      "attested": {
-        "reason": "the fix wave changed the coverage-strict fail path and a CI label; this doc names neither",
-        "at": "2026-12-10T19:32:02Z",
-        "content_hash": "sha256:9fd6e7bee1b6c90d0f1ad6fd2caad8716bb339b067fd9ffcb4785c6f2e6755ed",
-        "refs": {
-          "skills/doc-superpowers/SKILL.md": {
-            "from": "2a6d9726242128e1627626dfee6f9563680bf700",
-            "to": "9b371170ea91e22329ab2fd5cce1a75b090b0648"
-          },
-          "scripts/": {
-            "from": "479f87a0e300cb0ca59d78a62713e31f582aeb1a",
-            "to": "cc8f5097cc85f2cd2e892217138114fc201702cc"
-          },
-          "references/": {
-            "from": "0233590aef167bb4c21900aa80b341b4eac1edc2",
-            "to": "f1ad23b09bf8d545b327a46722ac653a666b2ad5"
-          }
-        }
       }
     },
     "docs/codebase-guide.md": {
-      "content_hash": "sha256:e7177a4ec3e0bf79fcc06bf3397fc682f06721ee5938e0bb2608dc957559c366",
+      "content_hash": "sha256:662885d49ecc7ce59cf047c23f2a848dcfb308f90fdbcd94a61e44d66ea93087",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
@@ -58,42 +39,23 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "03c3795740b52cd72f0ead57b7257e8a23ae9959",
+      "code_commit": "563f8edf4a47c839966fd31e5367f8729177ef73",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:32:03Z",
+      "last_verified": "2026-12-10T19:33:50Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "9b371170ea91e22329ab2fd5cce1a75b090b0648",
-        "scripts/": "cc8f5097cc85f2cd2e892217138114fc201702cc",
-        "references/": "f1ad23b09bf8d545b327a46722ac653a666b2ad5",
-        "evals/": "dd9b4491d9e2c66f8c170ed20e749fe3d61d608f",
+        "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
+        "scripts/": "a0df4b7afc8d75fe6a8d0f708e89f6a83d2d1db6",
+        "references/": "ab8fc5fa2787e5922449ef849b6fb7fa82329b3f",
+        "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "e532055bebe01e70836b0827102454341329d39f"
-      },
-      "attested": {
-        "reason": "the fix wave changed the coverage-strict fail path and a CI label; this doc names neither",
-        "at": "2026-12-10T19:32:03Z",
-        "content_hash": "sha256:e7177a4ec3e0bf79fcc06bf3397fc682f06721ee5938e0bb2608dc957559c366",
-        "refs": {
-          "skills/doc-superpowers/SKILL.md": {
-            "from": "2a6d9726242128e1627626dfee6f9563680bf700",
-            "to": "9b371170ea91e22329ab2fd5cce1a75b090b0648"
-          },
-          "scripts/": {
-            "from": "479f87a0e300cb0ca59d78a62713e31f582aeb1a",
-            "to": "cc8f5097cc85f2cd2e892217138114fc201702cc"
-          },
-          "references/": {
-            "from": "0233590aef167bb4c21900aa80b341b4eac1edc2",
-            "to": "f1ad23b09bf8d545b327a46722ac653a666b2ad5"
-          }
-        }
       }
     },
     "docs/conventions.md": {
-      "content_hash": "sha256:3704e8311712587c1784c6e84fa99444602391b840a9ece073849213a4e00c70",
+      "content_hash": "sha256:1a7b5cc667cf7bd4545ca0e68e8b164b208283475a519e47b9f205635db6e984",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "references/doc-spec.md",
@@ -101,84 +63,58 @@
         "scripts/doc-tools.sh",
         "scripts/hooks"
       ],
-      "code_commit": "03c3795740b52cd72f0ead57b7257e8a23ae9959",
+      "code_commit": "563f8edf4a47c839966fd31e5367f8729177ef73",
       "doc_type": "conventions",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:32:03Z",
+      "last_verified": "2026-12-10T19:33:50Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "9b371170ea91e22329ab2fd5cce1a75b090b0648",
-        "references/doc-spec.md": "6f47991674add261b2eb4d5ccdda344c6256b89c",
-        "references/spec-lifecycle-actions.md": "312a3fa836a9f861486d7b4742366114affa2963",
-        "scripts/doc-tools.sh": "433323011bcf914831e4352d5e3a86372bf49b37",
+        "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
+        "references/doc-spec.md": "104475b368a4fa1636290ee800f53a01a543e6c4",
+        "references/spec-lifecycle-actions.md": "14a4c3f7a910583b398c24b772609129e756ff47",
+        "scripts/doc-tools.sh": "9d8d7d3e6463669e0ed292fa276e91ff7d085a08",
         "scripts/hooks": "76583fdb489282666a6efcf7150e7c93bdd48605"
-      },
-      "attested": {
-        "reason": "the fix wave changed the coverage-strict fail path and a CI label; this doc names neither",
-        "at": "2026-12-10T19:32:03Z",
-        "content_hash": "sha256:3704e8311712587c1784c6e84fa99444602391b840a9ece073849213a4e00c70",
-        "refs": {
-          "skills/doc-superpowers/SKILL.md": {
-            "from": "2a6d9726242128e1627626dfee6f9563680bf700",
-            "to": "9b371170ea91e22329ab2fd5cce1a75b090b0648"
-          },
-          "scripts/hooks": {
-            "from": "30465bdc5344ed19dacbfb604f4d8d956e0adb47",
-            "to": "76583fdb489282666a6efcf7150e7c93bdd48605"
-          }
-        }
       }
     },
     "docs/guides/getting-started.md": {
-      "content_hash": "sha256:0912ce096fd261deccf9d64993b920ae6dfc68b5b95909bd4b9f96437f3be07d",
+      "content_hash": "sha256:ec76a26ec97cc689f9ee1015dac7453c97f03f16f5655696b335d3b36221ff0d",
       "code_refs": [
         "README.md",
         "skills/doc-superpowers/SKILL.md",
         "scripts/hooks/install.sh",
         "scripts/doc-tools.sh"
       ],
-      "code_commit": "03c3795740b52cd72f0ead57b7257e8a23ae9959",
+      "code_commit": "563f8edf4a47c839966fd31e5367f8729177ef73",
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:32:04Z",
+      "last_verified": "2026-12-10T19:33:50Z",
       "implementation": [],
       "code_oids": {
-        "README.md": "207036ddd0b3bc28af6f5942f53dd0ec335cc4a2",
-        "skills/doc-superpowers/SKILL.md": "9b371170ea91e22329ab2fd5cce1a75b090b0648",
+        "README.md": "229f64c779d72cae9734d84169d6041b22ab3f6c",
+        "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
         "scripts/hooks/install.sh": "e5acb1ad657e95782c5220d84cf75c4e74484c31",
-        "scripts/doc-tools.sh": "433323011bcf914831e4352d5e3a86372bf49b37"
-      },
-      "attested": {
-        "reason": "the fix wave changed the coverage-strict fail path and a CI label; this doc names neither",
-        "at": "2026-12-10T19:32:04Z",
-        "content_hash": "sha256:0912ce096fd261deccf9d64993b920ae6dfc68b5b95909bd4b9f96437f3be07d",
-        "refs": {
-          "skills/doc-superpowers/SKILL.md": {
-            "from": "2a6d9726242128e1627626dfee6f9563680bf700",
-            "to": "9b371170ea91e22329ab2fd5cce1a75b090b0648"
-          }
-        }
+        "scripts/doc-tools.sh": "9d8d7d3e6463669e0ed292fa276e91ff7d085a08"
       }
     },
     "docs/workflows/doc-superpowers.md": {
-      "content_hash": "sha256:4a2a5fc1b75a2674f1f2d61a2215b778ac5a0b9dfd3484b85ef34851a0aebddc",
+      "content_hash": "sha256:a41b1aef050ed5135f50a0f7edc6117eecdaafd6d01c3b7c22034ff9a2c3c857",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
         "references/"
       ],
-      "code_commit": "03c3795740b52cd72f0ead57b7257e8a23ae9959",
+      "code_commit": "563f8edf4a47c839966fd31e5367f8729177ef73",
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:32:02Z",
+      "last_verified": "2026-12-10T19:33:50Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "9b371170ea91e22329ab2fd5cce1a75b090b0648",
-        "scripts/": "cc8f5097cc85f2cd2e892217138114fc201702cc",
-        "references/": "f1ad23b09bf8d545b327a46722ac653a666b2ad5"
+        "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
+        "scripts/": "a0df4b7afc8d75fe6a8d0f708e89f6a83d2d1db6",
+        "references/": "ab8fc5fa2787e5922449ef849b6fb7fa82329b3f"
       }
     },
     "docs/plans/2026-03-26-audit-report.md": {
@@ -960,22 +896,22 @@
       "code_oids": {
         "scripts/setup/": "7c0314e5e30555a3ab8287c05ddeecbed03906d0",
         "scripts/doc-superpowers": "1b7215de5914c609e961371fad3c511696327495",
-        "scripts/help/": "431f042d239fcd3cbd6d403e99fb81322f6b80d1"
+        "scripts/help/": "1caf7a46bd0fac3b150cf16e80e18cf45f6f5855"
       },
-      "code_commit": "b54723de9106a4efb416781e247f54bc3df3dca3",
+      "code_commit": "0269120a811dffa17e4858272ecb06ebe90a04bb",
       "doc_type": "reference",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T18:12:05Z",
+      "last_verified": "2026-12-10T19:33:51Z",
       "implementation": [],
       "attested": {
         "reason": "the ci help topic gained the coverage-strict option; setup.md's help section names topics, not their text",
-        "at": "2026-12-10T18:12:05Z",
+        "at": "2026-12-10T19:33:51Z",
         "content_hash": "sha256:3f128ad150d97ab78274d13afceac4b541250d806d6ba737c239b95a508e79ea",
         "refs": {
           "scripts/help/": {
-            "from": "a92136f238dcb3724d7cf2ac86c968fa2560fe8e",
-            "to": "431f042d239fcd3cbd6d403e99fb81322f6b80d1"
+            "from": "431f042d239fcd3cbd6d403e99fb81322f6b80d1",
+            "to": "1caf7a46bd0fac3b150cf16e80e18cf45f6f5855"
           }
         }
       }
