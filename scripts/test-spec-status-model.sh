@@ -2317,7 +2317,10 @@ test_amend_and_spec_first_references() {
     test -n "$n1" -a "$(grep -c . <<<"$n1")" -lt 15
   assert_contains "$n1" 'spec-first check' "Task N+1: the spec-first check comes before Step 1"
   assert_contains "$n1" 'landed-check' "Task N+1: the spec-first check runs the landed-check for an approved spec"
-  assert_contains "$n1" 'git diff --quiet <merge-base> HEAD -- <spec>' "Task N+1: …and the base diff for an unapproved one"
+  assert_contains "$n1" 'git diff --quiet <commit>^ <commit> -- <spec>' "Task N+1: …and the recorded commit's diff for an unapproved one"
+  assert_not_contains "$n1" '<merge-base> HEAD -- <spec>' "Task N+1: not the branch-base diff (vacuous once Draft → In Review)"
+  assert_contains "$plan" '`{spec-path}` — `{section heading}` — `{commit}`' "Task N.0: each Spec changes entry records its commit"
+  assert_line_matches "$plan" 'commit.s sha \(`git rev-parse HEAD`\) to each entry' "Task N.0 Step 3: records the commit's sha"
   assert_contains "$n1" 'status at plan time that `Task N.0` recorded' "Task N+1: approved is decided by Task N.0's plan-time status"
   # One per-chunk writer: a spec Task N.0 amended through the verb is re-recorded there, not again in Step 4.
   # The Task N+1 template, from its heading to the next numbered step (2b).

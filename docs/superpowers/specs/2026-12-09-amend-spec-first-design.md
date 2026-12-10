@@ -216,6 +216,7 @@ Files, counts), `docs/workflows/doc-superpowers.md` if its action list names eve
 - A spec-first change to a not-yet-approved spec is checked by a diff against the branch base, not
   by a recorded text snapshot.
 - `--cite` and `--landed-by` are mutually exclusive.
+- Final review (2026-12-10): the unapproved-spec check diffs Task N.0's recorded commit, not the branch base, which passed vacuously after Draft → In Review.
 
 ## Owner decisions (answered 2026-12-09, not reopened)
 
