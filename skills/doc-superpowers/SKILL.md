@@ -65,7 +65,7 @@ flowchart TD
 ```
 /doc-superpowers <action> [scope]
 /doc-superpowers setup | help [topic]
-/doc-superpowers amend <doc> [--section "<heading>"] [--cite <record>]
+/doc-superpowers amend <doc> --section "<heading>" --cite <record>
 /doc-superpowers ledger <verb> [args] | ledger file [<title>] | ledger declare [--range <a>..<b> | --pr <n>] [--items <item>…]
 
 Actions: init | audit | review-pr | update | diagram | sync | archive | amend | hooks | setup | help | release | spec-generate | spec-inject | spec-verify | ledger
