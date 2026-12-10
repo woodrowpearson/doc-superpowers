@@ -1245,6 +1245,12 @@ _JQ_SEGS='
   def segs: split("/") | map(select(. != "" and . != "."));
   def normref: segs | if length == 0 then "." else join("/") end;
   def dirs: segs | . as $p | [range(1; ($p | length) + 1) as $i | $p[0:$i] | join("/")];'
+# hit costs a few lookups per ref: a ref already in normal form (no "./" or
+# "/" start, no "//" or "/./", no "/." end, not ".") skips normref, losing
+# only a trailing "/"; under answers "equal, or the ref is above", and a
+# listed path above the ref is found by its length (lens): the ref's prefix
+# of that length is in exact and a "/" follows it. The old per-ancestor test
+# is kept in test_check_freshness_scope_equivalence, which proves them equal.
 # shellcheck disable=SC2016  # jq program, not shell expansion
 _JQ_FRESH_EXTRACT="$_JQ_SEGS"'
   (if $flt == null then null
@@ -1253,11 +1259,16 @@ _JQ_FRESH_EXTRACT="$_JQ_SEGS"'
      | { empty: ($F | length == 0),
          root: any($F[]; . == "."),
          exact: (reduce $F[] as $f ({}; .[$f] = true)),
-         under: (reduce ($F[] | select(. != ".") | dirs[]) as $d ({}; .[$d] = true)) }
+         under: (reduce ($F[] | select(. != ".") | dirs[]) as $d ({}; .[$d] = true)),
+         lens: ([$F[] | select(. != ".") | length] | unique) }
    end) as $M
-  | def hit: normref as $n
+  | def hit:
+      (if . == "." or startswith("./") or startswith("/") or endswith("/.")
+          or contains("//") or contains("/./")
+       then normref else rtrimstr("/") end) as $n
       | $M.root or $n == "." or ($M.under[$n] // false)
-        or any(($n | dirs[]); $M.exact[.] // false);
+        or (($n | length) as $l
+            | any($M.lens[]; . < $l and $n[.:. + 1] == "/" and ($M.exact[$n[:.]] // false)));
   .docs
   | (if $only == "" then to_entries[] else ({key: $only, value: .[$only]} | select(.value != null)) end)
   | .key as $k
@@ -1368,7 +1379,7 @@ _freshness_legacy() {
   _F_STATUS=stale
   _F_REASON=code_changed
   _F_BEHIND=""
-  if [ -n "$code_commit" ]; then
+  if [ -n "$code_commit" ] && [ "${_F_COUNT_BEHIND:-1}" = 1 ]; then
     _git_commits_behind "$code_commit" "$@"
     _F_BEHIND="$_BEHIND"
   fi
@@ -1381,7 +1392,7 @@ _freshness_legacy() {
   done
 }
 
-# _freshness_scan <snapshot> <only-key or ""> <filter-file or ""> <out-file>
+# _freshness_scan <snapshot> <only-key or ""> <filter-file or ""> <out-file> [<behind 1|0>]
 # The one freshness walk. ONE jq pass extracts the entries. Pass 1 sorts them
 # (deprecated / missing / record / live) and lists what to look up; then every
 # live and record doc is hashed in one batch (a record's refs are never looked
@@ -1389,9 +1400,11 @@ _freshness_legacy() {
 # in the compared tree (_TREE) in one batch-check. Pass 2 compares; a legacy
 # entry takes the pre-v3 commit logic. Then one `git rev-list --count` per
 # distinct stale (code_commit, refs) group. The verdicts go to <out-file> as a
-# _rec_put stream for $_JQ_FRESH_RESULTS. No jq or git runs per current doc.
+# _rec_put stream for $_JQ_FRESH_RESULTS. With <behind> 0 no rev-list runs and
+# a stale doc's commits_behind is null. No jq or git runs per current doc.
 _freshness_scan() {
-  local snap="$1" only="$2" filter="$3" out="$4"
+  local snap="$1" only="$2" filter="$3" out="$4" count_behind="${5:-1}"
+  _F_COUNT_BEHIND="$count_behind"
   local fields="$_SCRATCH/fresh.fields" docs="$_SCRATCH/fresh.docs" hashes="$_SCRATCH/fresh.hashes"
   local refs="$_SCRATCH/fresh.refs" cur="$_SCRATCH/fresh.cur" groups="$_SCRATCH/fresh.groups"
   local pairs="$_SCRATCH/fresh.pairs" recs="$_SCRATCH/fresh.recs"
@@ -1498,7 +1511,7 @@ _freshness_scan() {
               st=current reason="" behind=0
             else
               st=stale reason=code_changed behind=""
-              if _is_oid "${f[5]}" && [ -n "$_HEAD" ] && [ -n "$gpaths" ]; then
+              if [ "$count_behind" = 1 ] && _is_oid "${f[5]}" && [ -n "$_HEAD" ] && [ -n "$gpaths" ]; then
                 behind="?${f[5]}$gpaths"
                 printf '%s\n' "${f[5]}$gpaths" >&7
               fi
@@ -2274,8 +2287,9 @@ build-index|cmd_build_index|repo|force
   For incremental changes use add-entry, update-index or remove-entry. A
   missing or malformed index is rebuilt without --force: this is the
   recovery path.
-check-freshness|cmd_check_freshness|repo|code-refs+ code-refs-from=* tree=
+check-freshness|cmd_check_freshness|repo|code-refs+ code-refs-from=* tree= no-commits-behind
   [--tree <tree-ish>] [--code-refs <path>...] [--code-refs-from <file|->]
+  [--no-commits-behind]
   Report which indexed docs are stale relative to their code (read-only,
   JSON). A doc is stale when the content of one of its code_refs differs
   from what was recorded (code_oids). Without --tree, the working copy's
@@ -2303,6 +2317,9 @@ check-freshness|cmd_check_freshness|repo|code-refs+ code-refs-from=* tree=
   (it quotes one holding '"', a backslash or a tab even with
   core.quotePath=false):
     git diff -z --name-only --no-renames <range>
+  --no-commits-behind skips counting the commits behind (one git walk per
+  stale group, the bulk of a large index's cost): a stale doc's
+  commits_behind is null. The hooks pass it.
 update-index|cmd_update_index|repo|unchanged-because= bulk-attest
   <doc_path>... [--unchanged-because "<reason>"] [--bulk-attest]
   Re-baseline indexed docs (a baseline reset, never a verification —
@@ -5035,7 +5052,9 @@ cmd_check_freshness() {
 
   local checked_at results="$_SCRATCH/fresh.rec" fs_paths="$_SCRATCH/fs-paths"
   checked_at=$(iso_now)
-  _freshness_scan "$snap" "" "$filter" "$results"
+  local behind=1
+  ! _opt_seen no-commits-behind || behind=0
+  _freshness_scan "$snap" "" "$filter" "$results" "$behind"
 
   # Untracked: docs with no index key, on disk or (tree mode) in the tree.
   # The key set comes from the same snapshot, read by the final jq.
