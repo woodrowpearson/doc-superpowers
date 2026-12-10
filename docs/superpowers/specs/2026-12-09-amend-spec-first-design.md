@@ -103,13 +103,13 @@ directly, with no block.
   the working tree (a URL is not checked); `--what` or `--cite` empty or holding a newline.
 - After writing, runs the same code path as `update-index <doc>`. The doc's `content_hash` changed,
   so it is an edit: re-baselined, `attested` dropped. The verb accepts no `--unchanged-because`
-  (exit 3, usage).
+  (exit 2, usage).
 - `--dry-run` prints the block and where it would go, writes nothing.
 - Prints one line (`amended <doc> § <heading>`), or with `--json` an object
-  `{doc, section, date, cite, line}`. Exit 0 done, 1 refused, 2 could not run, 3 usage.
+  `{doc, section, date, cite, line}`. Exit 0 done, 1 refused or failed, 2 usage (doc-tools' regular verbs, as `archive`).
 - bash 3.2 and jq 1.6; the section scan is an awk program that treats fences as the landed-check does.
 
-`--cite` and `--landed-by` are mutually exclusive, and one is required (exit 3 otherwise).
+`--cite` and `--landed-by` are mutually exclusive, and one is required (exit 2 otherwise).
 `--landed-by <plan>:<task>` writes the in-plan form (``Landed by `<plan>` Task <task>.``); its plan path
 must exist. The plan's `:amends` tasks and spec-first's Task N.0 use it. The landed-check is unchanged.
 
