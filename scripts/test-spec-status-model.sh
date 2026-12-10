@@ -2322,10 +2322,12 @@ test_amend_and_spec_first_references() {
   # One per-chunk writer: a spec Task N.0 amended through the verb is re-recorded there, not again in Step 4.
   assert_line_matches "$plan" '^ *Skip a spec listed in `Task N\.0`.s \*\*Spec changes\*\* that was amended through `doc-tools\.sh amend`' \
     "Task N+1 Step 4: skips update-index for a spec amended through the verb"
+  assert_line_matches "$plan" '^ *Skip a spec listed in `Task N\.0`.*when Steps 1–3 wrote nothing to it.*when Steps 1–3 changed its bytes.*run `update-index` once for it' \
+    "Task N+1 Step 4: …only when Steps 1–3 wrote nothing to it; else update-index runs once"
   assert_line_matches "$plan" 'For a spec edited directly, and for every other spec, run `doc-tools\.sh update-index' \
     "Task N+1 Step 4: still runs update-index for an edited-directly spec and the rest"
   assert_line_matches "$(_section "$ACTIONS" '### Execute Phase' | grep -F '**One per-chunk writer.**')" \
-    '`Task N\.0`.s `amend` writes the index entry' "One per-chunk writer: Task N.0's amend writes that spec's index entry"
+    '`Task N\.0`.s `amend` writes the index entry.*unless Steps 1–3 changed its bytes' "One per-chunk writer: Task N.0's amend writes that spec's index entry, unless Steps 1–3 change it after"
 
   post=$(_section "$ACTIONS" '### Post-Execute Mode')
   assert_line_matches "$post" '^ *- \*\*FAIL:\*\*.*spec-first change not landed' "spec-verify post-execute: FAIL names spec-first change not landed"
