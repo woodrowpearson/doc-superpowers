@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2026-12-10T23:20:58Z",
+  "generated_at": "2026-12-10T23:24:46Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
@@ -14,28 +14,32 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "d0079fa01832814b85d36e96d01a19a6b55bd883",
+      "code_commit": "82f9d65ed2c50681b96bf5af4a9a5aaf6d6409c9",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T23:20:58Z",
+      "last_verified": "2026-12-10T23:24:46Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "01841a8a68368ae812956c209e11c7a5ff792040",
-        "references/": "cb38c070fc746797e96c5a40049bd7355b459cb3",
+        "scripts/": "bc4361af19092bb9529c0cc80f0c743715a37c8e",
+        "references/": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
       },
       "attested": {
-        "reason": "doc-search stopped installing orjson; these docs name semble, not its JSON library, and index files, commands and behaviour are the same",
-        "at": "2026-12-10T23:20:58Z",
+        "reason": "only the v3.22.0 release stamps changed, in scripts/search/launch.sh and the two rule files",
+        "at": "2026-12-10T23:24:46Z",
         "content_hash": "sha256:b8bf616e7dcf3f14a1a0df4489f11e118af7c9387e6824c782aa4aa1d20d5d14",
         "refs": {
-          "search/": {
-            "from": "e532055bebe01e70836b0827102454341329d39f",
-            "to": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
+          "scripts/": {
+            "from": "01841a8a68368ae812956c209e11c7a5ff792040",
+            "to": "bc4361af19092bb9529c0cc80f0c743715a37c8e"
+          },
+          "references/": {
+            "from": "cb38c070fc746797e96c5a40049bd7355b459cb3",
+            "to": "c34adcbeb79b1f277748cea16649db3f3f3a274a"
           }
         }
       }
@@ -50,19 +54,34 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "d0079fa01832814b85d36e96d01a19a6b55bd883",
+      "code_commit": "82f9d65ed2c50681b96bf5af4a9a5aaf6d6409c9",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T23:20:57Z",
+      "last_verified": "2026-12-10T23:24:46Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "01841a8a68368ae812956c209e11c7a5ff792040",
-        "references/": "cb38c070fc746797e96c5a40049bd7355b459cb3",
+        "scripts/": "bc4361af19092bb9529c0cc80f0c743715a37c8e",
+        "references/": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
+      },
+      "attested": {
+        "reason": "only the v3.22.0 release stamps changed, in scripts/search/launch.sh and the two rule files",
+        "at": "2026-12-10T23:24:46Z",
+        "content_hash": "sha256:bfcf6b6c5db13527be6bdcbefcc531dd5a90e6942c55ca04d005871749e70c55",
+        "refs": {
+          "scripts/": {
+            "from": "01841a8a68368ae812956c209e11c7a5ff792040",
+            "to": "bc4361af19092bb9529c0cc80f0c743715a37c8e"
+          },
+          "references/": {
+            "from": "cb38c070fc746797e96c5a40049bd7355b459cb3",
+            "to": "c34adcbeb79b1f277748cea16649db3f3f3a274a"
+          }
+        }
       }
     },
     "docs/conventions.md": {
@@ -146,25 +165,29 @@
         "scripts/",
         "references/"
       ],
-      "code_commit": "42a70b2ec693ff3de2c298c28d2cf7380c024bb9",
+      "code_commit": "82f9d65ed2c50681b96bf5af4a9a5aaf6d6409c9",
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T23:09:12Z",
+      "last_verified": "2026-12-10T23:24:46Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "01841a8a68368ae812956c209e11c7a5ff792040",
-        "references/": "cb38c070fc746797e96c5a40049bd7355b459cb3"
+        "scripts/": "bc4361af19092bb9529c0cc80f0c743715a37c8e",
+        "references/": "c34adcbeb79b1f277748cea16649db3f3f3a274a"
       },
       "attested": {
-        "reason": "since the last stamp only one assertion's search text in test-doc-tools.sh changed, and none of these docs describes it",
-        "at": "2026-12-10T23:09:12Z",
+        "reason": "only the v3.22.0 release stamps changed, in scripts/search/launch.sh and the two rule files",
+        "at": "2026-12-10T23:24:46Z",
         "content_hash": "sha256:3867cfb86a90115f52c24a488680772f63d0fa55a90fac348c0fde0f689f8771",
         "refs": {
           "scripts/": {
-            "from": "13a7537683cf8f78ec85f1866ef20cba78f062da",
-            "to": "01841a8a68368ae812956c209e11c7a5ff792040"
+            "from": "01841a8a68368ae812956c209e11c7a5ff792040",
+            "to": "bc4361af19092bb9529c0cc80f0c743715a37c8e"
+          },
+          "references/": {
+            "from": "cb38c070fc746797e96c5a40049bd7355b459cb3",
+            "to": "c34adcbeb79b1f277748cea16649db3f3f3a274a"
           }
         }
       }
@@ -837,22 +860,22 @@
       ],
       "code_oids": {
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093",
-        "scripts/search/": "bb2cd3170ef7105b86edd1cd0f41ad7a2183f672"
+        "scripts/search/": "5f7e3a5a597d54b16a58726462704fbcb4ad71f8"
       },
-      "code_commit": "d0079fa01832814b85d36e96d01a19a6b55bd883",
+      "code_commit": "82f9d65ed2c50681b96bf5af4a9a5aaf6d6409c9",
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T23:20:58Z",
+      "last_verified": "2026-12-10T23:24:46Z",
       "implementation": [],
       "attested": {
-        "reason": "doc-search stopped installing orjson; these docs name semble, not its JSON library, and index files, commands and behaviour are the same",
-        "at": "2026-12-10T23:20:58Z",
+        "reason": "only the v3.22.0 release stamps changed, in scripts/search/launch.sh and the two rule files",
+        "at": "2026-12-10T23:24:46Z",
         "content_hash": "sha256:ce9e996fa3fbb4a255c773e2b9fc25ddfcab61742594f84d8395b3ad53433e25",
         "refs": {
-          "search/": {
-            "from": "e532055bebe01e70836b0827102454341329d39f",
-            "to": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
+          "scripts/search/": {
+            "from": "bb2cd3170ef7105b86edd1cd0f41ad7a2183f672",
+            "to": "5f7e3a5a597d54b16a58726462704fbcb4ad71f8"
           }
         }
       }
