@@ -951,22 +951,22 @@
       "code_oids": {
         "scripts/setup/": "7c0314e5e30555a3ab8287c05ddeecbed03906d0",
         "scripts/doc-superpowers": "1b7215de5914c609e961371fad3c511696327495",
-        "scripts/help/": "9fedb7506abc81626567f8c86f27f485b7f3b93a"
+        "scripts/help/": "431f042d239fcd3cbd6d403e99fb81322f6b80d1"
       },
-      "code_commit": "cc988bb5fc94393fb3acde76d9c9e9b7055d17a8",
+      "code_commit": "b54723de9106a4efb416781e247f54bc3df3dca3",
       "doc_type": "reference",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T09:24:03Z",
+      "last_verified": "2026-12-10T18:12:05Z",
       "implementation": [],
       "attested": {
-        "reason": "the branch changes only scripts/help/overview.txt among this doc's code_refs (two overview lines naming amend); the Help section describes overview.txt by its limits (24 lines, 80 columns) and source, which still hold; scripts/setup/ and the dispatcher are unchanged",
-        "at": "2026-12-10T09:24:03Z",
+        "reason": "the ci help topic gained the coverage-strict option; setup.md's help section names topics, not their text",
+        "at": "2026-12-10T18:12:05Z",
         "content_hash": "sha256:3f128ad150d97ab78274d13afceac4b541250d806d6ba737c239b95a508e79ea",
         "refs": {
           "scripts/help/": {
             "from": "a92136f238dcb3724d7cf2ac86c968fa2560fe8e",
-            "to": "9fedb7506abc81626567f8c86f27f485b7f3b93a"
+            "to": "431f042d239fcd3cbd6d403e99fb81322f6b80d1"
           }
         }
       }
