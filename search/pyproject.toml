@@ -40,8 +40,10 @@ dev = [
 # real serve/index run): semble's interactive installer (questionary, and prompt-toolkit and wcwidth
 # with it), mcp's OAuth client (pyjwt), and onnxruntime 1.23's model tools (sympy and mpmath,
 # coloredlogs and humanfriendly; Intel macOS only, 1.24+ no longer requires them).
+# orjson is different: semble and vicinity do import it, and doc_search/_orjson.py answers in its place.
+# Every release up to 3.13.0 has unpatched memory corruption (PYSEC-2026-4403 to PYSEC-2026-4406).
 # uv older than 0.9.10 warns that it does not know this key; `--frozen` installs the lock either way.
-exclude-dependencies = ["questionary", "pyjwt", "sympy", "coloredlogs"]
+exclude-dependencies = ["questionary", "pyjwt", "sympy", "coloredlogs", "orjson"]
 
 [build-system]
 requires = ["hatchling"]
