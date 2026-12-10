@@ -17,6 +17,7 @@ The main skill definition is `skills/doc-superpowers/SKILL.md`. Activate it when
 | `diagram` | Regenerate diagrams, rendered on this machine with `doc-tools.sh diagram render` |
 | `sync` | Sync doc index with filesystem |
 | `archive` | List the docs ready for `docs/archive/` (`doc-tools.sh archive`) and move the ones the user names (`archive --apply <doc>…`); in CI it only lists |
+| `amend` | Correct approved spec or ADR text with one dated `AMENDED` block citing its record (`doc-tools.sh amend`, `--dry-run` first, on the user's yes); in CI it only proposes |
 | `setup` | Set this repository up in one pass: fixed safe defaults, every write shown first |
 | `help` | One-screen help: every feature and command, or one topic |
 | `hooks install` | Install workflow hooks |

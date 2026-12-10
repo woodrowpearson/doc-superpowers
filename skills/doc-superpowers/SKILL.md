@@ -28,6 +28,7 @@ flowchart TD
 | `diagram` | Regenerate Mermaid diagrams | Existing docs, optional `[scope]` |
 | `sync` | Sync doc index with filesystem | `docs/.doc-index.json` |
 | `archive` | List the docs ready for `docs/archive/` (a terminal status, or a plan or audit report landed and quiet); move the ones the user names | `docs/.doc-index.json`; the list takes `--base <ref>`, `--quiet-days <N>` |
+| `amend` | Correct approved text (a spec at `Approved`, `Implemented` or `Active`; an ADR at `Active` or `Accepted`) with one dated `AMENDED` block that cites its record | `<doc>`; `--section "<heading>"`, `--cite <record>` |
 | `setup` | Set this repository up in one pass: fixed safe defaults, every write shown first, the team's choice recorded | none; `--dry-run`, `--list`, `--set <id>=<value>`, `--yes`, `--apply`, `--build`, `--for-team`, `--link-bin` |
 | `help` | One-screen help: every feature and command, the same text as the terminal's | optional `[topic]`: `setup`, `search`, `hooks`, `ci`, `ledger`, `claims`, `release`, `writing` |
 | `hooks` | Install git/Claude/CI hooks | `--git`, `--claude`, `--ci`, `--all`; the opt-in sets — the work ledger's `--ledger`, `--ledger-claude`, doc-search's MCP server `--search` and its readiness gate `--search-gate` (never in `--all`) |
@@ -64,9 +65,10 @@ flowchart TD
 ```
 /doc-superpowers <action> [scope]
 /doc-superpowers setup | help [topic]
+/doc-superpowers amend <doc> --section "<heading>" --cite <record>
 /doc-superpowers ledger <verb> [args] | ledger file [<title>] | ledger declare [--range <a>..<b> | --pr <n>] [--items <item>…]
 
-Actions: init | audit | review-pr | update | diagram | sync | archive | hooks | setup | help | release | spec-generate | spec-inject | spec-verify | ledger
+Actions: init | audit | review-pr | update | diagram | sync | archive | amend | hooks | setup | help | release | spec-generate | spec-inject | spec-verify | ledger
 Scopes:  all | one scope from Detect Scopes (application, api-contracts, data-layer, …)
 ```
 
@@ -172,6 +174,7 @@ find scripts -maxdepth 1 \( -name '*validate_docs*' -o -name '*validate_doc_refe
 | `doc-tools.sh check-version` | Bundled | Verify all manifests, and the stamp of each of `scripts/search/launch.sh`, `references/search-rule.md` and `references/writing-rule.md` that exists in the doc-superpowers tree, match RELEASE-NOTES.md's canonical version: its first `## vMAJOR.MINOR.PATCH` heading at a line start, outside code fences; a pre-release first heading is an error (read-only) |
 | `doc-tools.sh implementation-status` | Bundled | Report ADR/SPEC realization state from each doc's `Implementation:` (ADR) / `Realized-by:` (SPEC) block (read-only; grammar in `references/doc-spec.md`, "Header style and the realization block") |
 | `doc-tools.sh set-implementation` | Bundled | `set-implementation <doc> --ref "<kind: ref>" --status <status> [--note …]` — replace that ref's entry in the doc's block (a duplicate entry of the ref is dropped), or append one; a doc with no block gets one after its `**Date**:` / `**Created**:` paragraph, and with neither the command exits 1, writing nothing. Values are literal; `--ref`/`--note` must be one line |
+| `doc-tools.sh amend` | Bundled | `amend <doc> --section "<heading line>" --what "<summary>" (--cite <record> \| --landed-by <plan>:<task>) [--body -] [--dry-run] [--json]` — write one dated `AMENDED` block at the end of a section of an approved spec or ADR, then re-record the doc as an edit (never attested). Refuses (exit 1, nothing written) a doc not indexed, not a spec or ADR, not approved or terminal, a section found no or several times, a record path that does not exist; exit 2 usage. *amend* action |
 | `doc-tools.sh fragments` | Bundled | `list` / `validate` / `merge` per-PR release-notes fragments |
 | `doc-tools.sh tools` | Bundled | `install` / `uninstall` / `status` / `version` — vendor `doc-tools.sh` into a consumer repo; print the plugin's version |
 | `doc-tools.sh writing <verb>` | Bundled | `check` / `range` / `ceilings` / `counts` / `anchors` — the writing lint (`references/writing.md`; opt-in, on demand): lints whole files or only the sentences a branch adds, holds finding counts to recorded ceilings, and checks a rewrite against its base. Needs python3 3.9 or later; exits 0 clean, 1 findings, 2 a wrong command line or an unreadable input, 3 could not run |
@@ -345,6 +348,7 @@ flowchart TD
     R -->|PR review| H[review-pr]
     R -->|index out of step with docs/| S[sync]
     R -->|finished, superseded or<br>closed docs to retire| X[archive]
+    R -->|approved spec or ADR<br>text is wrong| N[amend]
     R -->|diagrams only| L[diagram]
     R -->|apply an audit's findings| J[update]
     R -->|anything else| M[audit]
@@ -418,7 +422,7 @@ Audit never edits, creates or deletes a doc: the one file it writes is its repor
    **REPORT**: Return findings to orchestrator with evidence:
    - Exact doc text vs exact code state for each finding
    - Severity classification (P0/P1/P2/P3)
-   - Suggested fixes (description only — no execution)
+   - Suggested fixes (description only — no execution); when approved spec or ADR text is wrong, offer `amend` as the fix, next to supersede (*`amend`* step 2)
 
 10. **Merge all scope agent reports** into unified report sorted by severity (include CLAUDE.md findings from step 6, README.md findings from step 7, and RELEASE-NOTES.md findings from step 8):
    - **P0 Critical**: Doc describes behavior code no longer implements
@@ -457,7 +461,7 @@ Review-pr is an **orchestrator** like `audit`, scoped to PR changes, and read-on
    - Naming conventions (SPEC-{CAT}-NNN, ADR-NNN, diagram co-location)
 6. **Check CLAUDE.md impact** — If PR changes affect directory structure, scripts, commands, or key files listed in CLAUDE.md, include a finding: "CLAUDE.md may need updating — {section} references changed paths." Severity: P1 if listed paths were removed/renamed, P2 if new paths should be added.
 7. **Check README.md impact** — If PR changes affect features, commands or usage that README.md describes, include a finding: "README.md may need updating — {section} references changed capabilities." Severity: P1 if listed features were removed/changed, P2 if new features should be added.
-8. **Merge all scope agent reports** (including CLAUDE.md and README.md findings) into PR review output.
+8. **Merge all scope agent reports** (including CLAUDE.md and README.md findings) into PR review output. A finding that approved spec or ADR text is wrong: offer `amend` as the fix, next to supersede (*`amend`* step 2).
 9. **Ledger declarations** (read-only) — on a ledger host (`docs/ledger/config.json` exists), not in a CI run (a doc-superpowers CI workflow grants no ledger verb: skip the step there). With step 2's base (or the caller's range), run `"$DOC_TOOLS" ledger upkeep --range "$BASE...HEAD" --no-repo-adapters --format json`. `upkeep` writes nothing, and `--no-repo-adapters` is what keeps this step from running a repository script: when config `adapters.contracts`, `adapters.pr` or `items.adapter` names anything but `null` or a bundled `doc-superpowers:<name>` adapter, `upkeep` refuses — exit 2, nothing run — rather than run it. Add a **Ledger declarations** section to the review output. Exit 0: per item (`key`, else `path`, and its `found_by`) its `proposed` relations with their evidence (when `truncated`, "showing N of `total`") and its `link` line — printed for the author, never run; `unattributed_contracts` as a note, each contract with its `files` and any `cites` (the plans an amendment cited that reach no item): the contracts the range touches or reads when it involves no item (a read contract is not a change), and a document-defined contract whose changed lines cite a plan that reaches no involved item; nothing proposed → "Ledger declarations: none missing". A section that shows proposals or unattributed contracts ends with `/doc-superpowers ledger declare` (with `--range <range>` when the range is not the default `"$BASE...HEAD"`) as the command for the author to run — the step only names it, and never runs it. Exit 2, or 3 (a usage error, such as an empty base): the section says "could not run: <error>" (the payload's `error`; an `error` starting `--no-repo-adapters:` is "skipped: <adapter> is a repository script — run `ledger upkeep --range <base>...HEAD` yourself"), never "none missing". The step edits nothing: `git status --porcelain` stays empty.
 
 ### `update` — Execute Documentation Updates
@@ -486,7 +490,7 @@ Update is the **write counterpart** to audit's analysis (audit edits no doc; its
    **PLAN**: Reason about what to create / edit / delete. For non-trivial changes (new sections, restructuring), save a scoped plan to `docs/plans/YYYY-MM-DD-{scope}-doc-update-plan.md`.
 
    **EXECUTE**: Follow the plan, routing every index change through the **Index-write routing** table:
-   - Create/edit docs per plan; a new doc → `add-entry`
+   - Create/edit docs per plan; a new doc → `add-entry`. Approved spec or ADR text that is wrong is not rewritten: run the *`amend`* flow (or supersede), never an in-place edit
    - Apply naming conventions (SPEC-{CAT}-NNN, ADR-NNN)
    - Set `replaces`/`superseded_by` for superseded docs with `doc-tools.sh deprecate-entry <old> --superseded-by <new>` (it writes both; never hand-edit the index)
    - Move retired docs to `docs/archive/` — only with the user's yes (**Confirm before moving docs**): `"$DOC_TOOLS" archive --apply <doc>…` for indexed docs under `docs/` (it moves, re-keys and deprecates them together); otherwise `git mv`, then `doc-tools.sh move-entry <old> <new>` (`move-entry --stdin` for a batch of `<old><TAB><new>` lines), then `deprecate-entry <new>`
@@ -565,6 +569,20 @@ A candidate that cannot move safely is listed under `Blocked` with its reason (t
 
 In a CI run (`GITHUB_ACTIONS` or `CI` set) the flow only lists: show the candidates in the output and never run `--apply`, which refuses there anyway (exit 1). The scheduled freshness workflow lists the same candidates every week (`references/hooks.md`).
 
+### `amend` — Correct Approved Text
+
+Writes one dated `AMENDED` block into approved text — a spec at `Approved`, `Implemented` or `Active`, an ADR at `Active` or `Accepted` — outside a plan, citing the record that says why. The block appends; the old text stays. `"$DOC_TOOLS" amend --help` has the verb's rules; `references/doc-spec.md` → *Amending or superseding (ADRs and specs)* has the boundary, and `references/spec-lifecycle-actions.md` → *Spec roles* the block's two citation forms. Inside a plan, an `:amends` spec or `spec-inject --spec-first`'s `Task N.0` writes the block instead (`--landed-by`).
+
+1. Read the doc and its index entry (`"$DOC_TOOLS" status <doc>`). Refuse a doc the verb would refuse, with its reason.
+2. **Which change is this?** Show the user the boundary, then route:
+   - Not approved yet (`Draft`, `In Review`, `Proposed`): edit the text directly, no block, then `update-index`.
+   - It reverses what an ADR decided (its `## Decision` no longer holds): not an amend — a new superseding ADR, on the user's yes (*Safety Rules*), then `archive` once the old one is terminal.
+   - The whole doc is replaced: supersede, not amend.
+   - Otherwise (a correction, a clarification, a narrowed scope, a consequence learned, a value that changed with the decision standing): amend.
+3. **Claims host** (`docs/spec-claims/` exists) and the section holds a claim anchor whose sentence the amendment changes: follow the Direction protocol outside a plan (`references/spec-lifecycle-protocol.md` → **Amending outside a plan**). The presumption is `CODE-DIVERGES`: ask the user. For `DOC-STALE`, write the block, the claim's new `states` and a ruling whose `record` is the amend's `--cite`, which must then be a repository path. For `CODE-DIVERGES`, do not amend.
+4. Draft `--what` and the body (`--body -`) from the user's words, with `--cite <record>` (a repository path that exists, or a URL; required). Show the block and its place with `"$DOC_TOOLS" amend <doc> --section "<heading line>" --what "<summary>" --cite <record> --body - --dry-run`, then run it without `--dry-run` on the user's yes. In a CI run nobody answers: report the proposed block and write nothing.
+5. Report the line the verb printed (`amended <doc> § <heading>`), and that the doc was recorded as edited. Exit 1 refused, nothing written; exit 2 usage.
+
 ### `release` — Draft Release Notes Entry
 
 **REQUIRED:** Read `$ROOT/references/release.md` before any step — it holds steps 1–12. In short: parse RELEASE-NOTES.md; find the range start (the latest version's tag; else the commit that added its `## vX.Y.Z` heading — an untagged release is still a release; with no version entry, the nearest `v*` tag, else `ROOT`); merge the `RELEASE-NOTES.next/PR-*.md` fragments **before** drafting (`$DOC_TOOLS fragments merge <start> HEAD`; exit 3 = an earlier release never reached this branch → stop); suggest the version bump; dispatch the drafting agent; show the draft; prepend it; remove exactly the consumed fragments (`… --remove`, never a glob); bump the manifests the project has; commit the release in ONE commit; offer the tag, and once it is pushed verify it with `$DOC_TOOLS check-version --tag`. The release commit must reach `main`.
@@ -617,7 +635,7 @@ Then tell the user that `doc-superpowers setup` in a terminal is the full-screen
 
 **Quick routing:**
 - Post-brainstorm with design doc → `spec-generate --design-doc=<path>`
-- Writing implementation plan → `spec-inject --phase=plan --plan=<path> --specs=<paths>`
+- Writing implementation plan → `spec-inject --phase=plan --plan=<path> --specs=<paths>`; add `--spec-first` (opt-in) to put a `Task N.0` before each chunk that writes its spec changes first, checked at the chunk's end and by `spec-verify`
 - After each plan chunk → `spec-inject --phase=execute --specs=<paths> [--plan=<path>]`
 - Before merging → `spec-verify --mode=post-execute --specs=<paths> --design-doc=<path> [--plan=<path>]`
 - During code review → `spec-verify --mode=review --changed-files=<paths> [--specs=<paths>] [--plan=<path>]`

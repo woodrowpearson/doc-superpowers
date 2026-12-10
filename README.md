@@ -145,7 +145,7 @@ v3.0.0 changes what the installer writes, the doc-index schema and a few verbs' 
 ```
 /doc-superpowers <action> [scope]
 
-Actions: init | audit | review-pr | update | diagram | sync | archive | hooks | setup | help | release | spec-generate | spec-inject | spec-verify | ledger
+Actions: init | audit | review-pr | update | diagram | sync | archive | amend | hooks | setup | help | release | spec-generate | spec-inject | spec-verify | ledger
 Scopes:  all | one scope from Detect Scopes (application, api-contracts, data-layer, …)
 ```
 
@@ -162,6 +162,7 @@ Scopes:  all | one scope from Detect Scopes (application, api-contracts, data-la
 | `diagram` | Regenerate architecture diagrams | After structural changes |
 | `sync` | Sync doc index with filesystem, check CLAUDE.md and README.md currency, offer the archive candidates | After adding/removing doc files |
 | `archive` | List the docs ready for `docs/archive/` (a terminal status for their doc type, or a plan or audit report landed and quiet), then move the ones you name with `doc-tools.sh archive --apply <doc>…` and fix the links to them (`references/doc-spec.md` → *Archiving*) | When finished plans, closed issues or superseded records keep turning up in searches |
+| `amend` | Correct approved text (a spec at `Approved`, `Implemented` or `Active`; an ADR at `Active` or `Accepted`) with one dated `AMENDED` block that cites its record (`--cite`), through `doc-tools.sh amend`; a draft is edited directly, and a reversed ADR decision is a new superseding ADR (`references/doc-spec.md`) | An approved spec or ADR says something that is no longer true |
 | `setup` | Choose what to turn on in this repository, in one pass: fixed safe defaults, every write shown first, the team's choice recorded (`references/setup.md`) | Once per repository; `setup --apply` in a teammate's clone |
 | `help` | Print the one-screen help, or one topic, exactly as a terminal's `doc-superpowers help` does | Finding a feature or a command |
 | `hooks` | Install workflow hooks (git, Claude Code, CI/CD), and the opt-in sets (the work ledger's, doc-search's MCP server and readiness gate) | Setting up automated freshness monitoring |
@@ -205,6 +206,9 @@ Scopes:  all | one scope from Detect Scopes (application, api-contracts, data-la
 # Inject spec tasks into an implementation plan
 /doc-superpowers spec-inject --phase=plan --plan=docs/superpowers/plans/2026-03-14-feature.md --specs=docs/specs/SPEC-AUTH-001-oauth-flow.md
 
+# The same, spec-first (opt-in): each chunk starts with a Task N.0 that writes its spec changes
+/doc-superpowers spec-inject --phase=plan --spec-first --plan=docs/superpowers/plans/2026-03-14-feature.md --specs=docs/specs/SPEC-AUTH-001-oauth-flow.md
+
 # Check spec freshness after a chunk executes
 /doc-superpowers spec-inject --phase=execute --specs=docs/specs/SPEC-AUTH-001-oauth-flow.md
 
@@ -213,6 +217,9 @@ Scopes:  all | one scope from Detect Scopes (application, api-contracts, data-la
 
 # Spec coverage check during review
 /doc-superpowers spec-verify --mode=review --changed-files=src/auth/oauth.py,src/auth/session.py
+
+# Correct an approved spec outside a plan: one dated AMENDED block citing its record
+/doc-superpowers amend docs/specs/SPEC-AUTH-001-oauth-flow.md --section "## Token lifetime" --cite docs/issues/2026-03-20-token-lifetime.md
 
 # Declare spec roles explicitly (v2.13.0+) — a target is advanced, a constraint is never written
 /doc-superpowers spec-inject --phase=execute --specs=docs/specs/SPEC-UI-010-collection-view.md:target,docs/specs/SPEC-API-006-backend.md:constraint

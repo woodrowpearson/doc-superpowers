@@ -11491,6 +11491,481 @@ test_archive_crlf_status() {
   teardown
 }
 
+# --- amend: a dated AMENDED block at the end of a section ---------------------
+
+_AM_SPEC="# S\n\n**Status**: Implemented\n\n## Intro\n\nintro text\n\n## Design\n\ndesign text\n\n### Detail\n\ndetail text\n\n\n## Notes\n\nnotes\n"
+_AM_LC='awk -v h='"'"'{h}'"'"' '"'"'{ sub(/\r$/, "") } /^(```|~~~)/ { f = !f } !f && /^#+ / { n = index($0, " ") - 1; if (s && n <= l) s = 0; if ($0 == h) { s = 1; l = n } } s && !f && /^> .*\*\*AMENDED [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] / { if (b != "") print b; b = $0; next } b != "" && /^>/ { b = b " " $0; next } b != "" { print b; b = "" } END { if (b != "") print b }'"'"' '"'"'{doc}'"'"' | grep -F '"'"'{cite}'"'"
+
+# _am_run <args…>: run amend from the current directory; its stdout and
+# stderr in AM_OUT, its exit status in AM_RC. A body is given as a here-string.
+_am_run() {
+  AM_RC=0
+  AM_OUT=$("$DOC_TOOLS" amend "$@" 2>&1) || AM_RC=$?
+}
+
+# _am_index <mapping line>…: build the index from the mapping lines.
+_am_index() {
+  printf '%s\n' "$@" | "$DOC_TOOLS" build-index --force >/dev/null 2>&1
+}
+
+# _am_landed <section> <doc> <cite>: the landed-check of
+# references/spec-lifecycle-actions.md, with its placeholders filled; prints
+# what it prints.
+_am_landed() {
+  local cmd="$_AM_LC"
+  cmd="${cmd//\{h\}/$1}"
+  cmd="${cmd//\{doc\}/$2}"
+  cmd="${cmd//\{cite\}/$3}"
+  sh -c "$cmd"
+}
+
+test_amend_writes_block_at_section_end() {
+  echo "test: amend writes the block after the last line of the section, one blank line each side"
+  setup
+  local today bq='`'
+  today=$(date +%F)
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what 'Sort by date' --cite docs/issues/i.md
+  assert_eq "0" "$AM_RC" "exits 0"
+  assert_eq "amended docs/specs/s.md § ## Design" "$AM_OUT" "says what it did"
+  printf '%b' "# S\n\n**Status**: Implemented\n\n## Intro\n\nintro text\n\n## Design\n\ndesign text\n\n### Detail\n\ndetail text\n\n> ⚠️ **AMENDED $today — Sort by date.** Recorded in ${bq}docs/issues/i.md${bq}.\n\n\n## Notes\n\nnotes\n" > exp.out
+  assert_exit_code 0 "the block is in place: one blank line before, the original two after, subsection included" cmp -s exp.out docs/specs/s.md
+  printf '%b' "$_AM_SPEC" > orig.out
+  sed '16,17d' docs/specs/s.md > stripped.out
+  assert_exit_code 0 "without the blank and the block line, the bytes are the original's" cmp -s orig.out stripped.out
+  _am_run docs/specs/s.md --section '## Design' --what 'Link it' --cite https://example.com/pr/1
+  assert_eq "0" "$AM_RC" "a URL citation is not checked for existence"
+  assert_contains "$(cat docs/specs/s.md)" "Recorded in ${bq}https://example.com/pr/1${bq}." "and is cited"
+  teardown
+}
+
+test_amend_body_and_date() {
+  echo "test: amend --body - adds the stdin lines as quoted lines; --date sets the date"
+  setup
+  local bq='`'
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what 'Sort by date' --cite docs/issues/i.md \
+    --body - --date 2026-01-02 <<<$'Line one\n\nLine three'
+  assert_eq "0" "$AM_RC" "exits 0"
+  printf '%b' "# S\n\n**Status**: Implemented\n\n## Intro\n\nintro text\n\n## Design\n\ndesign text\n\n### Detail\n\ndetail text\n\n> ⚠️ **AMENDED 2026-01-02 — Sort by date.** Recorded in ${bq}docs/issues/i.md${bq}.\n> Line one\n>\n> Line three\n\n\n## Notes\n\nnotes\n" > exp.out
+  assert_exit_code 0 "the body follows the first line, an empty line as '>'" cmp -s exp.out docs/specs/s.md
+  teardown
+}
+
+test_amend_landed_by_form() {
+  echo "test: amend --landed-by writes the in-plan form and the landed-check passes on both forms"
+  setup
+  local bq='`' out
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/superpowers/plans/p.md "# P\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what 'Sort by date' --landed-by docs/superpowers/plans/p.md:3 --date 2026-01-02
+  assert_eq "0" "$AM_RC" "exits 0"
+  assert_contains "$(cat docs/specs/s.md)" "> ⚠️ **AMENDED 2026-01-02 — Sort by date.** Landed by ${bq}docs/superpowers/plans/p.md${bq} Task 3." "the in-plan form"
+  out=$(_am_landed '## Design' docs/specs/s.md docs/superpowers/plans/p.md)
+  assert_eq "1" "$(printf '%s\n' "$out" | grep -c .)" "the landed-check prints one line"
+  _am_run docs/specs/s.md --section '## Design' --what 'Other' --cite docs/issues/i.md
+  assert_eq "0" "$AM_RC" "a --cite amend exits 0"
+  out=$(_am_landed '## Design' docs/specs/s.md docs/issues/i.md)
+  assert_eq "1" "$(printf '%s\n' "$out" | grep -c .)" "the landed-check passes on the --cite form too"
+  _am_run docs/specs/s.md --section '## Design' --what 'Dotted' --landed-by docs/superpowers/plans/p.md:N.0
+  assert_eq "0" "$AM_RC" "a task token N.0 is taken"
+  teardown
+}
+
+test_amend_adr() {
+  echo "test: amend takes an accepted ADR"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/adr/0001-a.md "# A\n\n**Status**: Accepted\n\n## Consequences\n\ntext\n"
+  _am_index "docs/adr/0001-a.md::adr"
+  _am_run docs/adr/0001-a.md --section '## Consequences' --what 'Narrowed' --cite docs/issues/i.md
+  assert_eq "0" "$AM_RC" "exits 0"
+  assert_contains "$(cat docs/adr/0001-a.md)" "**AMENDED" "the block is written"
+  teardown
+}
+
+# _am_case <doc_type> <status text> <message> <doc-name>: amend is refused
+# (exit 1, the message on stderr) and the file is not touched.
+_am_case() {
+  local d=docs/specs
+  [ "$1" = adr ] && d=docs/adr
+  local f="$d/$4.md"
+  _ar_doc "$f" "# X\n\n**Status**: $2\n\n## Design\n\nt\n"
+  _am_index "$f::$1"
+  cp "$f" "$f.before"
+  _am_run "$f" --section '## Design' --what w --cite docs/issues/i.md
+  assert_eq "1" "$AM_RC" "$1 at '$2': exits 1"
+  assert_contains "$AM_OUT" "$3" "$1 at '$2': says '$3'"
+  assert_exit_code 0 "$1 at '$2': the file is unchanged" cmp -s "$f.before" "$f"
+}
+
+test_amend_refuses_unapproved_and_terminal() {
+  echo "test: amend refuses an unapproved text (edit directly) and a terminal one (not amendable)"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _am_case spec Draft "edit the text directly" a
+  _am_case spec "In Review" "edit the text directly" b
+  _am_case adr Proposed "edit the text directly" c
+  _am_case adr "Superseded by ADR-7" "not amendable" d
+  _am_case spec Deprecated "not amendable" e
+  teardown
+}
+
+test_amend_refuses_bad_targets() {
+  echo "test: amend refuses a doc outside the index, a doc of another type, a missing or repeated section, a missing record"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "# S\n\n**Status**: Implemented\n\n## Design\n\nt\n\n## Other\n\nu\n\n## Other\n\nv\n"
+  _ar_doc docs/specs/loose.md "# L\n\n**Status**: Implemented\n\n## Design\n\nt\n"
+  _ar_doc docs/architecture.md "# A\n\n**Status**: Implemented\n\n## Design\n\nt\n"
+  _am_index "docs/specs/s.md::spec" "docs/architecture.md::architecture"
+  cp docs/specs/s.md s.before
+  cp docs/specs/loose.md loose.before
+  cp docs/architecture.md arch.before
+  _am_run docs/specs/loose.md --section '## Design' --what w --cite docs/issues/i.md
+  assert_eq "1" "$AM_RC" "a doc not in the index: exit 1"
+  assert_contains "$AM_OUT" "not in the index" "says so"
+  _am_run docs/architecture.md --section '## Design' --what w --cite docs/issues/i.md
+  assert_eq "1" "$AM_RC" "a doc of type architecture: exit 1"
+  _am_run docs/specs/s.md --section '## Missing' --what w --cite docs/issues/i.md
+  assert_eq "1" "$AM_RC" "a heading that is absent: exit 1"
+  assert_contains "$AM_OUT" "not found" "says so"
+  _am_run docs/specs/s.md --section '## Other' --what w --cite docs/issues/i.md
+  assert_eq "1" "$AM_RC" "a heading present twice: exit 1"
+  assert_contains "$AM_OUT" "found 2 times" "says how many"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/missing.md
+  assert_eq "1" "$AM_RC" "a --cite path that does not exist: exit 1"
+  _am_run docs/specs/s.md --section '## Design' --what w --landed-by docs/plans/none.md:1
+  assert_eq "1" "$AM_RC" "a --landed-by plan that does not exist: exit 1"
+  assert_exit_code 0 "the spec is unchanged" cmp -s s.before docs/specs/s.md
+  assert_exit_code 0 "the unindexed doc is unchanged" cmp -s loose.before docs/specs/loose.md
+  assert_exit_code 0 "the architecture doc is unchanged" cmp -s arch.before docs/architecture.md
+  teardown
+}
+
+test_amend_refuses_bad_values() {
+  echo "test: amend refuses an empty value, a newline or a backtick in --what or --cite, and a bad date (exit 2)"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  cp docs/specs/s.md s.before
+  local w
+  for w in '' $'a\nb' 'a`b'; do
+    _am_run docs/specs/s.md --section '## Design' --what "$w" --cite docs/issues/i.md
+    assert_eq "2" "$AM_RC" "--what '${w//$'\n'/\\n}': exit 2"
+    _am_run docs/specs/s.md --section '## Design' --what ok --cite "$w"
+    assert_eq "2" "$AM_RC" "--cite '${w//$'\n'/\\n}': exit 2"
+  done
+  _am_run docs/specs/s.md --section '## Design' --what ok --cite docs/issues/i.md --date 2026-13-01x
+  assert_eq "2" "$AM_RC" "a malformed date: exit 2"
+  _am_run docs/specs/s.md --section '## Design' --what ok --cite docs/issues/i.md --date 2026-13-01
+  assert_eq "2" "$AM_RC" "month 13: exit 2"
+  assert_exit_code 0 "the spec is unchanged" cmp -s s.before docs/specs/s.md
+  teardown
+}
+
+test_amend_usage() {
+  echo "test: amend usage errors exit 2"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what w
+  assert_eq "2" "$AM_RC" "neither --cite nor --landed-by"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --landed-by docs/issues/i.md:1
+  assert_eq "2" "$AM_RC" "both --cite and --landed-by"
+  _am_run docs/specs/s.md --section '## Design' --what w --landed-by docs/issues/i.md
+  assert_eq "2" "$AM_RC" "--landed-by with no :task"
+  _am_run docs/specs/s.md --section '## Design' --what w --landed-by 'docs/issues/i.md:a b'
+  assert_eq "2" "$AM_RC" "--landed-by with a bad task token"
+  _am_run --section '## Design' --what w --cite docs/issues/i.md
+  assert_eq "2" "$AM_RC" "no doc"
+  _am_run docs/specs/s.md docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md
+  assert_eq "2" "$AM_RC" "two docs"
+  _am_run docs/specs/s.md --what w --cite docs/issues/i.md
+  assert_eq "2" "$AM_RC" "no --section"
+  _am_run docs/specs/s.md --section '## Design' --cite docs/issues/i.md
+  assert_eq "2" "$AM_RC" "no --what"
+  teardown
+}
+
+test_amend_dry_run_and_json() {
+  echo "test: amend --dry-run writes nothing; --json reports the block"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  cp docs/specs/s.md s.before
+  cp docs/.doc-index.json idx.before
+  _am_run docs/specs/s.md --section '## Design' --what 'Sort by date' --cite docs/issues/i.md --date 2026-01-02 --dry-run
+  assert_eq "0" "$AM_RC" "dry-run exits 0"
+  assert_contains "$AM_OUT" "> ⚠️ **AMENDED 2026-01-02 — Sort by date.**" "prints the block"
+  assert_contains "$AM_OUT" "would insert at line 17" "and where it would go"
+  assert_exit_code 0 "the file is unchanged" cmp -s s.before docs/specs/s.md
+  assert_exit_code 0 "the index is unchanged" cmp -s idx.before docs/.doc-index.json
+  _am_run docs/specs/s.md --section '## Design' --what 'Sort by date' --cite docs/issues/i.md --date 2026-01-02 --json
+  assert_eq "0" "$AM_RC" "--json exits 0"
+  assert_json_field "$AM_OUT" '.doc' "docs/specs/s.md" "doc"
+  assert_json_field "$AM_OUT" '.section' "## Design" "section"
+  assert_json_field "$AM_OUT" '.date' "2026-01-02" "date"
+  assert_json_field "$AM_OUT" '.cite' "docs/issues/i.md" "cite"
+  assert_json_field "$AM_OUT" '.line' "17" "line"
+  assert_eq "$(sed -n 17p docs/specs/s.md)" "$(printf '%s\n' "> ⚠️ **AMENDED 2026-01-02 — Sort by date.** Recorded in \`docs/issues/i.md\`.")" "the line is the block's first line"
+  _ar_doc docs/superpowers/plans/p.md "# P\n"
+  _am_run docs/specs/s.md --section '## Intro' --what w --landed-by docs/superpowers/plans/p.md:2 --json
+  assert_json_field "$AM_OUT" '.cite' "docs/superpowers/plans/p.md:2" "cite for --landed-by is <plan>:<task>"
+  teardown
+}
+
+test_amend_fences() {
+  echo "test: amend ignores headings inside fenced code, as the landed-check does"
+  setup
+  local f='```' bq='`' today
+  today=$(date +%F)
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "# S\n\n**Status**: Implemented\n\n## Intro\n\n${f}\n## Design\n${f}\n\n## Design\n\ndesign text\n\n${f}\n## Notes\ncode\n${f}\n\nafter fence\n\n## Notes\n\nnotes\n"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md
+  assert_eq "0" "$AM_RC" "the fenced '## Design' does not make it ambiguous"
+  printf '%b' "# S\n\n**Status**: Implemented\n\n## Intro\n\n${f}\n## Design\n${f}\n\n## Design\n\ndesign text\n\n${f}\n## Notes\ncode\n${f}\n\nafter fence\n\n> ⚠️ **AMENDED $today — w.** Recorded in ${bq}docs/issues/i.md${bq}.\n\n## Notes\n\nnotes\n" > exp.out
+  assert_exit_code 0 "the block lands after the fence, before the real '## Notes'" cmp -s exp.out docs/specs/s.md
+  teardown
+}
+
+test_amend_last_section_no_newline() {
+  echo "test: amend on the file's last section, with no trailing newline, lands on its own line"
+  setup
+  local bq='`' today
+  today=$(date +%F)
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "# S\n\n**Status**: Implemented\n\n## Design\n\nlast line"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md
+  assert_eq "0" "$AM_RC" "exits 0"
+  printf '%b' "# S\n\n**Status**: Implemented\n\n## Design\n\nlast line\n\n> ⚠️ **AMENDED $today — w.** Recorded in ${bq}docs/issues/i.md${bq}.\n" > exp.out
+  assert_exit_code 0 "one blank line, then the block, ending in a newline" cmp -s exp.out docs/specs/s.md
+  teardown
+}
+
+test_amend_crlf() {
+  echo "test: amend matches a CRLF heading and writes CRLF lines"
+  setup
+  local bq='`'
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "# S\r\n\r\n**Status**: Implemented\r\n\r\n## Design\r\n\r\ntext\r\n\r\n## Notes\r\n\r\nn\r\n"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2026-01-02 --body - <<<$'one'
+  assert_eq "0" "$AM_RC" "exits 0"
+  printf '%b' "# S\r\n\r\n**Status**: Implemented\r\n\r\n## Design\r\n\r\ntext\r\n\r\n> ⚠️ **AMENDED 2026-01-02 — w.** Recorded in ${bq}docs/issues/i.md${bq}.\r\n> one\r\n\r\n## Notes\r\n\r\nn\r\n" > exp.out
+  assert_exit_code 0 "every inserted line ends in CRLF" cmp -s exp.out docs/specs/s.md
+  local out
+  out=$(_am_landed '## Design' docs/specs/s.md docs/issues/i.md)
+  assert_eq "1" "$(printf '%s\n' "$out" | grep -c .)" "the landed-check finds the block in a CRLF doc"
+  teardown
+}
+
+test_amend_landed_check_copy() {
+  echo "test: the landed-check these tests run is the one references/spec-lifecycle-actions.md prints"
+  local ref mine p1='{h}' r1='{section-heading}' p2='{doc}' r2='{spec-path}' p3='{cite}' r3='{plan-path}'
+  ref=$(grep -E "^[[:space:]]*awk -v h='\{section-heading\}'" "$SCRIPT_DIR/../references/spec-lifecycle-actions.md" | sed 's/^[[:space:]]*//' | sort -u)
+  mine="$_AM_LC"
+  mine="${mine//$p1/$r1}"
+  mine="${mine//$p2/$r2}"
+  mine="${mine//$p3/$r3}"
+  assert_eq "$ref" "$mine" "byte-identical to every copy in the reference"
+}
+
+test_amend_temp_file_registered() {
+  echo "test: amend registers its temp file for the EXIT cleanup, so INT/TERM mid-write leaves none"
+  local body
+  body=$(awk '/^cmd_amend\(\) \{/ { s = 1 } s { print } s && /^}/ { exit }' "$SCRIPT_DIR/doc-tools.sh")
+  assert_contains "$body" '  _TMP_PATHS+=("$tmp")' "the temp file is in _TMP_PATHS"
+  assert_eq "1" "$(grep -c 'mktemp' <<<"$body")" "one temp file"
+}
+
+test_amend_unclosed_fence() {
+  echo "test: amend refuses a doc whose code fence never closes"
+  setup
+  local f='```'
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "# S\n\n**Status**: Implemented\n\n## Design\n\ntext\n\n${f}\ncode\n"
+  _am_index "docs/specs/s.md::spec"
+  cp docs/specs/s.md s.before
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md
+  assert_eq "1" "$AM_RC" "exit 1"
+  assert_contains "$AM_OUT" "amend: docs/specs/s.md: unclosed code fence; nothing written" "says so"
+  assert_exit_code 0 "the spec is unchanged" cmp -s s.before docs/specs/s.md
+  teardown
+}
+
+test_amend_refuses_outside_paths() {
+  echo "test: amend refuses a --cite or --landed-by path outside the repository"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  cp docs/specs/s.md s.before
+  printf 'x\n' > ../outside-record.md
+  local p
+  for p in "$PWD/docs/issues/i.md" /etc/hosts ../outside-record.md docs/../../outside-record.md; do
+    _am_run docs/specs/s.md --section '## Design' --what w --cite "$p"
+    assert_eq "1" "$AM_RC" "--cite $p: exit 1"
+    assert_contains "$AM_OUT" "amend: docs/specs/s.md: $p is outside the repository" "--cite $p: says so"
+    _am_run docs/specs/s.md --section '## Design' --what w --landed-by "$p:1"
+    assert_eq "1" "$AM_RC" "--landed-by $p:1: exit 1"
+    assert_contains "$AM_OUT" "amend: docs/specs/s.md: $p is outside the repository" "--landed-by $p:1: says so"
+  done
+  /bin/rm -f ../outside-record.md
+  assert_exit_code 0 "the spec is unchanged" cmp -s s.before docs/specs/s.md
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/specs/../issues/i.md
+  assert_eq "0" "$AM_RC" "a '..' that stays inside is taken"
+  teardown
+}
+
+test_amend_what_trailing_period() {
+  echo "test: amend drops one trailing period from --what (the block adds its own)"
+  setup
+  local bq='`'
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what 'Sort by date.' --cite docs/issues/i.md --date 2026-01-02
+  assert_eq "0" "$AM_RC" "exits 0"
+  assert_contains "$(cat docs/specs/s.md)" "> ⚠️ **AMENDED 2026-01-02 — Sort by date.** Recorded in ${bq}docs/issues/i.md${bq}." "one period"
+  assert_not_contains "$(cat docs/specs/s.md)" "date..**" "never two"
+  _am_run docs/specs/s.md --section '## Design' --what '.' --cite docs/issues/i.md
+  assert_eq "2" "$AM_RC" "a --what of only a period is empty: exit 2"
+  teardown
+}
+
+test_amend_keeps_bytes_around_the_block() {
+  echo "test: amend keeps every other byte: blank runs after the block, EOF blanks, a heading right after"
+  setup
+  local bq='`'
+  _ar_doc docs/issues/i.md "# I\n"
+  # a heading right after the last line: one separator is added
+  _ar_doc docs/specs/s.md "# S\n\n**Status**: Implemented\n\n## Design\n\ntext\n## Notes\n\nn\n"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2026-01-02
+  printf '%b' "# S\n\n**Status**: Implemented\n\n## Design\n\ntext\n\n> ⚠️ **AMENDED 2026-01-02 — w.** Recorded in ${bq}docs/issues/i.md${bq}.\n\n## Notes\n\nn\n" > exp.out
+  assert_exit_code 0 "a heading that followed directly is separated by one blank" cmp -s exp.out docs/specs/s.md
+  # trailing blank lines at EOF stay after the block
+  _ar_doc docs/specs/s.md "# S\n\n**Status**: Implemented\n\n## Design\n\ntext\n\n\n\n"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2026-01-02
+  printf '%b' "# S\n\n**Status**: Implemented\n\n## Design\n\ntext\n\n> ⚠️ **AMENDED 2026-01-02 — w.** Recorded in ${bq}docs/issues/i.md${bq}.\n\n\n\n" > exp.out
+  assert_exit_code 0 "blank lines at EOF are kept after the block" cmp -s exp.out docs/specs/s.md
+  # CRLF blank runs
+  _ar_doc docs/specs/s.md "# S\r\n\r\n**Status**: Implemented\r\n\r\n## Design\r\n\r\ntext\r\n\r\n\r\n## Notes\r\n"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2026-01-02
+  printf '%b' "# S\r\n\r\n**Status**: Implemented\r\n\r\n## Design\r\n\r\ntext\r\n\r\n> ⚠️ **AMENDED 2026-01-02 — w.** Recorded in ${bq}docs/issues/i.md${bq}.\r\n\r\n\r\n## Notes\r\n" > exp.out
+  assert_exit_code 0 "a CRLF blank run is kept as it was" cmp -s exp.out docs/specs/s.md
+  teardown
+}
+
+test_amend_url_test_and_date_and_section_cr() {
+  echo "test: amend takes a real URL scheme only, a pasted CR heading, and a calendar date"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/x://y
+  assert_eq "1" "$AM_RC" "docs/x://y is a path, refused when missing"
+  _am_run docs/specs/s.md --section $'## Design\r' --what w --cite docs/issues/i.md
+  assert_eq "0" "$AM_RC" "a --section with a trailing CR matches"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2026-02-31
+  assert_eq "2" "$AM_RC" "2026-02-31 is refused"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2025-02-29
+  assert_eq "2" "$AM_RC" "29 Feb of a common year is refused"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2028-02-29
+  assert_eq "0" "$AM_RC" "29 Feb of a leap year is taken"
+  teardown
+}
+
+# _am_attested_fixture: spec s.md on src/a.js, indexed, src moved and
+# committed, then attested (unedited, code moved). Leaves the cwd in it.
+_am_attested_fixture() {
+  setup
+  mkdir -p src docs/specs
+  echo "a1" > src/a.js
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  git add -A && git commit -m "base" --quiet
+  echo "docs/specs/s.md:src/:spec" | "$DOC_TOOLS" build-index --force >/dev/null 2>&1
+  git add -A && git commit -m "index" --quiet
+  git branch -f base-ref HEAD
+  echo "a2" > src/a.js
+  git add -A && git commit -m "move code" --quiet
+  "$DOC_TOOLS" update-index docs/specs/s.md --unchanged-because "checked the sort" >/dev/null 2>&1
+}
+
+test_amend_records_the_edit() {
+  echo "test: amend re-baselines the entry: current, last_verified set"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what 'Sort by date' --cite docs/issues/i.md
+  assert_eq "0" "$AM_RC" "exits 0"
+  assert_json_field "$("$DOC_TOOLS" status docs/specs/s.md)" '.status' "current" "status reports current"
+  assert_json_field "$(jq -c '.docs["docs/specs/s.md"]' docs/.doc-index.json)" '.last_verified != null' "true" "last_verified set"
+  assert_json_field "$("$DOC_TOOLS" check-freshness)" '.docs["docs/specs/s.md"].status' "current" "check-freshness lists it current"
+  _am_run docs/specs/s.md --section '## Design' --what 'Again' --cite docs/issues/i.md --dry-run
+  assert_eq "0" "$AM_RC" "a dry run still exits 0"
+  teardown
+}
+
+test_amend_is_never_attested() {
+  echo "test: amend after an attested stamp drops attested; the range check lists nothing for the doc"
+  _am_attested_fixture
+  local e
+  e=$(jq -c '.docs["docs/specs/s.md"]' docs/.doc-index.json)
+  assert_json_field "$e" 'has("attested")' "true" "precondition: the entry is attested"
+  assert_json_field "$("$DOC_TOOLS" attested)" '.count' "1" "precondition: attested lists the doc"
+  _am_run docs/specs/s.md --section '## Design' --what 'Sort by date' --cite docs/issues/i.md
+  assert_eq "0" "$AM_RC" "amend exits 0 ($AM_OUT)"
+  e=$(jq -c '.docs["docs/specs/s.md"]' docs/.doc-index.json)
+  assert_json_field "$e" 'has("attested")' "false" "the entry has no attested object"
+  assert_json_field "$("$DOC_TOOLS" attested)" '.count' "0" "attested count is 0"
+  assert_json_field "$("$DOC_TOOLS" check-freshness)" '.summary.attested' "0" "check-freshness attested is 0"
+  git add -A && git commit -m "amend" --quiet
+  local out
+  out=$("$DOC_TOOLS" attested --range base-ref...HEAD 2>&1)
+  assert_json_field "$out" '.count' "0" "range: not attested"
+  assert_json_field "$out" '.unexplained_count' "0" "range: not unexplained"
+  teardown
+}
+
+test_amend_takes_no_unchanged_because() {
+  echo "test: amend --unchanged-because is a usage error and leaves the file alone"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  local before
+  before=$(cat docs/specs/s.md)
+  _am_run docs/specs/s.md --section '## Design' --what 'x' --cite docs/issues/i.md --unchanged-because x
+  assert_eq "2" "$AM_RC" "exit 2"
+  assert_eq "$before" "$(cat docs/specs/s.md)" "file untouched"
+  teardown
+}
+
+test_amend_in_ci_is_still_an_edit() {
+  echo "test: amend under CI=true GITHUB_ACTIONS=true succeeds and carries no attested"
+  _am_attested_fixture
+  AM_RC=0
+  AM_OUT=$(CI=true GITHUB_ACTIONS=true "$DOC_TOOLS" amend docs/specs/s.md --section '## Design' --what 'Sort' --cite docs/issues/i.md 2>&1) || AM_RC=$?
+  assert_eq "0" "$AM_RC" "exits 0 ($AM_OUT)"
+  assert_json_field "$(jq -c '.docs["docs/specs/s.md"]' docs/.doc-index.json)" 'has("attested")' "false" "no attested"
+  teardown
+}
+
 test_archive_index_deprecated_is_status() {
   echo "test: archive lists an entry deprecated in the index, whatever its type and text"
   setup
@@ -13249,6 +13724,29 @@ run_tests() {
   test_archive_status_template_line_is_draft
   test_archive_plan_implemented_is_terminal
   test_archive_crlf_status
+  test_amend_writes_block_at_section_end
+  test_amend_body_and_date
+  test_amend_landed_by_form
+  test_amend_adr
+  test_amend_refuses_unapproved_and_terminal
+  test_amend_refuses_bad_targets
+  test_amend_refuses_bad_values
+  test_amend_usage
+  test_amend_dry_run_and_json
+  test_amend_fences
+  test_amend_last_section_no_newline
+  test_amend_crlf
+  test_amend_landed_check_copy
+  test_amend_temp_file_registered
+  test_amend_unclosed_fence
+  test_amend_refuses_outside_paths
+  test_amend_what_trailing_period
+  test_amend_keeps_bytes_around_the_block
+  test_amend_url_test_and_date_and_section_cr
+  test_amend_records_the_edit
+  test_amend_is_never_attested
+  test_amend_takes_no_unchanged_because
+  test_amend_in_ci_is_still_an_edit
   test_archive_index_deprecated_is_status
   test_archive_superseded_by_alone_is_not_status
   test_archive_skips_archive_and_outside_docs

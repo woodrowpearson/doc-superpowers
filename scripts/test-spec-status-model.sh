@@ -2290,4 +2290,107 @@ _msg="leak-scan: this checkout's tracked files have no finding"
 [ "$_rc" = 0 ] || _msg="$_msg — $(tail -n 12 <<<"$_out" | tr '\n' ' ')"
 assert_eq "0" "$_rc" "$_msg"
 
+echo "--- amend and spec-first ---"
+# amend outside a plan (doc-tools.sh amend) and spec-inject --spec-first:
+# the references name the verb, its two citation forms, the injected Task N.0,
+# the end-of-chunk check and spec-verify's finding.
+test_amend_and_spec_first_references() {
+  local roles plan n1 n1t post review dirp amd exits bad
+  roles=$(_section "$ACTIONS" '### Spec roles')
+  assert_contains "$roles" 'doc-tools.sh amend' "Spec roles: names doc-tools.sh amend"
+  assert_contains "$roles" '--landed-by' "Spec roles: names --landed-by (the in-plan form)"
+  assert_contains "$roles" 'Recorded in `<record>`' "Spec roles: names the Recorded in \`<record>\` form"
+  assert_line_matches "$roles" 'landed-check reads both forms' "Spec roles: the landed-check reads both forms"
+
+  plan=$(_section "$ACTIONS" '### Plan Phase')
+  assert_line_matches "$plan" '^- `--spec-first` — Optional.*opt-in' "Plan Phase: --spec-first is an optional, opt-in input"
+  assert_contains "$plan" "### Task N.0: Write this chunk's spec changes first" "Plan Phase: the Task N.0 heading"
+  assert_contains "$plan" '**Spec changes:**' "Plan Phase: Task N.0's Spec changes list"
+  assert_line_matches "$plan" '^1d\. \*\*Spec-first injection\*\*.*target or unsuffixed specs whose `code_refs` meet' \
+    "Plan Phase: Task N.0 only for target or unsuffixed specs whose code_refs meet the chunk's files"
+  assert_line_matches "$plan" '^1d\. \*\*Spec-first injection\*\*.*never.*`constraint`.*`amends`' \
+    "Plan Phase: Task N.0 never lists a constraint or amends spec"
+  assert_contains "$plan" '--landed-by {plan-path}:N.0' "Plan Phase: Task N.0 amends with --landed-by {plan-path}:N.0"
+  # Task N+1's template, from its heading to its Step 1: the spec-first check sits there.
+  n1=$(awk '/### Task N\+1: Update governing specs for this chunk/ { s = 1 } s && /\*\*Step 1: Update spec status/ { exit } s' <<<"$ACTIONS")
+  assert_true "Task N+1: its heading-to-Step-1 text was extracted ($(grep -c . <<<"$n1") lines)" \
+    test -n "$n1" -a "$(grep -c . <<<"$n1")" -lt 15
+  assert_contains "$n1" 'spec-first check' "Task N+1: the spec-first check comes before Step 1"
+  assert_contains "$n1" 'landed-check' "Task N+1: the spec-first check runs the landed-check for an approved spec"
+  assert_contains "$n1" 'git diff --quiet <commit>^ <commit> -- <spec>' "Task N+1: …and the recorded commit's diff for an unapproved one"
+  assert_not_contains "$n1" '<merge-base> HEAD -- <spec>' "Task N+1: not the branch-base diff (vacuous once Draft → In Review)"
+  assert_contains "$plan" '`{spec-path}` — `{section heading}` — `{commit}`' "Task N.0: each Spec changes entry records its commit"
+  assert_line_matches "$plan" 'commit.s sha \(`git rev-parse HEAD`\) to each entry' "Task N.0 Step 3: records the commit's sha"
+  assert_contains "$n1" 'status at plan time that `Task N.0` recorded' "Task N+1: approved is decided by Task N.0's plan-time status"
+  # One per-chunk writer: a spec Task N.0 amended through the verb is re-recorded there, not again in Step 4.
+  # The Task N+1 template, from its heading to the next numbered step (2b).
+  n1t=$(awk '/### Task N\+1: Update governing specs for this chunk/ { s = 1 } s && /^2b\. / { exit } s' <<<"$ACTIONS")
+  assert_true "Task N+1: its template text was extracted" test -n "$n1t"
+  assert_line_matches "$n1t" '^ *Skip a spec listed in `Task N\.0`.s \*\*Spec changes\*\* that was amended through `doc-tools\.sh amend`' \
+    "Task N+1 Step 4: skips update-index for a spec amended through the verb"
+  assert_line_matches "$n1t" '^ *Skip a spec listed in `Task N\.0`.*when Steps 1–3 wrote nothing to it.*when Steps 1–3 wrote anything to it \(its text or its `code_refs`\).*run `update-index` once for it' \
+    "Task N+1 Step 4: …only when Steps 1–3 wrote nothing to it; else update-index runs once"
+  assert_line_matches "$n1t" 'For a spec edited directly, and for every other spec, run `doc-tools\.sh update-index' \
+    "Task N+1 Step 4: still runs update-index for an edited-directly spec and the rest"
+  assert_line_matches "$(_section "$ACTIONS" '### Execute Phase' | grep -F '**One per-chunk writer.**')" \
+    '`Task N\.0`.s `amend` writes the index entry.*unless Steps 1–3 wrote anything to it \(its text or its `code_refs`\)' "One per-chunk writer: Task N.0's amend writes that spec's index entry, unless Steps 1–3 change it after"
+
+  post=$(_section "$ACTIONS" '### Post-Execute Mode')
+  assert_line_matches "$post" '^ *- \*\*FAIL:\*\*.*spec-first change not landed' "spec-verify post-execute: FAIL names spec-first change not landed"
+  review=$(_section "$ACTIONS" '### Review Mode')
+  assert_contains "$review" '**P1 Spec-first change not landed**' "spec-verify review: P1 Spec-first change not landed"
+
+  dirp=$(_section "$PROTOCOL" '## Direction protocol' | grep -F '**Amending outside a plan.**' || true)
+  assert_contains "$dirp" '`amend`' "Direction protocol: amend outside a plan"
+  assert_contains "$dirp" '`DOC-STALE`' "Direction protocol: amend's ruling is DOC-STALE"
+  assert_line_matches "$dirp" '`record`.*repository path.*URL is refused' "Direction protocol: the ruling's record is a repo path, a URL refused"
+  assert_line_matches "$dirp" 'presumption is `CODE-DIVERGES`' "Direction protocol: amend's outside-plan presumption is CODE-DIVERGES"
+  assert_contains "$dirp" '`doc_stale_outside_plan_requires`' "Direction protocol: amend's by is checked against doc_stale_outside_plan_requires"
+
+  amd=$(_section "$DOCSPEC" '### Amending or superseding (ADRs and specs)')
+  assert_true "doc-spec.md has ### Amending or superseding (ADRs and specs)" test -n "$amd"
+  assert_line_matches "$amd" 'spec at `Approved`, `Implemented` or `Active`.*ADR at `Active` or `Accepted`' \
+    "doc-spec: approved text is a spec at Approved/Implemented/Active, an ADR at Active/Accepted"
+  assert_line_matches "$amd" '`## Decision`.*new ADR that supersedes' "doc-spec: a reversed ## Decision is a new superseding ADR"
+  assert_line_matches "$amd" 'Supersede an ADR.*user.s yes first' "doc-spec: superseding needs the user's yes first"
+  assert_line_matches "$amd" 'not approved.*edit.*directly' "doc-spec: unapproved text is edited directly"
+
+  # Every exit code the references state for amend is 0, 1 or 2.
+  exits=$(printf '%s\n%s\n%s\n' "$ACTIONS" "$PROTOCOL" "$DOCSPEC" \
+    | grep -E 'doc-tools\.sh amend|`amend`' \
+    | grep -oE '[Ee]xits? [0-9]+|[0-9]+ (done|refused or failed|usage)' | grep -oE '[0-9]+' || true)
+  assert_true "the references state amend's exit codes" test -n "$exits"
+  bad=$(grep -vxE '[012]' <<<"$exits" || true)
+  assert_eq "" "$bad" "every amend exit code the references state is 0, 1 or 2"
+}
+test_amend_and_spec_first_references
+
+# The skill: the amend action, its routing and the spec-first quick route;
+# the help overview names amend.
+test_amend_skill_and_help() {
+  local sec routing
+  sec=$(_section "$SKILLMD" '### `amend`')
+  assert_true "SKILL.md has a ### \`amend\` section" test -n "$sec"
+  assert_contains "$sec" '"$DOC_TOOLS" amend' "amend: runs \"\$DOC_TOOLS\" amend"
+  assert_line_matches "$sec" '--dry-run.*(before|then).*(yes|writ)' "amend: shows --dry-run before writing, on the user's yes"
+  assert_contains "$sec" '--cite' "amend: names --cite"
+  assert_line_matches "$sec" '(Draft|not approved).*edit the text directly' "amend: unapproved text is edited directly"
+  assert_line_matches "$sec" '`## Decision`.*superseding ADR.*user.s yes' "amend: a reversed ## Decision is a superseding ADR, on the user's yes"
+  assert_line_matches "$sec" 'docs/spec-claims/.*`DOC-STALE`' "amend: the claims-host DOC-STALE route"
+  assert_line_matches "$sec" 'CI.*writes? nothing' "amend: in CI it writes nothing"
+  assert_line_matches "$sec" 'references/spec-lifecycle-protocol\.md' "amend: points to the Direction protocol reference"
+  assert_line_matches "$sec" 'references/doc-spec\.md' "amend: points to doc-spec's amend-or-supersede table"
+  assert_line_matches "$SKILLMD" '^Actions: .*\| archive \| amend \|' "Usage: the Actions line lists amend"
+  assert_line_matches "$SKILLMD" '^\| `amend` \|' "Quick Reference: an amend row"
+  routing=$(_section "$SKILLMD" '## 1. Action Routing')
+  assert_line_matches "$routing" '\[amend\]' "Action Routing: an amend node"
+  assert_line_matches "$(_section "$SKILLMD" '### Spec Lifecycle Actions')" '--spec-first' "Spec Lifecycle quick routing: names --spec-first"
+  assert_line_matches "$(_section "$SKILLMD" '### `review-pr`')" 'offer `amend`' "review-pr: offers amend for wrong approved text"
+  assert_line_matches "$(_section "$SKILLMD" '### `audit`')" 'offer `amend`' "audit: offers amend for wrong approved text"
+  assert_line_matches "$(_section "$SKILLMD" '### `update`')" '`amend`' "update: amends wrong approved text"
+  assert_contains "$(cat "$REPO_ROOT/scripts/help/overview.txt")" 'amend' "help overview: names amend"
+  assert_line_matches "$(cat "$REPO_ROOT/scripts/help/overview.txt")" '^Agent only:.*amend' "help overview: amend is agent only"
+}
+test_amend_skill_and_help
+
 print_summary

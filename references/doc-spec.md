@@ -11,7 +11,7 @@ Templates that contain a code block are wrapped in a four-backtick fence, so the
 - [docs/architecture/{component}.md](#docsarchitecturecomponentmd)
 - [docs/api-contracts.md](#docsapi-contractsmd)
 - [docs/specs/template.md](#docsspecstemplatemd)
-- [docs/adr/template.md](#docsadrtemplatemd) — and the ADR/spec header style and realization block (`Implementation:` / `Realized-by:`)
+- [docs/adr/template.md](#docsadrtemplatemd) — and the ADR/spec header style and realization block (`Implementation:` / `Realized-by:`), and amending or superseding them
 - [docs/specs/README.md](#docsspecsreadmemd)
 - [docs/adr/README.md](#docsadrreadmemd)
 - [docs/workflows/{workflow-name}.md](#docsworkflowsworkflow-namemd) — includes Mermaid patterns and depth guidance
@@ -349,6 +349,25 @@ Implementation:
 ```
 
 `set-implementation <doc> --ref "PR: #42" --status complete [--note …]` replaces the first entry that is `PR: #42` or starts with `PR: #42 —` (every line of it) and drops any later duplicate of it — one entry per ref; `PR: #420` is a different ref — or appends one at the block's indent (turning `[]` into a list). Values are written literally; `--ref` and `--note` must each be one line.
+
+### Amending or superseding (ADRs and specs)
+
+**Approved text** is a spec at `Approved`, `Implemented` or `Active`, or an ADR at `Active` or `Accepted`. Text that is not approved (`Draft`, `In Review`, `Proposed`) is edited directly, with no block; then run `update-index`.
+
+Approved text is never rewritten in place. Choose one:
+
+- **Amend** a correction that leaves the doc standing: a fact, a clarification, a narrowed scope, a consequence learned, a value that changed while the decision holds. `doc-tools.sh amend <doc> --section "<heading line>" --what "<summary>" --cite <record>` appends one dated block at the end of the section; the old text stays. `<record>` is a repository path or a URL. In a plan, `--landed-by <plan path>:<task>` writes the plan citation instead (`references/spec-lifecycle-actions.md` → *Spec roles*). The verb re-records the doc as an edit. It refuses a doc that is not approved or is terminal. Exit 0 done, 1 refused or failed, 2 usage.
+- **Supersede an ADR** whose `## Decision` no longer holds: that is a new ADR that supersedes it (`**Supersedes**:` / `**Superseded by**:`), not an amendment. Superseding needs the user's yes first (*Safety Rules* in `SKILL.md`).
+- **Supersede a whole doc** that is replaced, the same way. The old doc goes terminal, and `archive` moves it to `docs/archive/`.
+
+```markdown
+## Design
+
+The list is sorted by name.
+
+> ⚠️ **AMENDED 2026-03-02 — sort order.** Recorded in `docs/issues/2026-03-01-recents-order.md`.
+> The list is sorted by most recent use; name order was never shipped.
+```
 
 ---
 

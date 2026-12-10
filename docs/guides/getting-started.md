@@ -214,8 +214,8 @@ Use after brainstorming produces a design spec to track formal specifications th
 # Generate formal specs from a design doc
 /doc-superpowers spec-generate --design-doc=docs/superpowers/specs/2026-03-14-feature-design.md
 
-# Inject spec compliance tasks into a plan
-/doc-superpowers spec-inject --phase=plan --plan=<path> --specs=<paths>
+# Inject spec compliance tasks into a plan (--spec-first, opt-in: each chunk writes its spec changes first, in a Task N.0)
+/doc-superpowers spec-inject --phase=plan --plan=<path> --specs=<paths> [--spec-first]
 
 # Track spec freshness during execution
 /doc-superpowers spec-inject --phase=execute --specs=<paths> [--plan=<path>]
@@ -225,6 +225,9 @@ Use after brainstorming produces a design spec to track formal specifications th
 
 # Check spec coverage during code review
 /doc-superpowers spec-verify --mode=review --changed-files=<paths>
+
+# Correct an approved spec or ADR outside a plan: one dated AMENDED block citing its record
+/doc-superpowers amend <doc> --section "<heading>" --cite <record>
 ```
 
 Each path in `--specs` takes an optional role suffix — `--specs=<path>:target`, `--specs=<path>:constraint`, or `--specs=<path>:amends` (the plan corrects what the spec *says* without building its surface; status-neutral, verified as landed — pass `--plan=<path>` to `spec-verify` so the check can confirm the amendment cites the plan). An explicit marker always wins; unsuffixed paths stay valid and have their role inferred at execution time, and inference never yields `:amends`.
@@ -306,12 +309,13 @@ For code review and commit review integration, see `references/integration-patte
 | `/doc-superpowers diagram [scope]` | Regenerate architecture and workflow diagrams |
 | `/doc-superpowers sync` | Sync doc index with filesystem |
 | `/doc-superpowers archive` | List the docs ready for `docs/archive/` (a finished status, or a plan landed and quiet for 30 days) and move the ones you name (`doc-tools.sh archive --apply <doc>…`) |
+| `/doc-superpowers amend <doc> --section "<heading>" --cite <record>` | Correct approved spec or ADR text with one dated `AMENDED` block citing its record (`doc-tools.sh amend`, shown with `--dry-run` first); a draft is edited directly, and a reversed ADR decision is a new superseding ADR |
 | `/doc-superpowers hooks install [--git] [--claude] [--ci] [--all] [--ledger] [--ledger-claude] [--search] [--search-gate] [--workflows=<csv\|all\|none>] [--force] [--base-branch NAME] [--cron EXPR] [--ci-strict[=true\|false]] [--marketplace-url URL]` | Install workflow hooks (CI: the shell workflows by default, the rest by name; choices recorded; the ledger sets and doc-search's `--search` and `--search-gate` opt-ins, never in `--all`) |
 | `/doc-superpowers hooks status [--git] [--claude] [--ci] [--all] [--ledger] [--ledger-claude] [--search] [--search-gate] [--json] [--check]` | Show installed hooks (`--check`: each committed CI copy and the `--search` launcher against what `install` writes now; exit 1 on drift) |
 | `bash "$DOC_SUPERPOWERS_ROOT/scripts/hooks/install.sh" upgrade [--to vX.Y.Z] [--check]` | Move a checkout install to a release tag (`--check`: exit 1 when behind); a plugin install updates with `claude plugin update doc-superpowers` |
 | `/doc-superpowers hooks uninstall [--git] [--claude] [--ci] [--all] [--ledger] [--ledger-claude] [--search] [--search-gate] [--workflows=<csv\|all\|none>] [--transient]` | Remove installed hooks (granular CI uninstall; `--transient` keeps state non-intentional) |
 | `/doc-superpowers spec-generate --design-doc=<path>` | Generate formal specs from design doc |
-| `/doc-superpowers spec-inject --phase=plan\|execute --specs=<paths> [--plan=<path>]` | Inject spec tasks into the plan (`--plan` required) or track drift after a chunk |
+| `/doc-superpowers spec-inject --phase=plan\|execute --specs=<paths> [--plan=<path>] [--spec-first]` | Inject spec tasks into the plan (`--plan` required; `--spec-first` adds a `Task N.0` per chunk) or track drift after a chunk |
 | `/doc-superpowers release [--from=<ref>]` | Draft release notes entry from git history |
 | `/doc-superpowers ledger <verb> [args]` | The work ledger (`doc-tools.sh ledger <verb>`; inert without `docs/ledger/config.json`, except `init`) |
 | `/doc-superpowers spec-verify --mode=post-execute\|review --specs=<paths> [--plan=<path>]` | Verify spec compliance (`post-execute` also takes `--design-doc=<path>`; `review` takes `--changed-files=<paths>`, with `--specs` optional) |
