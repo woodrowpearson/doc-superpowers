@@ -11494,7 +11494,7 @@ test_archive_crlf_status() {
 # --- amend: a dated AMENDED block at the end of a section ---------------------
 
 _AM_SPEC="# S\n\n**Status**: Implemented\n\n## Intro\n\nintro text\n\n## Design\n\ndesign text\n\n### Detail\n\ndetail text\n\n\n## Notes\n\nnotes\n"
-_AM_LC='awk -v h='"'"'{h}'"'"' '"'"'/^(```|~~~)/ { f = !f } !f && /^#+ / { n = index($0, " ") - 1; if (s && n <= l) s = 0; if ($0 == h) { s = 1; l = n } } s && !f && /^> .*\*\*AMENDED [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] / { if (b != "") print b; b = $0; next } b != "" && /^>/ { b = b " " $0; next } b != "" { print b; b = "" } END { if (b != "") print b }'"'"' '"'"'{doc}'"'"' | grep -F '"'"'{cite}'"'"
+_AM_LC='awk -v h='"'"'{h}'"'"' '"'"'{ sub(/\r$/, "") } /^(```|~~~)/ { f = !f } !f && /^#+ / { n = index($0, " ") - 1; if (s && n <= l) s = 0; if ($0 == h) { s = 1; l = n } } s && !f && /^> .*\*\*AMENDED [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] / { if (b != "") print b; b = $0; next } b != "" && /^>/ { b = b " " $0; next } b != "" { print b; b = "" } END { if (b != "") print b }'"'"' '"'"'{doc}'"'"' | grep -F '"'"'{cite}'"'"
 
 # _am_run <args…>: run amend from the current directory; its stdout and
 # stderr in AM_OUT, its exit status in AM_RC. A body is given as a here-string.
@@ -11765,6 +11765,75 @@ test_amend_crlf() {
   assert_eq "0" "$AM_RC" "exits 0"
   printf '%b' "# S\r\n\r\n**Status**: Implemented\r\n\r\n## Design\r\n\r\ntext\r\n\r\n> ⚠️ **AMENDED 2026-01-02 — w.** Recorded in ${bq}docs/issues/i.md${bq}.\r\n> one\r\n\r\n## Notes\r\n\r\nn\r\n" > exp.out
   assert_exit_code 0 "every inserted line ends in CRLF" cmp -s exp.out docs/specs/s.md
+  local out
+  out=$(_am_landed '## Design' docs/specs/s.md docs/issues/i.md)
+  assert_eq "1" "$(printf '%s\n' "$out" | grep -c .)" "the landed-check finds the block in a CRLF doc"
+  teardown
+}
+
+test_amend_landed_check_copy() {
+  echo "test: the landed-check these tests run is the one references/spec-lifecycle-actions.md prints"
+  local ref mine p1='{h}' r1='{section-heading}' p2='{doc}' r2='{spec-path}' p3='{cite}' r3='{plan-path}'
+  ref=$(grep -E "^[[:space:]]*awk -v h='\{section-heading\}'" "$SCRIPT_DIR/../references/spec-lifecycle-actions.md" | sed 's/^[[:space:]]*//' | sort -u)
+  mine="$_AM_LC"
+  mine="${mine//$p1/$r1}"
+  mine="${mine//$p2/$r2}"
+  mine="${mine//$p3/$r3}"
+  assert_eq "$ref" "$mine" "byte-identical to every copy in the reference"
+}
+
+test_amend_unclosed_fence() {
+  echo "test: amend refuses a doc whose code fence never closes"
+  setup
+  local f='```'
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "# S\n\n**Status**: Implemented\n\n## Design\n\ntext\n\n${f}\ncode\n"
+  _am_index "docs/specs/s.md::spec"
+  cp docs/specs/s.md s.before
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md
+  assert_eq "1" "$AM_RC" "exit 1"
+  assert_contains "$AM_OUT" "amend: docs/specs/s.md: unclosed code fence; nothing written" "says so"
+  assert_exit_code 0 "the spec is unchanged" cmp -s s.before docs/specs/s.md
+  teardown
+}
+
+test_amend_refuses_outside_paths() {
+  echo "test: amend refuses a --cite or --landed-by path outside the repository"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  cp docs/specs/s.md s.before
+  printf 'x\n' > ../outside-record.md
+  local p
+  for p in "$PWD/docs/issues/i.md" /etc/hosts ../outside-record.md docs/../../outside-record.md; do
+    _am_run docs/specs/s.md --section '## Design' --what w --cite "$p"
+    assert_eq "1" "$AM_RC" "--cite $p: exit 1"
+    assert_contains "$AM_OUT" "amend: docs/specs/s.md: $p is outside the repository" "--cite $p: says so"
+    _am_run docs/specs/s.md --section '## Design' --what w --landed-by "$p:1"
+    assert_eq "1" "$AM_RC" "--landed-by $p:1: exit 1"
+    assert_contains "$AM_OUT" "amend: docs/specs/s.md: $p is outside the repository" "--landed-by $p:1: says so"
+  done
+  /bin/rm -f ../outside-record.md
+  assert_exit_code 0 "the spec is unchanged" cmp -s s.before docs/specs/s.md
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/specs/../issues/i.md
+  assert_eq "0" "$AM_RC" "a '..' that stays inside is taken"
+  teardown
+}
+
+test_amend_what_trailing_period() {
+  echo "test: amend drops one trailing period from --what (the block adds its own)"
+  setup
+  local bq='`'
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what 'Sort by date.' --cite docs/issues/i.md --date 2026-01-02
+  assert_eq "0" "$AM_RC" "exits 0"
+  assert_contains "$(cat docs/specs/s.md)" "> ⚠️ **AMENDED 2026-01-02 — Sort by date.** Recorded in ${bq}docs/issues/i.md${bq}." "one period"
+  assert_not_contains "$(cat docs/specs/s.md)" "date..**" "never two"
+  _am_run docs/specs/s.md --section '## Design' --what '.' --cite docs/issues/i.md
+  assert_eq "2" "$AM_RC" "a --what of only a period is empty: exit 2"
   teardown
 }
 
@@ -13659,6 +13728,10 @@ run_tests() {
   test_amend_fences
   test_amend_last_section_no_newline
   test_amend_crlf
+  test_amend_landed_check_copy
+  test_amend_unclosed_fence
+  test_amend_refuses_outside_paths
+  test_amend_what_trailing_period
   test_amend_keeps_bytes_around_the_block
   test_amend_url_test_and_date_and_section_cr
   test_amend_records_the_edit

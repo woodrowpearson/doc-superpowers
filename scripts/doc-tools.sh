@@ -2406,8 +2406,10 @@ amend|cmd_amend|repo|section= what= cite= landed-by= body= date= dry-run json
   exactly once. Refuses (exit 1, nothing written): a doc not in the index
   or not a spec or ADR; a status that is not approved (a draft's text is
   edited directly), or is terminal (not amendable); a section found no or
-  several times; a --cite or --landed-by path that does not exist.
-  --what, --cite and the plan hold no newline and no backtick (exit 2). A
+  several times; a code fence that never closes; a --cite or --landed-by
+  path that does not exist or is outside the repository (absolute, or a
+  ".." that leaves it). --what, --cite and the plan hold no newline and no
+  backtick (exit 2); one trailing "." of --what is dropped. A
   CRLF doc gets CRLF lines. --date defaults to today. --dry-run prints the
   block and the line it would start at, and writes nothing. Prints
   "amended <doc> § <heading>", or with --json {doc, section, date, cite,
@@ -8036,7 +8038,8 @@ cmd_archive() {
 
 # amend: one dated AMENDED block at the end of a section of an approved spec
 # or ADR. _AWK_AMEND_FIND scans for the section (exact heading line, CR
-# ignored, outside fences) and prints "<matches> <insert-after line>";
+# ignored, outside fences) and prints "<matches> <insert-after line>
+# <fence open at EOF: 0|1>";
 # _AWK_AMEND_WRITE copies the doc with the block (ENVIRON AMEND_BLOCK, lines
 # joined by newlines) after that line. Both run after _AWK_FENCE, under
 # LC_ALL=C, with their inputs in ENVIRON, never -v (no escape processing).
@@ -8057,7 +8060,7 @@ BEGIN { h = ENVIRON["AMEND_HEADING"] }
   }
   if (sec && s !~ /^[[:space:]]*$/) last = NR
 }
-END { if (sec && !ins) ins = last; print cnt + 0, ins + 0 }'
+END { if (sec && !ins) ins = last; print cnt + 0, ins + 0, (fence_c != "") }'
 # shellcheck disable=SC2016  # awk program, not shell expansion
 _AWK_AMEND_WRITE='
 BEGIN { at = ENVIRON["AMEND_AT"] + 0; nb = split(ENVIRON["AMEND_BLOCK"], blk, "\n") }
@@ -8091,6 +8094,17 @@ _amend_phrase() {
   return 1
 }
 
+# _amend_inside <path>: the path stays inside the repository (run from its
+# top level): not absolute, and no ".." that climbs out of it (_norm_path).
+_amend_inside() {
+  case "$1" in
+    /*) return 1 ;;
+  esac
+  _has_dot_segment "$1" || return 0
+  _norm_path "$1" record 2>/dev/null
+}
+
+_AMEND_TMP=""
 cmd_amend() {
   local doc heading what cite landed plan="" task="" date_v body="" bad cite_out
   [ ${#_ARGS[@]} -eq 1 ] || _usage_error amend "takes exactly one doc path (got ${#_ARGS[@]})"
@@ -8118,6 +8132,8 @@ cmd_amend() {
   case "$heading" in
     *$'\n'*) _usage_error amend "--section is one heading line" ;;
   esac
+  # The block adds the period: "x." would end "x..**".
+  what="${what%.}"
   [ -n "$what" ] || _usage_error amend "--what is empty"
   if _opt_seen cite; then
     [ -n "$cite" ] || _usage_error amend "--cite is empty"
@@ -8190,21 +8206,27 @@ cmd_amend() {
     exit 1
   fi
   if [ -n "$plan" ]; then
+    _amend_inside "$plan" || { echo "amend: $doc: $plan is outside the repository" >&2; exit 1; }
     [ -e "$plan" ] || { echo "amend: $doc: --landed-by plan '$plan' does not exist" >&2; exit 1; }
     cite_out="$plan:$task"
   else
     local url_re='^[a-z][a-z0-9+.-]*://'
     if ! [[ $cite =~ $url_re ]]; then
+      _amend_inside "$cite" || { echo "amend: $doc: $cite is outside the repository" >&2; exit 1; }
       [ -e "$cite" ] || { echo "amend: $doc: --cite '$cite' does not exist" >&2; exit 1; }
     fi
     cite_out="$cite"
   fi
 
-  local found cnt at
+  local found cnt at open
   found=$(AMEND_HEADING="$heading" LC_ALL=C awk "$_AWK_FENCE$_AWK_AMEND_FIND" "./$doc") \
     || _die "cannot scan '$doc'"
-  cnt="${found% *}"
-  at="${found#* }"
+  read -r cnt at open <<<"$found"
+  # An unclosed fence runs to the end of the file: a block placed after it
+  # would land inside the code.
+  if [ "$open" = 1 ]; then
+    echo "amend: $doc: unclosed code fence; nothing written" >&2; exit 1
+  fi
   if [ "$cnt" = 0 ]; then
     echo "amend: $doc: section '$heading' not found" >&2; exit 1
   fi
@@ -8235,19 +8257,30 @@ cmd_amend() {
     return 0
   fi
 
-  local tmp
+  local tmp prev_int prev_term
   tmp=$(mktemp "$(dirname "$doc")/.amend.XXXXXX") || _die "cannot create a temporary file beside '$doc'"
+  # A signal while the temp file exists removes it, then ends the run as the
+  # run's own traps do; those traps are put back after the write.
+  _AMEND_TMP="$tmp"
+  prev_int=$(trap -p INT)
+  prev_term=$(trap -p TERM)
+  trap '/bin/rm -f "$_AMEND_TMP"; exit 130' INT
+  trap '/bin/rm -f "$_AMEND_TMP"; exit 143' TERM
   if ! { cp -p "$doc" "$tmp" \
          && AMEND_AT="$at" AMEND_BLOCK="$block" LC_ALL=C awk "$_AWK_AMEND_WRITE" "./$doc" > "$tmp" \
          && mv "$tmp" "$doc"; }; then
     /bin/rm -f "$tmp"
     _die "cannot write '$doc'"
   fi
+  if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
+  if [ -n "$prev_term" ]; then eval "$prev_term"; else trap - TERM; fi
 
   # The amend is an edit: re-record the doc as one (its content_hash moved, so
   # update-index re-baselines and drops any attested record). Never passes
   # --unchanged-because.
-  if ! "$BASH" "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" update-index "$doc" >/dev/null 2>&1; then
+  local ui_err
+  if ! ui_err=$("$BASH" "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" update-index "$doc" 2>&1 >/dev/null); then
+    [ -z "$ui_err" ] || printf '%s\n' "$ui_err" >&2
     echo "amend: $doc: the block was written but the index was not updated; run doc-tools.sh update-index $doc" >&2
     exit 1
   fi
