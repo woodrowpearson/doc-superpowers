@@ -1888,6 +1888,24 @@ test_pre_commit_no_behind_suffix() {
   teardown
 }
 
+# The hooks' budgets on a small synthetic index, ×3 (bench-hooks.sh's smoke;
+# the full check is bench-hooks.sh 3000, by hand).
+test_hooks_bench_smoke() {
+  echo "test: scripts/bench-hooks.sh at 300 docs — every hook's budget ×3 (CI smoke)"
+  local out rc=0 bench="$SCRIPT_DIR/bench-hooks.sh" row
+  out=$("$BASH_BIN" "$bench" 300 --history-commits 200 --scale 3 2>&1) || rc=$?
+  assert_eq "0" "$rc" "bench-hooks.sh 300 --scale 3 exits 0"
+  assert_contains "$out" "bench-hooks: ok" "…and says ok"
+  for row in "pre-commit (100 staged)" "prepare-commit-msg" "pre-commit-gate" "post-commit-sync" \
+      "post-checkout" "post-merge" "session-summary" "counting commits_behind" "--no-commits-behind, unscoped"; do
+    assert_contains "$out" "$row" "a row for '$row'"
+  done
+  assert_not_contains "$out" "stale doc(s)" "no hook output leaks into the rows"
+  if [ "$rc" != 0 ]; then printf '%s\n' "$out" | sed 's/^/    | /'; fi
+  "$BASH_BIN" "$bench" >/dev/null 2>&1 && rc=0 || rc=$?
+  assert_eq "3" "$rc" "no N: usage (3)"
+}
+
 HOOK_FULL_LIST_CMD="doc-tools.sh check-freshness"
 
 test_claude_hooks_bound_a_huge_report() {
@@ -2146,6 +2164,7 @@ echo "=== Claude Code hooks: bounded output, time budget, shared library ==="
 test_claude_hooks_bound_a_huge_report
 test_hooks_pass_no_commits_behind
 test_pre_commit_no_behind_suffix
+test_hooks_bench_smoke
 test_claude_gate_strict_bounded_with_long_advice
 test_claude_hooks_cap_lists_with_real_doc_tools
 test_claude_gate_and_sync_budget
