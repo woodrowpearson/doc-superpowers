@@ -209,6 +209,26 @@ if [[ "$rc" != 0 ]]; then
 fi
 result=$(cat "$work/out")
 
+# Staged new docs the index lacks: report only, never blocks (not under
+# STRICT either). check-freshness lists every doc of the judged tree the index
+# lacks (untracked_docs); this keeps the ones the commit ADDS. The text goes
+# out below with the report, or alone when nothing else is found.
+newsec=""
+if ! _quiet; then
+  printf '%s\n' "$result" > "$work/result.json"
+  # shellcheck disable=SC2016  # jq program, not shell expansion
+  newsec=$(git diff --cached --name-only --no-renames --diff-filter=A -z 2>/dev/null | tr '\0' '\n' \
+    | _report_jq '
+      ([inputs | select(. != "" and (startswith("docs/archive/") | not))] | map({(.): 1}) | add // {}) as $a
+      | [($r[0].untracked_docs // [])[] | select($a[.])] as $n
+      | if ($n | length) > 0 then
+          "doc-superpowers: \($n | length) new doc(s) not in the index",
+          ($n | dsp_lines("  " + gsub("[\u0000-\u001f\u007f]"; "?"))),
+          $hint
+        else empty end' -Rrn --slurpfile r "$work/result.json" \
+      --arg hint "  Index each: printf '%s\\n' '<doc>:<code_refs>:<doc_type>' | doc-tools.sh add-entry (a record such as a plan: '<doc>::plan')." 2>/dev/null) || newsec=""
+fi
+
 # The docs the commit leaves out: on disk (unstaged) or gone. (A JSON list on
 # stdin, never argv: it can be index-sized.)
 ondisk=""
@@ -252,7 +272,10 @@ report=$(printf '%s\n%s\n' "$result" "$ondisk" | _report_jq '
 # Split with read, not ${report%%…}: bash's pattern removal is quadratic on
 # a long string.
 { IFS= read -r counts; IFS= read -r summary; report=$(cat); } <<<"$report"
-[[ "$counts" == "0 0 0" ]] && exit 0
+if [[ "$counts" == "0 0 0" ]]; then
+  [[ -z "$newsec" ]] || _emit "${newsec%%$'\n'*}" "$newsec"
+  exit 0
+fi
 
 # A block's stderr is Claude's feedback: QUIET silences the advisory only.
 # The last line is built first, a custom advice template in it cut to 300
@@ -271,6 +294,8 @@ if _strict; then
   exit 2
 fi
 _quiet && exit 0
+[[ -z "$newsec" ]] || report="$report
+$newsec"
 [[ -z "$adv" ]] || report="$report
   Consider running '$adv' before committing."
 _emit "$summary" "$report"

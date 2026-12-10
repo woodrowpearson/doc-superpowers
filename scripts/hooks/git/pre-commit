@@ -267,6 +267,26 @@ if [[ "$rc" != 0 ]]; then
 fi
 result=$(cat "$work/out")
 
+# --- Staged new docs the index lacks: report only, never blocks ---
+# check-freshness lists every doc of the judged tree the index lacks
+# (untracked_docs); this names the ones the commit ADDS (a staged edit of a
+# committed doc is not new). Exit codes below never read this section, so a
+# commit with only this finding exits 0 even under STRICT.
+if ! _quiet; then
+  printf '%s\n' "$result" > "$work/result.json"
+  newdocs=$(git diff --cached --name-only --no-renames --diff-filter=A -z 2>/dev/null | tr '\0' '\n' \
+    | jq -Rrn --slurpfile r "$work/result.json" \
+      --arg hint "  Index each: printf '%s\\n' '<doc>:<code_refs>:<doc_type>' | doc-tools.sh add-entry (a record such as a plan: '<doc>::plan')." '
+      ([inputs | select(. != "" and (startswith("docs/archive/") | not))] | map({(.): 1}) | add // {}) as $a
+      | [($r[0].untracked_docs // [])[] | select($a[.])] as $n
+      | if ($n | length) > 0 then
+          "doc-superpowers: \($n | length) new doc(s) not in the index",
+          ($n[] | "  " + gsub("[\u0000-\u001f\u007f]"; "?")),
+          $hint
+        else empty end' 2>/dev/null) || newdocs=""
+  [[ -z "$newdocs" ]] || printf '\n%s\n' "$newdocs"
+fi
+
 # --- The docs the commit leaves out: on disk (unstaged) or gone ---
 # (A JSON list on stdin, never argv: it can be index-sized.)
 ondisk=""

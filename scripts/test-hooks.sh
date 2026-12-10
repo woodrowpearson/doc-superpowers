@@ -1380,6 +1380,116 @@ test_claude_hooks_share_one_commit_regex
 test_claude_gate_quiet_strict_still_gives_the_reason
 test_claude_gate_judges_the_staged_index
 
+# --- Pre-commit hooks: staged new docs the index lacks (report only) ---
+
+# The two hooks' text for the cases below: run the git hook directly (GIT) or
+# the Claude gate through its registered command (CLAUDE). Sets NEW_RC and
+# NEW_TEXT (everything the hook printed, JSON unwrapped for the gate).
+run_newdocs_hook() {
+  local kind="$1"
+  shift
+  if [ "$kind" = git ]; then
+    set +e
+    NEW_TEXT=$(env ${1+"$@"} DOC_TOOLS="$DOC_TOOLS" "$BASH_BIN" "$HOOKS_DIR/git/pre-commit" 2>&1)
+    NEW_RC=$?
+    set -e
+  else
+    run_claude_hook PreToolUse pre-commit-gate "$(pretool_json 'git commit -m x')" ${1+"$@"}
+    NEW_RC=$RUN_RC
+    NEW_TEXT="$RUN_ERR$(jq -r '[.systemMessage, .hookSpecificOutput.additionalContext] | map(select(. != null)) | join("\n")' <<<"$RUN_OUT" 2>/dev/null || true)"
+  fi
+}
+
+check_newdocs_cases() {
+  local kind="$1" sum_before sum_after
+  hooked_fixture
+  sum_before=$(shasum docs/.doc-index.json)
+
+  echo "# New" > docs/new.md
+  git add docs/new.md
+  run_newdocs_hook "$kind"
+  assert_eq "0" "$NEW_RC" "$kind: a staged new doc the index lacks: exits 0"
+  assert_contains "$NEW_TEXT" "1 new doc(s) not in the index" "$kind: the section's heading"
+  assert_contains "$NEW_TEXT" "  docs/new.md" "$kind: names the doc"
+  assert_contains "$NEW_TEXT" "Index each: printf '%s\\n' '<doc>:<code_refs>:<doc_type>' | doc-tools.sh add-entry (a record such as a plan: '<doc>::plan')." "$kind: the add-entry line"
+
+  run_newdocs_hook "$kind" DOC_SUPERPOWERS_STRICT=1
+  assert_eq "0" "$NEW_RC" "$kind: STRICT with only this section: not blocked"
+  assert_contains "$NEW_TEXT" "docs/new.md" "$kind: STRICT still names the doc"
+  assert_not_contains "$NEW_TEXT" "Commit blocked" "$kind: STRICT prints no block line"
+
+  run_newdocs_hook "$kind" DOC_SUPERPOWERS_QUIET=1
+  assert_not_contains "$NEW_TEXT" "new doc(s)" "$kind: QUIET silences it"
+
+  # Staged under docs/archive/: not named.
+  git reset -q docs/new.md
+  mkdir -p docs/archive
+  echo "# Old" > docs/archive/old.md
+  git add docs/archive/old.md
+  run_newdocs_hook "$kind"
+  assert_not_contains "$NEW_TEXT" "new doc(s)" "$kind: a staged doc under docs/archive/: no section"
+  git reset -q docs/archive/old.md
+  trash docs/archive 2>/dev/null || /bin/rm -rf docs/archive
+
+  # Unstaged and untracked: not named (nothing is staged but an unrelated file).
+  echo "unrelated" > unrelated.txt
+  git add unrelated.txt
+  run_newdocs_hook "$kind"
+  assert_not_contains "$NEW_TEXT" "new doc(s)" "$kind: an unstaged untracked doc: no section"
+  git reset -q unrelated.txt
+
+  # Staged and indexed: not named.
+  git add docs/new.md
+  printf '%s\n' 'docs/new.md:src/:architecture' | "$DOC_TOOLS" add-entry >/dev/null 2>&1
+  git add docs/.doc-index.json
+  run_newdocs_hook "$kind"
+  assert_not_contains "$NEW_TEXT" "new doc(s)" "$kind: staged and indexed: no section"
+  git reset -q
+  git rm -q --cached docs/new.md 2>/dev/null || true
+  git checkout -q -- docs/.doc-index.json
+  rm -f docs/new.md
+
+  # A staged edit of a committed, never-indexed doc: not new.
+  echo "# Plain" > docs/plain.md
+  git add docs/plain.md && git commit -qm "plain doc" >/dev/null 2>&1
+  echo "edited" >> docs/plain.md
+  git add docs/plain.md
+  run_newdocs_hook "$kind"
+  assert_not_contains "$NEW_TEXT" "new doc(s)" "$kind: a staged edit of a committed doc: no section"
+
+  sum_after=$(shasum docs/.doc-index.json)
+  assert_eq "$sum_before" "$sum_after" "$kind: the hooks never write the index"
+  teardown
+}
+
+test_pre_commit_names_staged_new_docs() {
+  echo "test: git pre-commit names staged new docs the index lacks, report only"
+  check_newdocs_cases git
+}
+
+test_claude_gate_names_staged_new_docs() {
+  echo "test: claude pre-commit-gate names staged new docs the index lacks, report only"
+  check_newdocs_cases claude
+}
+
+test_pre_commit_new_docs_with_other_findings_strict_blocks() {
+  echo "test: a stale doc beside a new doc: STRICT still blocks, for the stale doc"
+  hooked_fixture
+  stage_stale_change
+  echo "# New" > docs/new.md
+  git add docs/new.md
+  run_newdocs_hook git DOC_SUPERPOWERS_STRICT=1
+  assert_eq "1" "$NEW_RC" "git: STRICT blocks for the stale doc"
+  assert_contains "$NEW_TEXT" "docs/new.md" "git: the new doc is named too"
+  run_newdocs_hook claude DOC_SUPERPOWERS_STRICT=1
+  assert_eq "2" "$NEW_RC" "claude: STRICT blocks for the stale doc"
+  teardown
+}
+
+test_pre_commit_names_staged_new_docs
+test_claude_gate_names_staged_new_docs
+test_pre_commit_new_docs_with_other_findings_strict_blocks
+
 # --- Claude Code Hook: session-summary (Stop) ---
 #
 # Stop fires every time Claude finishes a response, not at session end, so the

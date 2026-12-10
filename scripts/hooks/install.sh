@@ -264,6 +264,8 @@ Tiers:
               pre-commit          reports the docs a commit leaves stale (STRICT: blocks it);
                                   with docs/spec-claims/, claims validate --staged
                                   first: a finding blocks the commit, STRICT or not
+                                  also names staged new docs the index lacks (report only,
+                                  never blocks)
               post-merge          reports the docs a merge left stale or missing
               post-checkout       reports the docs stale on the branch checked out
               prepare-commit-msg  lists stale docs as comment lines (editor commits)
