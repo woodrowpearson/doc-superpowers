@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2026-12-10T23:09:12Z",
+  "generated_at": "2026-12-10T23:20:58Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
@@ -14,11 +14,11 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "42a70b2ec693ff3de2c298c28d2cf7380c024bb9",
+      "code_commit": "d0079fa01832814b85d36e96d01a19a6b55bd883",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T23:09:12Z",
+      "last_verified": "2026-12-10T23:20:58Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
@@ -26,22 +26,22 @@
         "references/": "cb38c070fc746797e96c5a40049bd7355b459cb3",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
-        "search/": "e532055bebe01e70836b0827102454341329d39f"
+        "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
       },
       "attested": {
-        "reason": "since the last stamp only one assertion's search text in test-doc-tools.sh changed, and none of these docs describes it",
-        "at": "2026-12-10T23:09:12Z",
+        "reason": "doc-search stopped installing orjson; these docs name semble, not its JSON library, and index files, commands and behaviour are the same",
+        "at": "2026-12-10T23:20:58Z",
         "content_hash": "sha256:b8bf616e7dcf3f14a1a0df4489f11e118af7c9387e6824c782aa4aa1d20d5d14",
         "refs": {
-          "scripts/": {
-            "from": "13a7537683cf8f78ec85f1866ef20cba78f062da",
-            "to": "01841a8a68368ae812956c209e11c7a5ff792040"
+          "search/": {
+            "from": "e532055bebe01e70836b0827102454341329d39f",
+            "to": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
           }
         }
       }
     },
     "docs/codebase-guide.md": {
-      "content_hash": "sha256:88b47e36414a0adac445ec048e8ae431a3ba208310044828a33bb23964bf81df",
+      "content_hash": "sha256:bfcf6b6c5db13527be6bdcbefcc531dd5a90e6942c55ca04d005871749e70c55",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
@@ -50,11 +50,11 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "42a70b2ec693ff3de2c298c28d2cf7380c024bb9",
+      "code_commit": "d0079fa01832814b85d36e96d01a19a6b55bd883",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T23:09:12Z",
+      "last_verified": "2026-12-10T23:20:57Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
@@ -62,18 +62,7 @@
         "references/": "cb38c070fc746797e96c5a40049bd7355b459cb3",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
-        "search/": "e532055bebe01e70836b0827102454341329d39f"
-      },
-      "attested": {
-        "reason": "since the last stamp only one assertion's search text in test-doc-tools.sh changed, and none of these docs describes it",
-        "at": "2026-12-10T23:09:12Z",
-        "content_hash": "sha256:88b47e36414a0adac445ec048e8ae431a3ba208310044828a33bb23964bf81df",
-        "refs": {
-          "scripts/": {
-            "from": "13a7537683cf8f78ec85f1866ef20cba78f062da",
-            "to": "01841a8a68368ae812956c209e11c7a5ff792040"
-          }
-        }
+        "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
       }
     },
     "docs/conventions.md": {
@@ -847,23 +836,23 @@
         "scripts/search/"
       ],
       "code_oids": {
-        "search/": "e532055bebe01e70836b0827102454341329d39f",
+        "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093",
         "scripts/search/": "bb2cd3170ef7105b86edd1cd0f41ad7a2183f672"
       },
-      "code_commit": "843cd5986f41e361653d8c6ce0f93e985eab588a",
+      "code_commit": "d0079fa01832814b85d36e96d01a19a6b55bd883",
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T07:30:30Z",
+      "last_verified": "2026-12-10T23:20:58Z",
       "implementation": [],
       "attested": {
-        "reason": "dependency lock and diagram PNG changes only; neither doc names the moved versions",
-        "at": "2026-12-10T07:30:30Z",
+        "reason": "doc-search stopped installing orjson; these docs name semble, not its JSON library, and index files, commands and behaviour are the same",
+        "at": "2026-12-10T23:20:58Z",
         "content_hash": "sha256:ce9e996fa3fbb4a255c773e2b9fc25ddfcab61742594f84d8395b3ad53433e25",
         "refs": {
           "search/": {
-            "from": "123bad795c15aefa305cf0823cdd72a555cbda0e",
-            "to": "e532055bebe01e70836b0827102454341329d39f"
+            "from": "e532055bebe01e70836b0827102454341329d39f",
+            "to": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
           }
         }
       }
