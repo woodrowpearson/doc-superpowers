@@ -3547,6 +3547,68 @@ test_ci_resolve_pr_runs_choice() {
   teardown
 }
 
+test_ci_coverage_strict_choice() {
+  # --coverage-strict: doc-freshness-pr fails on coverage findings. Separate
+  # from --ci-strict, off by default, recorded only when on.
+  echo "test: --coverage-strict — \"0\" by default and not recorded; on: rendered \"1\", recorded true, kept by a plain install, shown by status and status --json, no drift; =false renders \"0\" and drops the key; another value or no --ci exits 2"
+  local f=.claude/doc-superpowers/installed.json before bad
+  setup
+  inst install --ci
+  assert_eq "0" "$IRC" "install --ci exits 0"
+  assert_contains "$(cat .github/workflows/doc-freshness-pr.yml)" 'DOC_SUPERPOWERS_COVERAGE_STRICT: "0"' "default: rendered \"0\""
+  assert_eq "false" "$(jq -r '.tiers.ci | has("coverage_strict")' "$f")" "…and no coverage_strict key is written"
+  inst status --ci --json
+  assert_eq "false" "$(jq -r .tiers.ci.choices.coverage_strict <<<"$IOUT" 2>/dev/null || true)" "status --json: choices.coverage_strict false"
+  inst install --ci --coverage-strict
+  assert_eq "0" "$IRC" "--coverage-strict exits 0"
+  assert_contains "$(cat .github/workflows/doc-freshness-pr.yml)" 'DOC_SUPERPOWERS_COVERAGE_STRICT: "1"' "on: rendered \"1\""
+  assert_contains "$(cat .github/workflows/doc-freshness-pr.yml)" 'DOC_SUPERPOWERS_STRICT: "0"' "…--ci-strict stays off"
+  assert_eq "true" "$(jq -r '.tiers.ci.coverage_strict' "$f")" "recorded as .tiers.ci.coverage_strict: true"
+  assert_eq "false" "$(jq -r '.tiers.ci.ci_strict' "$f")" "…ci_strict unchanged"
+  assert_contains "$IOUT" "coverage strict true" "the install's choices line names it"
+  inst install --ci
+  assert_eq "0" "$IRC" "a plain install --ci exits 0"
+  assert_contains "$(cat .github/workflows/doc-freshness-pr.yml)" 'DOC_SUPERPOWERS_COVERAGE_STRICT: "1"' "…and keeps the recorded choice"
+  inst status --ci
+  assert_contains "$IOUT" "coverage strict true" "status --ci shows the recorded choice"
+  inst status --ci --json
+  assert_eq "true" "$(jq -r .tiers.ci.choices.coverage_strict <<<"$IOUT" 2>/dev/null || true)" "…and status --json, as a boolean"
+  inst status --check --ci
+  assert_eq "0" "$IRC" "status --check --ci reads a coverage-strict workflow as current"
+  inst install --ci --coverage-strict=true
+  assert_eq "0" "$IRC" "--coverage-strict=true exits 0"
+  before=$(_tree_state)
+  for bad in maybe 1 yes ''; do
+    inst install --ci "--coverage-strict=$bad"
+    assert_eq "2" "$IRC" "--coverage-strict='$bad': exit 2"
+  done
+  assert_contains "$IOUT" "--coverage-strict" "…the error names the option"
+  inst install --coverage-strict
+  assert_eq "2" "$IRC" "without --ci: exit 2 (it applies to the CI tier)"
+  assert_eq "$before" "$(_tree_state)" "…and nothing is written"
+  inst install --ci --coverage-strict=false
+  assert_eq "0" "$IRC" "--coverage-strict=false exits 0"
+  assert_contains "$(cat .github/workflows/doc-freshness-pr.yml)" 'DOC_SUPERPOWERS_COVERAGE_STRICT: "0"' "…renders \"0\""
+  assert_eq "false" "$(jq -r '.tiers.ci | has("coverage_strict")' "$f")" "…and removes the key"
+  assert_not_contains "$IOUT" "coverage strict" "…and the choices line no longer names it"
+  inst status --check --ci
+  assert_eq "0" "$IRC" "…status --check reads no drift"
+  teardown
+}
+
+test_ci_coverage_strict_legacy_inferred() {
+  echo "test: --coverage-strict read back from the rendered workflow when no install record holds the CI tier"
+  setup
+  mkdir -p .github/workflows
+  sed -e 's|__BASE_BRANCH__|main|g' -e 's|__CI_STRICT__|0|g' -e 's|__COVERAGE_STRICT__|1|g' \
+    "$HOOKS_DIR/ci/doc-freshness-pr.yml" > .github/workflows/doc-freshness-pr.yml
+  inst install --ci
+  assert_eq "0" "$IRC" "exits 0"
+  assert_contains "$(cat .github/workflows/doc-freshness-pr.yml)" 'DOC_SUPERPOWERS_COVERAGE_STRICT: "1"' "coverage strict kept (read from the installed workflow)"
+  assert_eq "true" "$(jq -r '.tiers.ci.coverage_strict' .claude/doc-superpowers/installed.json)" "…and recorded"
+  teardown
+}
+
 test_install_help_lists_index_resolve_as_shell_optin() {
   echo "test: install.sh help — doc-index-resolve under 'shell, opt-in by name'; --workflows=all's help says it never installs it; --resolve-test-workflow is described"
   local out optin claude
@@ -4620,6 +4682,8 @@ test_ci_index_resolve_is_opt_in_by_name
 test_ci_resolve_test_workflow_choice
 test_ci_resolve_test_pr_input_choice
 test_ci_resolve_pr_runs_choice
+test_ci_coverage_strict_choice
+test_ci_coverage_strict_legacy_inferred
 test_install_help_lists_index_resolve_as_shell_optin
 test_install_ci_helpers_false_still_wires_steps
 test_install_ci_version_comes_from_doc_tools

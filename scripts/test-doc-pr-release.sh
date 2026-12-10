@@ -1194,9 +1194,9 @@ test_workflow_yaml_placeholders() {
   tmp=$(harness_mktemp_d yaml)
   for f in "$TEMPLATE_DIR"/doc-*.yml; do
     name=$(basename "$f")
-    sed -e 's/__BASE_BRANCH__/main/g' -e 's/__VERSION__/9.9.9/g' -e 's/__PLUGIN_COMMIT__/abc/g' -e 's/__CRON_SCHEDULE__/0 0 * * 0/g' -e 's/__CI_STRICT__/false/g' \
+    sed -e 's/__BASE_BRANCH__/main/g' -e 's/__VERSION__/9.9.9/g' -e 's/__PLUGIN_COMMIT__/abc/g' -e 's/__CRON_SCHEDULE__/0 0 * * 0/g' -e 's/__CI_STRICT__/false/g' -e 's/__COVERAGE_STRICT__/0/g' \
       -e 's|__MARKETPLACE_URL__|https://git.example.com/acme/doc-superpowers.git|g' "$f" > "$tmp/$name"
-    if grep -E '__BASE_BRANCH__|__VERSION__|__CRON_SCHEDULE__|__CI_STRICT__|__MARKETPLACE_URL__|__PLUGIN_COMMIT__' "$tmp/$name" >/dev/null; then
+    if grep -E '__BASE_BRANCH__|__VERSION__|__CRON_SCHEDULE__|__CI_STRICT__|__COVERAGE_STRICT__|__MARKETPLACE_URL__|__PLUGIN_COMMIT__' "$tmp/$name" >/dev/null; then
       detail="${detail}    $name still contains an unsubstituted placeholder"$'\n'
       fail=1
     fi
@@ -5886,6 +5886,54 @@ test_freshness_gate_lists_coverage() {
   assert_eq "0|false" "$rc|$(jq -r 'has("uncovered") or has("coverage_error")' "$(_out "$out" report)")" "scope mode: no coverage lists"
 }
 
+test_freshness_check_coverage_strict() {
+  echo "Test: freshness-check.sh gate, DOC_SUPERPOWERS_COVERAGE_STRICT=1 — coverage findings or a coverage verb that cannot run fail the check after the outputs; none passes; DOC_SUPERPOWERS_STRICT alone never fails on coverage"
+  local repo out rc rng log wrap
+  repo=$(coverage_repo) || { assert_true "coverage fixture" false; return 0; }
+  out="$(harness_mktemp_d step)/out"
+  rng="$(cat "$repo/.git/fx-base")...$(cat "$repo/.git/fx-head")"
+
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=0 DOC_SUPERPOWERS_COVERAGE_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  log=$(cat "$out.log")
+  assert_eq "1|ok|2|1" "$rc|$(_out "$out" status)|$(_out "$out" uncovered)|$(_out "$out" unindexed)" "coverage strict, uncovered code: exit 1, the outputs written first"
+  assert_contains "$log" "::error::" "…with an ::error:: line"
+  assert_contains "$(grep '::error::' <<<"$log")" "DOC_SUPERPOWERS_COVERAGE_STRICT=1" "…naming the switch"
+  assert_contains "$log" "  - other/x.js" "…after the coverage lists are printed"
+  assert_eq "1" "$(grep -c '^::error::' <<<"$log")" "…one ::error:: line"
+
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0" "$rc" "DOC_SUPERPOWERS_STRICT=1 alone with uncovered code: exit 0"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_COVERAGE_STRICT=0 -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0" "$rc" "DOC_SUPERPOWERS_COVERAGE_STRICT=0 with uncovered code: exit 0"
+
+  rc=0
+  run_installed "$repo" "$out" RANGE="$(cat "$repo/.git/fx-base")...$(cat "$repo/.git/fx-base")" DOC_SUPERPOWERS_COVERAGE_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0|0|0" "$rc|$(_out "$out" uncovered)|$(_out "$out" unindexed)" "coverage strict, nothing uncovered or unindexed: exit 0"
+  assert_not_contains "$(cat "$out.log")" "::error::" "…no ::error::"
+
+  wrap="$(harness_mktemp_d wrap)/doc-tools.sh"
+  # shellcheck disable=SC2016  # the wrapper's own expansions
+  printf '#!/bin/sh\n[ "$1" = coverage ] && { echo "ERROR: coverage: invented failure" >&2; exit 1; }\nexec "%s/.github/scripts/doc-tools.sh" "$@"\n' "$repo" > "$wrap"
+  chmod +x "$wrap"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_COVERAGE_STRICT=1 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
+  log=$(cat "$out.log")
+  assert_eq "1|ok" "$rc|$(_out "$out" status)" "coverage strict, the coverage verb failing: exit 1 (fails closed), the outputs written"
+  assert_contains "$(grep '::error::' <<<"$log")" "coverage check could not run" "…its ::error:: says the coverage check could not run"
+  assert_contains "$log" "Coverage: could not run: ERROR: coverage: invented failure" "…after the log line"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=1 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0" "$rc" "the verb failing under DOC_SUPERPOWERS_STRICT alone: exit 0 (report only)"
+
+  # No range (no PR context): coverage does not run, nothing to judge.
+  rc=0
+  run_installed "$repo" "$out" DOC_SUPERPOWERS_COVERAGE_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0|" "$rc|$(_out "$out" uncovered)" "coverage strict without a range: exit 0, no coverage output"
+}
+
 test_freshness_strict_error_offers_both_ways() {
   echo "Test: freshness-check.sh gate, strict — the ::error:: offers an update or a recorded reason, not a bare update-index"
   local repo out rc rng log
@@ -6248,6 +6296,7 @@ test_freshness_gate_lists_attested_stamps
 test_freshness_strict_error_offers_both_ways
 test_pr_comment_lists_attested_stamps
 test_freshness_gate_lists_coverage
+test_freshness_check_coverage_strict
 test_pr_comment_lists_coverage
 test_commit_changes_refuses_attestations
 test_commit_changes_lets_an_attestation_at_refresh

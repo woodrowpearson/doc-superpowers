@@ -429,6 +429,12 @@ CI options (install --ci / --all):
                             a freshness check that cannot run, doc-spec-verify's
                             claims job on a claims check that cannot run (its
                             findings fail it either way)
+  --coverage-strict[=true|false]
+                            doc-freshness-pr fails on coverage findings: code
+                            the PR changes that no living doc lists, a doc the
+                            index lacks, or a coverage check that cannot run
+                            (default: false, report only; separate from
+                            --ci-strict; recorded only when on)
   --marketplace-url URL     the git URL the Claude-powered workflows fetch the
                             plugin from, at its release tag, and
                             doc-security-schedule reads the release tags and
@@ -925,6 +931,7 @@ render_workflow() {
     -e "s|__VERSION__|v$R_VERSION|g" \
     -e "s|__CRON_SCHEDULE__|$R_CRON|g" \
     -e "s|__CI_STRICT__|$R_STRICT|g" \
+    -e "s|__COVERAGE_STRICT__|$R_COVSTRICT|g" \
     -e "s|__MARKETPLACE_URL__|$R_MARKET|g" \
     -e "s|__PLUGIN_COMMIT__|$R_COMMIT|g" \
     -e "s|__RESOLVE_TEST_WORKFLOW__|$R_RTW|g" \
@@ -2564,6 +2571,11 @@ infer_choice() {
       is_managed_workflow "$f" || return 0
       if grep -q 'DOC_SUPERPOWERS_STRICT: "1"' "$f"; then echo true; else echo false; fi
       ;;
+    coverage_strict)
+      f=.github/workflows/doc-freshness-pr.yml
+      is_managed_workflow "$f" || return 0
+      if grep -q 'DOC_SUPERPOWERS_COVERAGE_STRICT: "1"' "$f"; then echo true; else echo false; fi
+      ;;
     cron)
       f=.github/workflows/doc-freshness-schedule.yml
       is_managed_workflow "$f" || return 0
@@ -2624,6 +2636,9 @@ preflight_ci() {
   CI_CRON="${CI_CRON:-0 9 * * 1}"
   CI_STRICT="${OPT_STRICT:-${STATE_STRICT:-$(infer_choice strict)}}"
   CI_STRICT="${CI_STRICT:-false}"
+  # Coverage strict: the same order; a CI record without the key reads false.
+  CI_COVSTRICT="${OPT_COVSTRICT:-${STATE_COVSTRICT:-$(infer_choice coverage_strict)}}"
+  CI_COVSTRICT="${CI_COVSTRICT:-false}"
   valid_branch "$CI_BASE" || die "the recorded base branch '$CI_BASE' is not a valid branch name; pass --base-branch. Nothing was changed."
   valid_cron "$CI_CRON" || die "the recorded cron '$CI_CRON' is not 5 cron fields; pass --cron. Nothing was changed."
   # The marketplace URL: flag > recorded > (when a template needs one, below)
@@ -2736,6 +2751,8 @@ preflight_ci() {
   if [ "$CI_STRICT" = true ]; then
     R_STRICT=1
   fi
+  R_COVSTRICT=0
+  [ "$CI_COVSTRICT" != true ] || R_COVSTRICT=1
   for w in $CI_RENDER; do
     if grep -q '__VERSION__' "$SCRIPT_DIR/ci/$w.yml"; then
       ci_version
@@ -2996,15 +3013,16 @@ install_ci() {
     echo "  Existing $w.yml found (not doc-superpowers-managed), skipping."
   done
   retire_workflows
-  state_set_choices "$CI_BASE" "$CI_CRON" "$CI_STRICT" "$CI_MARKET" "$CI_RTW" "$CI_RPI" "$CI_RPR"
+  state_set_choices "$CI_BASE" "$CI_CRON" "$CI_STRICT" "$CI_MARKET" "$CI_RTW" "$CI_RPI" "$CI_RPR" "$CI_COVSTRICT"
   vendor_sync install
   state_flush
 
-  local nforeign nskip
+  local nforeign nskip cov_note=""
+  [ "$CI_COVSTRICT" != true ] || cov_note=", coverage strict true"
   nforeign=$(set -- $CI_FOREIGN; echo $#)
   nskip=$(set -- $CI_SKIP; echo $#)
   echo "CI/CD workflows: $installed installed, $refreshed refreshed, $nforeign skipped (existing non-managed), $nskip skipped (intentionally uninstalled)"
-  echo "  Choices (recorded in $STATE_FILE): base branch $CI_BASE, cron '$CI_CRON', strict $CI_STRICT${CI_MARKET:+, marketplace $CI_MARKET}${CI_RTW:+, test workflow $CI_RTW}${CI_RPI:+, pr input $CI_RPI}${CI_RPR:+, pr runs $CI_RPR}"
+  echo "  Choices (recorded in $STATE_FILE): base branch $CI_BASE, cron '$CI_CRON', strict $CI_STRICT${cov_note}${CI_MARKET:+, marketplace $CI_MARKET}${CI_RTW:+, test workflow $CI_RTW}${CI_RPI:+, pr input $CI_RPI}${CI_RPR:+, pr runs $CI_RPR}"
   if [ -n "$CI_RPI" ] && [ -z "$CI_RTW" ]; then
     echo "  note: --resolve-test-pr-input $CI_RPI has no effect without --resolve-test-workflow (nothing is dispatched); it is recorded for when one is named"
   fi
@@ -3122,7 +3140,7 @@ ck_drift() {
 # needs them; the plugin commit is never looked up (expected_copy reads it from
 # the committed file).
 ck_choices() {
-  local b c s
+  local b c s cs
   [ "$CK_READY" = 0 ] || return 0
   CK_READY=1
   b="${STATE_BASE:-$(infer_choice branch)}"
@@ -3130,6 +3148,9 @@ ck_choices() {
   s="${STATE_STRICT:-$(infer_choice strict)}"
   R_BASE=$(sed_repl "${b:-main}") R_CRON=$(sed_repl "${c:-0 9 * * 1}") R_STRICT=0
   [ "${s:-false}" != true ] || R_STRICT=1
+  cs="${STATE_COVSTRICT:-$(infer_choice coverage_strict)}"
+  R_COVSTRICT=0
+  [ "${cs:-false}" != true ] || R_COVSTRICT=1
   R_RTW=$(sed_repl "$STATE_RTW") R_RPI=$(sed_repl "$STATE_RPI") R_RPR=$(sed_repl "$STATE_RPR")
   R_VERSION="" R_MARKET="" R_COMMIT=""
   CK_MARKET_DONE=0 CK_VERSION_DONE=0
@@ -3244,7 +3265,7 @@ ck_ci() {
 }
 
 status_ci() {
-  local w line state_ok=1 on_disk st
+  local w line state_ok=1 on_disk st cov_note=""
   $JSON || echo "CI/CD Workflows:"
   if ! state_load; then
     state_ok=0
@@ -3298,9 +3319,10 @@ status_ci() {
   done
   if [ "$state_ok" = 1 ] && [ "$STATE_HAS_CI" = 1 ]; then
     if $JSON; then
-      st_rec ci.choices "${STATE_BASE:-main}" "${STATE_CRON:-0 9 * * 1}" "${STATE_STRICT:-false}" "$STATE_MARKET" "$STATE_RTW" "$STATE_RPI" "$STATE_RPR"
+      st_rec ci.choices "${STATE_BASE:-main}" "${STATE_CRON:-0 9 * * 1}" "${STATE_STRICT:-false}" "$STATE_MARKET" "$STATE_RTW" "$STATE_RPI" "$STATE_RPR" "${STATE_COVSTRICT:-false}"
     else
-      echo "  choices: base branch ${STATE_BASE:-main}, cron '${STATE_CRON:-0 9 * * 1}', strict ${STATE_STRICT:-false}${STATE_MARKET:+, marketplace $STATE_MARKET}${STATE_RTW:+, test workflow $STATE_RTW}${STATE_RPI:+, pr input $STATE_RPI}${STATE_RPR:+, pr runs $STATE_RPR} ($STATE_FILE)"
+      [ "$STATE_COVSTRICT" != true ] || cov_note=", coverage strict true"
+      echo "  choices: base branch ${STATE_BASE:-main}, cron '${STATE_CRON:-0 9 * * 1}', strict ${STATE_STRICT:-false}$cov_note${STATE_MARKET:+, marketplace $STATE_MARKET}${STATE_RTW:+, test workflow $STATE_RTW}${STATE_RPI:+, pr input $STATE_RPI}${STATE_RPR:+, pr runs $STATE_RPR} ($STATE_FILE)"
     fi
   fi
   # On a ledger host, a claims workflow without the ledger set beside
@@ -3385,7 +3407,8 @@ _STATUS_JSON_JQ='
                                                       marketplace_url: ($r[4] // "" | n),
                                                       resolve_test_workflow: ($r[5] // "" | n),
                                                       resolve_test_pr_input: ($r[6] // "" | n),
-                                                      resolve_pr_runs: ($r[7] // "" | n)}
+                                                      resolve_pr_runs: ($r[7] // "" | n),
+                                                      coverage_strict: ($r[8] == "true")}
     elif $r[0] == "ci.ledger_gap" then .tiers.ci.claims_without_ledger_helpers += [$r[1]]
     elif $r[0] == "ci.helpers" then .tiers.ci.helpers[$r[1]] = ($r[2] | tonumber)
     elif $r[0] == "ci.removable" then .tiers.ci.removable_vendored += [$r[1]]
@@ -3980,7 +4003,7 @@ esac
 DO_GIT=false DO_CLAUDE=false DO_CI=false DO_LEDGER=false DO_LEDGER_CLAUDE=false DO_SEARCH=false DO_SEARCH_GATE=false
 # --claude named itself (not through --all, which never reports a ledger set).
 CLAUDE_NAMED=false
-OPT_BASE="" OPT_CRON="" OPT_STRICT="" HELPERS=true FORCE=false TRANSIENT=false
+OPT_BASE="" OPT_CRON="" OPT_STRICT="" OPT_COVSTRICT="" HELPERS=true FORCE=false TRANSIENT=false
 # --marketplace-url: OPT_MARKET_SET=1 once given ("" then clears the record).
 OPT_MARKET="" OPT_MARKET_SET=0
 # --resolve-test-workflow: the same, OPT_RTW_SET=1 once given.
@@ -4006,7 +4029,7 @@ allowed() {
     upgrade:*) return 1 ;;
     *:--git | *:--claude | *:--ci | *:--all | *:--ledger | *:--ledger-claude | *:--search | *:--search-gate | *:--merge-driver-only) return 0 ;;
     status:--json | status:--check) return 0 ;;
-    install:--workflows | install:--base-branch | install:--cron | install:--ci-strict | install:--helpers | install:--force | install:--marketplace-url | install:--resolve-test-workflow | install:--resolve-test-pr-input | install:--resolve-pr-runs) return 0 ;;
+    install:--workflows | install:--base-branch | install:--cron | install:--ci-strict | install:--coverage-strict | install:--helpers | install:--force | install:--marketplace-url | install:--resolve-test-workflow | install:--resolve-test-pr-input | install:--resolve-pr-runs) return 0 ;;
     uninstall:--workflows | uninstall:--transient) return 0 ;;
   esac
   return 1
@@ -4021,7 +4044,7 @@ while [ $# -gt 0 ]; do
     *) value="" has_value=0 ;;
   esac
   case "$name" in
-    --git | --claude | --ci | --all | --ledger | --ledger-claude | --search | --search-gate | --merge-driver-only | --json | --workflows | --base-branch | --cron | --ci-strict | --helpers | --force | --transient | --marketplace-url | --resolve-test-workflow | --resolve-test-pr-input | --resolve-pr-runs | --to | --check) ;;
+    --git | --claude | --ci | --all | --ledger | --ledger-claude | --search | --search-gate | --merge-driver-only | --json | --workflows | --base-branch | --cron | --ci-strict | --coverage-strict | --helpers | --force | --transient | --marketplace-url | --resolve-test-workflow | --resolve-test-pr-input | --resolve-pr-runs | --to | --check) ;;
     *) usage_error "unknown option: $arg" ;;
   esac
   allowed "$name" || usage_error "$name does not apply to $COMMAND"
@@ -4040,7 +4063,7 @@ while [ $# -gt 0 ]; do
         shift
       fi
       ;;
-    --ci-strict) ;;
+    --ci-strict | --coverage-strict) ;;
     *) [ "$has_value" = 0 ] || usage_error "$name takes no value" ;;
   esac
   case "$name" in
@@ -4095,6 +4118,13 @@ while [ $# -gt 0 ]; do
         *) die "--ci-strict takes true or false (got: $value)" ;;
       esac
       ;;
+    --coverage-strict)
+      case "$has_value:$value" in
+        0:* | 1:true) OPT_COVSTRICT=true ;;
+        1:false) OPT_COVSTRICT=false ;;
+        *) usage_error "--coverage-strict takes true or false (got: $value)" ;;
+      esac
+      ;;
     --helpers)
       case "$value" in
         true | false) HELPERS="$value" ;;
@@ -4112,7 +4142,7 @@ while [ $# -gt 0 ]; do
     --transient) TRANSIENT=true ;;
   esac
   case "$name" in
-    --workflows | --base-branch | --cron | --ci-strict | --helpers | --force | --transient | --marketplace-url | --resolve-test-workflow | --resolve-test-pr-input | --resolve-pr-runs)
+    --workflows | --base-branch | --cron | --ci-strict | --coverage-strict | --helpers | --force | --transient | --marketplace-url | --resolve-test-workflow | --resolve-test-pr-input | --resolve-pr-runs)
       SEEN_CI_OPTS="${SEEN_CI_OPTS:+$SEEN_CI_OPTS }$name"
       ;;
   esac

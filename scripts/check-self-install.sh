@@ -51,6 +51,7 @@ companion() {
 base=$(esc "$(jq -r '.tiers.ci.base_branch' "$state")")
 cron=$(esc "$(jq -r '.tiers.ci.cron' "$state")")
 strict=$(jq -r 'if .tiers.ci.ci_strict == true then 1 else 0 end' "$state")
+covstrict=$(jq -r 'if .tiers.ci.coverage_strict == true then 1 else 0 end' "$state")
 # The test workflow doc-index-resolve dispatches (none: empty).
 rtw=$(esc "$(jq -r '.tiers.ci.resolve_test_workflow // empty' "$state")")
 rpi=$(esc "$(jq -r '.tiers.ci.resolve_test_pr_input // empty' "$state")")
@@ -83,6 +84,7 @@ for t in scripts/hooks/ci/*.yml; do
   pin=$(sed -n 's/^ *DOC_SUPERPOWERS_COMMIT: "\([0-9a-f]*\)".*/\1/p' "$f" | head -n 1)
   sed -e "s|__BASE_BRANCH__|$base|g" -e "s|__VERSION__|$version|g" \
     -e "s|__CRON_SCHEDULE__|$cron|g" -e "s|__CI_STRICT__|$strict|g" \
+    -e "s|__COVERAGE_STRICT__|$covstrict|g" \
     -e "s|__MARKETPLACE_URL__|$market|g" -e "s|__PLUGIN_COMMIT__|$pin|g" \
     -e "s|__RESOLVE_TEST_WORKFLOW__|$rtw|g" \
     -e "s|__RESOLVE_TEST_PR_INPUT__|$rpi|g" \

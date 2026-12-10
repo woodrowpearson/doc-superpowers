@@ -8,6 +8,8 @@
 # code no living doc lists and the docs the index lacks (all report only), and is updated — to "none" too — on every push. Under
 # DOC_SUPERPOWERS_STRICT=1 docs out of date fail the check. A check that
 # cannot run is never "0 stale": a ::warning::, or an ::error:: under STRICT.
+# Under DOC_SUPERPOWERS_COVERAGE_STRICT=1 (install --coverage-strict) uncovered
+# code, an unindexed doc or a coverage check that cannot run fail it too.
 
 name: Doc Freshness Check
 
@@ -21,6 +23,7 @@ concurrency:
 
 env:
   DOC_SUPERPOWERS_STRICT: "__CI_STRICT__"
+  DOC_SUPERPOWERS_COVERAGE_STRICT: "__COVERAGE_STRICT__"
 
 jobs:
   check-freshness:
