@@ -1,6 +1,6 @@
 # Amending ADRs and specs, and spec-first order — design
 
-**Status:** draft for the owner's approval (2026-12-09) · **Scope:** a standalone `amend` action and
+**Status:** approved 2026-12-09 (owner's answers to the four decisions below, all as recommended; the design's own calls accepted) · **Scope:** a standalone `amend` action and
 a `doc-tools.sh amend` verb that write the dated `AMENDED` block outside a plan, for specs and ADRs;
 a spec-first option in `spec-inject --phase=plan` with its check in `spec-verify`; their tests,
 references, help, SKILL.md, README and the CLAUDE.md counts · **Release:** in the doc-truth
@@ -217,7 +217,12 @@ Files, counts), `docs/workflows/doc-superpowers.md` if its action list names eve
   by a recorded text snapshot.
 - `--cite` and `--landed-by` are mutually exclusive.
 
-## Owner decisions (with the recommendation)
+## Owner decisions (answered 2026-12-09, not reopened)
+
+Answers: 1 — ADRs are amended for corrections that leave the decision standing; a reversed
+`## Decision` is a new superseding ADR. 2 — a small `doc-tools.sh amend` verb plus the skill flow.
+3 — opt-in `--spec-first`. 4 — `--cite` required, or `--landed-by`; the two are mutually exclusive.
+The recommendations and alternatives as they were put:
 
 1. **May ADRs be amended, or only superseded?** Recommended: amended, for a correction that leaves
    the decision standing (a fact, a consequence learned, a narrowed scope, a value that changed);
