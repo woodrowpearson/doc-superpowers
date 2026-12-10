@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+import doc_search  # noqa: F401  (first: it registers the stand-in for orjson that semble imports)
+
 if TYPE_CHECKING:
     from doc_search.transformer import TransformerSpec
 

@@ -74,7 +74,7 @@ As `git(1)` advises, do not run git, or this plugin, inside a `.git` that came f
 
 ## doc-search
 
-- Python dependencies are locked with hashes (`search/uv.lock`, always `--frozen`). `scripts/check-ci.sh dep-audit` checks every locked package against the advisory databases, and Dependabot watches the lock.
+- Python dependencies are locked with hashes (`search/uv.lock`, always `--frozen`). `scripts/check-ci.sh dep-audit` checks every locked package against the advisory databases, and Dependabot watches the lock. `orjson`, which semble imports, is left out of the lock: no release of it fixes PYSEC-2026-4403 to PYSEC-2026-4406, so the standard library's `json` answers in its place (`search/src/doc_search/_orjson.py`).
 - The opt-in transformer model is fetched from Hugging Face at a pinned revision, as an ONNX graph and a `tokenizer.json`. No pickle is loaded.
 
 ## Checks

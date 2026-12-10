@@ -47,7 +47,7 @@ doc-superpowers/
 │   │   ├── searcher.py fusion.py render.py  # the legs (docs, ident, code, cloud, cloud code) and file-keyed RRF with the per-kind floor, the code cloud leg's weighted RRF and the identifier-shaped skip; the markdown answer, its local-only label
 │   │   ├── tools.py      # fetch, related, status
 │   │   ├── server.py     # the MCP server (MCPServer, SDK v2): four tools over one Runtime (a view per session in a shared server); cli.py builds the same Runtime
-│   │   ├── entry.py shared.py daemon.py memrelief.py  # the console script; serve's stdlib proxy (key, socket, start protocol, crash replay); the shared server per repository; freed heap back to the OS
+│   │   ├── entry.py shared.py daemon.py memrelief.py _orjson.py  # the console script; serve's stdlib proxy (key, socket, start protocol, crash replay); the shared server per repository; freed heap back to the OS; the stdlib stand-in for orjson, which the lock leaves out
 │   │   ├── cli.py evaluate.py  # doc-search serve | init | index | query | status | eval | check | gate; known-answer evaluation
 │   │   ├── version.py    # the running plugin's version (package.json) and the launcher copy's stamp line, both compared with requires
 │   │   ├── check.py gate.py  # the readiness probe (`check`'s verdict) and the client hooks' entry (`gate session-start|prompt`), which keeps the verdict file `gate tool` reads
