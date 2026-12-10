@@ -1,11 +1,11 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2026-12-09T22:59:15Z",
+  "generated_at": "2026-12-10T07:30:30Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
-      "content_hash": "sha256:8638916674a924df619257ba160bb0ee109707d3453398e122e526c1c4d2259e",
+      "content_hash": "sha256:39bd36f334c8787f446144b95b22e5caf3d005b653307877807f97c807e282e0",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
@@ -14,23 +14,23 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "a85ef1259f98f3257f082497a7c619d7145013a6",
+      "code_commit": "110a8f195555fbe12a606470025af5a16d1f9d05",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T22:59:09Z",
+      "last_verified": "2026-12-10T07:30:30Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "783a2bec8e196487863d82df89646f5741a64bbc",
-        "scripts/": "f133e59174acef403b2e39f30ff9c296eea6520b",
+        "scripts/": "b8ff39398867f2edf3add87806e9f9ad8de40f6a",
         "references/": "d2eec6437ee7bf54739aeaff849427f80b4e4e38",
         "evals/": "dd9b4491d9e2c66f8c170ed20e749fe3d61d608f",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
-        "search/": "123bad795c15aefa305cf0823cdd72a555cbda0e"
+        "search/": "e532055bebe01e70836b0827102454341329d39f"
       }
     },
     "docs/codebase-guide.md": {
-      "content_hash": "sha256:941946f4288798a21b4f6a1860d424bd4f83dd3eff4967f64331a5aadc4b51c3",
+      "content_hash": "sha256:7d4cd88fb263b029ee2369ecb5525c3e05b2019515377d94750d148591406793",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
@@ -39,19 +39,19 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "a85ef1259f98f3257f082497a7c619d7145013a6",
+      "code_commit": "110a8f195555fbe12a606470025af5a16d1f9d05",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T22:59:09Z",
+      "last_verified": "2026-12-10T07:30:30Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "783a2bec8e196487863d82df89646f5741a64bbc",
-        "scripts/": "f133e59174acef403b2e39f30ff9c296eea6520b",
+        "scripts/": "b8ff39398867f2edf3add87806e9f9ad8de40f6a",
         "references/": "d2eec6437ee7bf54739aeaff849427f80b4e4e38",
         "evals/": "dd9b4491d9e2c66f8c170ed20e749fe3d61d608f",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
-        "search/": "123bad795c15aefa305cf0823cdd72a555cbda0e"
+        "search/": "e532055bebe01e70836b0827102454341329d39f"
       }
     },
     "docs/conventions.md": {
@@ -105,16 +105,27 @@
         "scripts/",
         "references/"
       ],
-      "code_commit": "a85ef1259f98f3257f082497a7c619d7145013a6",
+      "code_commit": "110a8f195555fbe12a606470025af5a16d1f9d05",
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T22:59:09Z",
+      "last_verified": "2026-12-10T07:30:30Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "783a2bec8e196487863d82df89646f5741a64bbc",
-        "scripts/": "f133e59174acef403b2e39f30ff9c296eea6520b",
+        "scripts/": "b8ff39398867f2edf3add87806e9f9ad8de40f6a",
         "references/": "d2eec6437ee7bf54739aeaff849427f80b4e4e38"
+      },
+      "attested": {
+        "reason": "dependency lock and diagram PNG changes only; neither doc names the moved versions",
+        "at": "2026-12-10T07:30:30Z",
+        "content_hash": "sha256:d4208807b09db6de0a8165bed3306440d77b335c033492e4fa1978bcc23b563c",
+        "refs": {
+          "scripts/": {
+            "from": "f133e59174acef403b2e39f30ff9c296eea6520b",
+            "to": "b8ff39398867f2edf3add87806e9f9ad8de40f6a"
+          }
+        }
       }
     },
     "docs/plans/2026-03-26-audit-report.md": {
@@ -784,15 +795,26 @@
         "scripts/search/"
       ],
       "code_oids": {
-        "search/": "123bad795c15aefa305cf0823cdd72a555cbda0e",
+        "search/": "e532055bebe01e70836b0827102454341329d39f",
         "scripts/search/": "bb2cd3170ef7105b86edd1cd0f41ad7a2183f672"
       },
-      "code_commit": "0cc384fc3a8276607d2c8c25f7dd589fb1cb5830",
+      "code_commit": "843cd5986f41e361653d8c6ce0f93e985eab588a",
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-09T13:19:40Z",
-      "implementation": []
+      "last_verified": "2026-12-10T07:30:30Z",
+      "implementation": [],
+      "attested": {
+        "reason": "dependency lock and diagram PNG changes only; neither doc names the moved versions",
+        "at": "2026-12-10T07:30:30Z",
+        "content_hash": "sha256:ce9e996fa3fbb4a255c773e2b9fc25ddfcab61742594f84d8395b3ad53433e25",
+        "refs": {
+          "search/": {
+            "from": "123bad795c15aefa305cf0823cdd72a555cbda0e",
+            "to": "e532055bebe01e70836b0827102454341329d39f"
+          }
+        }
+      }
     },
     "docs/superpowers/specs/2026-10-20-doc-search-local-transformer-design.md": {
       "content_hash": "sha256:60ee7dfe6cd767a8ffc4999813bdc9aadfec047bfa38e8f1abed48264d24df8f",
