@@ -8073,11 +8073,8 @@ NR <= at {
   next
 }
 {
-  if (need) {
-    if ($0 ~ /^[[:space:]]*$/) next
-    printf "%s", eol
-    need = 0
-  }
+  if (need && $0 !~ /^[[:space:]]*$/) printf "%s", eol
+  need = 0
   print $0
 }'
 
@@ -8103,7 +8100,8 @@ cmd_amend() {
     _usage_error amend "--cite and --landed-by are exclusive"
   fi
   _opt_seen cite || _opt_seen landed-by || _usage_error amend "one of --cite <record> or --landed-by <plan>:<task> is required"
-  heading="$_OPT_section"
+  heading="${_OPT_section%$'\r'}"
+  [ -n "$heading" ] || _usage_error amend "--section <heading line> is required"
   what="$_OPT_what"
   cite="${_OPT_cite:-}"
   landed="${_OPT_landed_by:-}"
@@ -8139,9 +8137,15 @@ cmd_amend() {
       [0-9][0-9][0-9][0-9]-0[1-9]-[0-3][0-9]|[0-9][0-9][0-9][0-9]-1[0-2]-[0-3][0-9]) ;;
       *) _usage_error amend "--date takes YYYY-MM-DD (got '$date_v')" ;;
     esac
-    case "${date_v:8:2}" in
-      00|3[2-9]) _usage_error amend "--date takes YYYY-MM-DD (got '$date_v')" ;;
+    local dy=$((10#${date_v:0:4})) dm=$((10#${date_v:5:2})) dd=$((10#${date_v:8:2})) dmax
+    case "$dm" in
+      1|3|5|7|8|10|12) dmax=31 ;;
+      4|6|9|11) dmax=30 ;;
+      *) if [ $((dy % 4)) -eq 0 ] && { [ $((dy % 100)) -ne 0 ] || [ $((dy % 400)) -eq 0 ]; }; then dmax=29; else dmax=28; fi ;;
     esac
+    if [ "$dd" -lt 1 ] || [ "$dd" -gt "$dmax" ]; then
+      _usage_error amend "--date is not a calendar day (got '$date_v')"
+    fi
   else
     date_v=$(date +%F)
   fi
@@ -8189,10 +8193,10 @@ cmd_amend() {
     [ -e "$plan" ] || { echo "amend: $doc: --landed-by plan '$plan' does not exist" >&2; exit 1; }
     cite_out="$plan:$task"
   else
-    case "$cite" in
-      [a-z]*://*) ;;
-      *) [ -e "$cite" ] || { echo "amend: $doc: --cite '$cite' does not exist" >&2; exit 1; } ;;
-    esac
+    local url_re='^[a-z][a-z0-9+.-]*://'
+    if ! [[ $cite =~ $url_re ]]; then
+      [ -e "$cite" ] || { echo "amend: $doc: --cite '$cite' does not exist" >&2; exit 1; }
+    fi
     cite_out="$cite"
   fi
 

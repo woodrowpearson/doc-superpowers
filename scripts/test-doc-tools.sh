@@ -11530,8 +11530,11 @@ test_amend_writes_block_at_section_end() {
   _am_run docs/specs/s.md --section '## Design' --what 'Sort by date' --cite docs/issues/i.md
   assert_eq "0" "$AM_RC" "exits 0"
   assert_eq "amended docs/specs/s.md § ## Design" "$AM_OUT" "says what it did"
-  printf '%b' "# S\n\n**Status**: Implemented\n\n## Intro\n\nintro text\n\n## Design\n\ndesign text\n\n### Detail\n\ndetail text\n\n> ⚠️ **AMENDED $today — Sort by date.** Recorded in ${bq}docs/issues/i.md${bq}.\n\n## Notes\n\nnotes\n" > exp.out
-  assert_exit_code 0 "the block is in place: one blank line on each side, subsection included" cmp -s exp.out docs/specs/s.md
+  printf '%b' "# S\n\n**Status**: Implemented\n\n## Intro\n\nintro text\n\n## Design\n\ndesign text\n\n### Detail\n\ndetail text\n\n> ⚠️ **AMENDED $today — Sort by date.** Recorded in ${bq}docs/issues/i.md${bq}.\n\n\n## Notes\n\nnotes\n" > exp.out
+  assert_exit_code 0 "the block is in place: one blank line before, the original two after, subsection included" cmp -s exp.out docs/specs/s.md
+  printf '%b' "$_AM_SPEC" > orig.out
+  sed '16,17d' docs/specs/s.md > stripped.out
+  assert_exit_code 0 "without the blank and the block line, the bytes are the original's" cmp -s orig.out stripped.out
   _am_run docs/specs/s.md --section '## Design' --what 'Link it' --cite https://example.com/pr/1
   assert_eq "0" "$AM_RC" "a URL citation is not checked for existence"
   assert_contains "$(cat docs/specs/s.md)" "Recorded in ${bq}https://example.com/pr/1${bq}." "and is cited"
@@ -11548,7 +11551,7 @@ test_amend_body_and_date() {
   _am_run docs/specs/s.md --section '## Design' --what 'Sort by date' --cite docs/issues/i.md \
     --body - --date 2026-01-02 <<<$'Line one\n\nLine three'
   assert_eq "0" "$AM_RC" "exits 0"
-  printf '%b' "# S\n\n**Status**: Implemented\n\n## Intro\n\nintro text\n\n## Design\n\ndesign text\n\n### Detail\n\ndetail text\n\n> ⚠️ **AMENDED 2026-01-02 — Sort by date.** Recorded in ${bq}docs/issues/i.md${bq}.\n> Line one\n>\n> Line three\n\n## Notes\n\nnotes\n" > exp.out
+  printf '%b' "# S\n\n**Status**: Implemented\n\n## Intro\n\nintro text\n\n## Design\n\ndesign text\n\n### Detail\n\ndetail text\n\n> ⚠️ **AMENDED 2026-01-02 — Sort by date.** Recorded in ${bq}docs/issues/i.md${bq}.\n> Line one\n>\n> Line three\n\n\n## Notes\n\nnotes\n" > exp.out
   assert_exit_code 0 "the body follows the first line, an empty line as '>'" cmp -s exp.out docs/specs/s.md
   teardown
 }
@@ -11762,6 +11765,49 @@ test_amend_crlf() {
   assert_eq "0" "$AM_RC" "exits 0"
   printf '%b' "# S\r\n\r\n**Status**: Implemented\r\n\r\n## Design\r\n\r\ntext\r\n\r\n> ⚠️ **AMENDED 2026-01-02 — w.** Recorded in ${bq}docs/issues/i.md${bq}.\r\n> one\r\n\r\n## Notes\r\n\r\nn\r\n" > exp.out
   assert_exit_code 0 "every inserted line ends in CRLF" cmp -s exp.out docs/specs/s.md
+  teardown
+}
+
+test_amend_keeps_bytes_around_the_block() {
+  echo "test: amend keeps every other byte: blank runs after the block, EOF blanks, a heading right after"
+  setup
+  local bq='`'
+  _ar_doc docs/issues/i.md "# I\n"
+  # a heading right after the last line: one separator is added
+  _ar_doc docs/specs/s.md "# S\n\n**Status**: Implemented\n\n## Design\n\ntext\n## Notes\n\nn\n"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2026-01-02
+  printf '%b' "# S\n\n**Status**: Implemented\n\n## Design\n\ntext\n\n> ⚠️ **AMENDED 2026-01-02 — w.** Recorded in ${bq}docs/issues/i.md${bq}.\n\n## Notes\n\nn\n" > exp.out
+  assert_exit_code 0 "a heading that followed directly is separated by one blank" cmp -s exp.out docs/specs/s.md
+  # trailing blank lines at EOF stay after the block
+  _ar_doc docs/specs/s.md "# S\n\n**Status**: Implemented\n\n## Design\n\ntext\n\n\n\n"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2026-01-02
+  printf '%b' "# S\n\n**Status**: Implemented\n\n## Design\n\ntext\n\n> ⚠️ **AMENDED 2026-01-02 — w.** Recorded in ${bq}docs/issues/i.md${bq}.\n\n\n\n" > exp.out
+  assert_exit_code 0 "blank lines at EOF are kept after the block" cmp -s exp.out docs/specs/s.md
+  # CRLF blank runs
+  _ar_doc docs/specs/s.md "# S\r\n\r\n**Status**: Implemented\r\n\r\n## Design\r\n\r\ntext\r\n\r\n\r\n## Notes\r\n"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2026-01-02
+  printf '%b' "# S\r\n\r\n**Status**: Implemented\r\n\r\n## Design\r\n\r\ntext\r\n\r\n> ⚠️ **AMENDED 2026-01-02 — w.** Recorded in ${bq}docs/issues/i.md${bq}.\r\n\r\n\r\n## Notes\r\n" > exp.out
+  assert_exit_code 0 "a CRLF blank run is kept as it was" cmp -s exp.out docs/specs/s.md
+  teardown
+}
+
+test_amend_url_test_and_date_and_section_cr() {
+  echo "test: amend takes a real URL scheme only, a pasted CR heading, and a calendar date"
+  setup
+  _ar_doc docs/issues/i.md "# I\n"
+  _ar_doc docs/specs/s.md "$_AM_SPEC"
+  _am_index "docs/specs/s.md::spec"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/x://y
+  assert_eq "1" "$AM_RC" "docs/x://y is a path, refused when missing"
+  _am_run docs/specs/s.md --section $'## Design\r' --what w --cite docs/issues/i.md
+  assert_eq "0" "$AM_RC" "a --section with a trailing CR matches"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2026-02-31
+  assert_eq "2" "$AM_RC" "2026-02-31 is refused"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2025-02-29
+  assert_eq "2" "$AM_RC" "29 Feb of a common year is refused"
+  _am_run docs/specs/s.md --section '## Design' --what w --cite docs/issues/i.md --date 2028-02-29
+  assert_eq "0" "$AM_RC" "29 Feb of a leap year is taken"
   teardown
 }
 
@@ -13535,6 +13581,8 @@ run_tests() {
   test_amend_fences
   test_amend_last_section_no_newline
   test_amend_crlf
+  test_amend_keeps_bytes_around_the_block
+  test_amend_url_test_and_date_and_section_cr
   test_archive_index_deprecated_is_status
   test_archive_superseded_by_alone_is_not_status
   test_archive_skips_archive_and_outside_docs
