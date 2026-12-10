@@ -2290,4 +2290,58 @@ _msg="leak-scan: this checkout's tracked files have no finding"
 [ "$_rc" = 0 ] || _msg="$_msg — $(tail -n 12 <<<"$_out" | tr '\n' ' ')"
 assert_eq "0" "$_rc" "$_msg"
 
+echo "--- amend and spec-first ---"
+# amend outside a plan (doc-tools.sh amend) and spec-inject --spec-first:
+# the references name the verb, its two citation forms, the injected Task N.0,
+# the end-of-chunk check and spec-verify's finding.
+test_amend_and_spec_first_references() {
+  local roles plan n1 post review dirp amd exits bad
+  roles=$(_section "$ACTIONS" '### Spec roles')
+  assert_contains "$roles" 'doc-tools.sh amend' "Spec roles: names doc-tools.sh amend"
+  assert_contains "$roles" '--landed-by' "Spec roles: names --landed-by (the in-plan form)"
+  assert_contains "$roles" 'Recorded in `<record>`' "Spec roles: names the Recorded in \`<record>\` form"
+  assert_line_matches "$roles" 'landed-check reads both forms' "Spec roles: the landed-check reads both forms"
+
+  plan=$(_section "$ACTIONS" '### Plan Phase')
+  assert_line_matches "$plan" '^- `--spec-first` — Optional.*opt-in' "Plan Phase: --spec-first is an optional, opt-in input"
+  assert_contains "$plan" "### Task N.0: Write this chunk's spec changes first" "Plan Phase: the Task N.0 heading"
+  assert_contains "$plan" '**Spec changes:**' "Plan Phase: Task N.0's Spec changes list"
+  assert_line_matches "$plan" '^2a\. \*\*Spec-first injection\*\*.*target or unsuffixed specs whose `code_refs` meet' \
+    "Plan Phase: Task N.0 only for target or unsuffixed specs whose code_refs meet the chunk's files"
+  assert_line_matches "$plan" '^2a\. \*\*Spec-first injection\*\*.*never.*`constraint`.*`amends`' \
+    "Plan Phase: Task N.0 never lists a constraint or amends spec"
+  assert_contains "$plan" '--landed-by {plan-path}:N.0' "Plan Phase: Task N.0 amends with --landed-by {plan-path}:N.0"
+  # Task N+1's template, from its heading to its Step 1: the spec-first check sits there.
+  n1=$(awk '/### Task N\+1: Update governing specs for this chunk/ { s = 1 } s && /\*\*Step 1: Update spec status/ { exit } s' <<<"$ACTIONS")
+  assert_contains "$n1" 'spec-first check' "Task N+1: the spec-first check comes before Step 1"
+  assert_contains "$n1" 'landed-check' "Task N+1: the spec-first check runs the landed-check for an approved spec"
+  assert_contains "$n1" 'git diff --quiet <merge-base> HEAD -- <spec>' "Task N+1: …and the base diff for an unapproved one"
+
+  post=$(_section "$ACTIONS" '### Post-Execute Mode')
+  assert_line_matches "$post" '^ *- \*\*FAIL:\*\*.*spec-first change not landed' "spec-verify post-execute: FAIL names spec-first change not landed"
+  review=$(_section "$ACTIONS" '### Review Mode')
+  assert_contains "$review" '**P1 Spec-first change not landed**' "spec-verify review: P1 Spec-first change not landed"
+
+  dirp=$(_section "$PROTOCOL" '## Direction protocol' | grep -F '**Amending outside a plan.**' || true)
+  assert_contains "$dirp" '`amend`' "Direction protocol: amend outside a plan"
+  assert_contains "$dirp" '`DOC-STALE`' "Direction protocol: amend's ruling is DOC-STALE"
+  assert_line_matches "$dirp" '`record`.*repository path.*URL is refused' "Direction protocol: the ruling's record is a repo path, a URL refused"
+
+  amd=$(_section "$DOCSPEC" '### Amending or superseding (ADRs and specs)')
+  assert_true "doc-spec.md has ### Amending or superseding (ADRs and specs)" test -n "$amd"
+  assert_line_matches "$amd" 'spec at `Approved`, `Implemented` or `Active`.*ADR at `Active` or `Accepted`' \
+    "doc-spec: approved text is a spec at Approved/Implemented/Active, an ADR at Active/Accepted"
+  assert_line_matches "$amd" '`## Decision`.*new ADR that supersedes' "doc-spec: a reversed ## Decision is a new superseding ADR"
+  assert_line_matches "$amd" 'not approved.*edit.*directly' "doc-spec: unapproved text is edited directly"
+
+  # Every exit code the references state for amend is 0, 1 or 2.
+  exits=$(printf '%s\n%s\n%s\n' "$ACTIONS" "$PROTOCOL" "$DOCSPEC" \
+    | grep -E 'doc-tools\.sh amend|`amend`' \
+    | grep -oE '[Ee]xits? [0-9]+|[0-9]+ (done|refused or failed|usage)' | grep -oE '[0-9]+' || true)
+  assert_true "the references state amend's exit codes" test -n "$exits"
+  bad=$(grep -vxE '[012]' <<<"$exits" || true)
+  assert_eq "" "$bad" "every amend exit code the references state is 0, 1 or 2"
+}
+test_amend_and_spec_first_references
+
 print_summary
