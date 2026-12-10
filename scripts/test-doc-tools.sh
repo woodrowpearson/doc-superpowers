@@ -235,7 +235,7 @@ test_tool_advice_names_versions_with_known_holes() {
 
   # A hook that discards stderr must not spend the day's advice.
   assert_contains "$(grep -F '"$DOC_TOOLS" claims "$@" </dev/null 2>/dev/null' "$SCRIPT_DIR/hooks/git/pre-push")" "DOC_SUPERPOWERS_NO_TOOL_ADVICE=1" "pre-push's silent claims call"
-  assert_contains "$(grep -F 'check-freshness --tree "$tree" --code-refs-from - 2>"$work/err.scoped"' "$SCRIPT_DIR/hooks/git/pre-commit")" "DOC_SUPERPOWERS_NO_TOOL_ADVICE=1" "pre-commit's captured freshness call"
+  assert_contains "$(grep -F 'check-freshness --no-commits-behind --tree "$tree" --code-refs-from - 2>"$work/err.scoped"' "$SCRIPT_DIR/hooks/git/pre-commit")" "DOC_SUPERPOWERS_NO_TOOL_ADVICE=1" "pre-commit's captured freshness call"
 
   # Once a day, and off when asked.
   local d second
@@ -464,6 +464,36 @@ test_check_freshness_commits_behind() {
   teardown
 }
 
+test_check_freshness_no_commits_behind() {
+  echo "test: check-freshness --no-commits-behind nulls commits_behind only"
+  setup
+  echo "docs/architecture.md:src/:architecture" | "$DOC_TOOLS" build-index
+  # A pre-v3 entry (no code_oids) with its own stale baseline.
+  mkdir -p lib && echo "l1" > lib/a.js && echo "# Legacy" > docs/legacy.md
+  git add -A && git commit -m "add lib" --quiet
+  echo "docs/legacy.md:lib/:architecture" | "$DOC_TOOLS" add-entry >/dev/null 2>&1
+  local idx
+  idx=$(jq '.docs["docs/legacy.md"] |= del(.code_oids)' docs/.doc-index.json)
+  echo "$idx" > docs/.doc-index.json
+  git add -A && git commit -m "index" --quiet
+  echo "v2" > src/index.js && echo "l2" > lib/a.js && git add -A && git commit -m "change 1" --quiet
+  echo "v3" > src/index.js && git add -A && git commit -m "change 2" --quiet
+  echo "v4" > src/index.js && git add -A && git commit -m "change 3" --quiet
+  local with without norm='del(.checked_at) | .docs |= map_values(del(.commits_behind))'
+  without=$("$DOC_TOOLS" check-freshness)
+  with=$("$DOC_TOOLS" check-freshness --no-commits-behind)
+  assert_json_field "$without" '.docs["docs/architecture.md"].commits_behind' "3" "counted without the flag"
+  assert_json_field "$with" '.docs["docs/architecture.md"].status' "stale" "v3 doc stale"
+  assert_json_field "$with" '.docs["docs/architecture.md"].commits_behind' "null" "v3 commits_behind null"
+  assert_json_field "$with" '.docs["docs/legacy.md"].status' "stale" "legacy doc stale"
+  assert_json_field "$with" '.docs["docs/legacy.md"].commits_behind' "null" "legacy commits_behind null"
+  assert_eq "$(echo "$without" | jq -S "$norm")" "$(echo "$with" | jq -S "$norm")" "everything else identical"
+  local rc=0
+  "$DOC_TOOLS" check-freshness --no-commits-behind=x >/dev/null 2>&1 || rc=$?
+  assert_eq "2" "$rc" "--no-commits-behind=x exits 2"
+  teardown
+}
+
 test_check_freshness_code_refs_filter() {
   echo "test: check-freshness --code-refs filters to matching docs"
   setup
@@ -563,6 +593,59 @@ test_check_freshness_code_refs_bidirectional_prefix() {
   output=$("$DOC_TOOLS" check-freshness --code-refs src/auth/)
   assert_json_field "$output" '.docs["docs/architecture.md"].status' "stale" "architecture.md is stale"
   teardown
+}
+
+# The scope test `hit` in _JQ_FRESH_EXTRACT was made cheaper (object lookups
+# per listed-path length instead of every ancestor of every ref). This is the
+# differential proof: OLD_HIT is the pre-change text, verbatim, with $M built
+# the old way; the new text is cut from doc-tools.sh itself (_JQ_SEGS's defs,
+# then the extract from its opening line to the `.docs` line), so the shipped program is what is compared. Every
+# ref is tested against every filter list of up to 2 paths from the set below
+# (and the empty list); a mismatch prints its ref, list, old and new values.
+test_check_freshness_scope_equivalence() {
+  echo "test: check-freshness: the --code-refs scope test equals the old one on every ref and filter list"
+  # shellcheck disable=SC2016  # jq program, not shell expansion
+  local OLD_HIT='
+  def segs: split("/") | map(select(. != "" and . != "."));
+  def normref: segs | if length == 0 then "." else join("/") end;
+  def dirs: segs | . as $p | [range(1; ($p | length) + 1) as $i | $p[0:$i] | join("/")];
+  (if $flt == null then null
+   else ($flt | split("\n")
+         | map(if endswith("\r") then .[:-1] else . end | select(. != "") | normref)) as $F
+     | { empty: ($F | length == 0),
+         root: any($F[]; . == "."),
+         exact: (reduce $F[] as $f ({}; .[$f] = true)),
+         under: (reduce ($F[] | select(. != ".") | dirs[]) as $d ({}; .[$d] = true)) }
+   end) as $M
+  | def hit: normref as $n
+      | $M.root or $n == "." or ($M.under[$n] // false)
+        or any(($n | dirs[]); $M.exact[.] // false);
+'
+  local new_hit
+  # The shared segment defs (_JQ_SEGS, its body), then the extract's own text
+  # from its opening line to the `.docs` line.
+  new_hit=$(sed -n "/^_JQ_SEGS='\$/,/^  def dirs:/p" "$SCRIPT_DIR/doc-tools.sh" | sed '1d;$s/'"'"'$//'
+    sed -n "/^_JQ_FRESH_EXTRACT=\"\\\$_JQ_SEGS\"'\$/,/^  \\.docs\$/p" "$SCRIPT_DIR/doc-tools.sh" | sed '1d;$d')
+  assert_contains "$new_hit" "def hit:" "the shipped scope test is cut from doc-tools.sh between its markers"
+  # shellcheck disable=SC2016  # jq program, not shell expansion
+  local prog='
+    def old_hits($flt; $refs): '"$OLD_HIT"' [$refs[] | hit];
+    def new_hits($flt; $refs): '"$new_hit"' [$refs[] | hit];
+    $paths as $P
+    | ([[]] + [$P[] | [.]] + [range(0; $P | length) as $i | range($i + 1; $P | length) as $j | [$P[$i], $P[$j]]]) as $lists
+    | $lists[] as $F
+    | ($F | join("\n")) as $flt
+    | [old_hits($flt; $refs), new_hits($flt; $refs)] as [$o, $w]
+    | range(0; $refs | length) as $k
+    | select($o[$k] != $w[$k])
+    | "ref=\($refs[$k] | tojson) list=\($F | tojson) old=\($o[$k]) new=\($w[$k])"'
+  local refs paths out rc=0
+  refs='["src/a.js","src","src/","./src/a.js","src//a.js",".","./","src/m1","src/m10/x","a","ab/c","x/./y","deep/er/path/file","dö/ç.txt","x/.","/src","a//"]'
+  paths='["src/a.js","src","src/m1/",".","./src//m1","ab","deep/er","zz","dö"]'
+  out=$(jq -nr --argjson refs "$refs" --argjson paths "$paths" "$prog" 2>&1) || rc=$?
+  assert_eq "0" "$rc" "the differential program runs"
+  [ -z "$out" ] || printf '%s\n' "$out" | head -40
+  assert_eq "" "$out" "no ref and filter list where the old and the new scope test differ"
 }
 
 test_check_freshness_untracked_docs() {
@@ -13846,8 +13929,10 @@ run_tests() {
   test_check_freshness_missing_doc
   test_check_freshness_deprecated_preserved
   test_check_freshness_commits_behind
+  test_check_freshness_no_commits_behind
   test_check_freshness_code_refs_filter
   test_check_freshness_code_refs_bidirectional_prefix
+  test_check_freshness_scope_equivalence
   test_check_freshness_untracked_docs
   test_check_freshness_scales_to_large_index
   test_update_index_refreshes_entry

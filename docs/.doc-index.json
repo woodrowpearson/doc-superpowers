@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2026-12-10T19:33:51Z",
+  "generated_at": "2026-12-10T23:09:12Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
@@ -14,23 +14,34 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "563f8edf4a47c839966fd31e5367f8729177ef73",
+      "code_commit": "42a70b2ec693ff3de2c298c28d2cf7380c024bb9",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:33:50Z",
+      "last_verified": "2026-12-10T23:09:12Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "a0df4b7afc8d75fe6a8d0f708e89f6a83d2d1db6",
-        "references/": "ab8fc5fa2787e5922449ef849b6fb7fa82329b3f",
+        "scripts/": "01841a8a68368ae812956c209e11c7a5ff792040",
+        "references/": "cb38c070fc746797e96c5a40049bd7355b459cb3",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "e532055bebe01e70836b0827102454341329d39f"
+      },
+      "attested": {
+        "reason": "since the last stamp only one assertion's search text in test-doc-tools.sh changed, and none of these docs describes it",
+        "at": "2026-12-10T23:09:12Z",
+        "content_hash": "sha256:b8bf616e7dcf3f14a1a0df4489f11e118af7c9387e6824c782aa4aa1d20d5d14",
+        "refs": {
+          "scripts/": {
+            "from": "13a7537683cf8f78ec85f1866ef20cba78f062da",
+            "to": "01841a8a68368ae812956c209e11c7a5ff792040"
+          }
+        }
       }
     },
     "docs/codebase-guide.md": {
-      "content_hash": "sha256:662885d49ecc7ce59cf047c23f2a848dcfb308f90fdbcd94a61e44d66ea93087",
+      "content_hash": "sha256:88b47e36414a0adac445ec048e8ae431a3ba208310044828a33bb23964bf81df",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
@@ -39,19 +50,30 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "563f8edf4a47c839966fd31e5367f8729177ef73",
+      "code_commit": "42a70b2ec693ff3de2c298c28d2cf7380c024bb9",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:33:50Z",
+      "last_verified": "2026-12-10T23:09:12Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "a0df4b7afc8d75fe6a8d0f708e89f6a83d2d1db6",
-        "references/": "ab8fc5fa2787e5922449ef849b6fb7fa82329b3f",
+        "scripts/": "01841a8a68368ae812956c209e11c7a5ff792040",
+        "references/": "cb38c070fc746797e96c5a40049bd7355b459cb3",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "e532055bebe01e70836b0827102454341329d39f"
+      },
+      "attested": {
+        "reason": "since the last stamp only one assertion's search text in test-doc-tools.sh changed, and none of these docs describes it",
+        "at": "2026-12-10T23:09:12Z",
+        "content_hash": "sha256:88b47e36414a0adac445ec048e8ae431a3ba208310044828a33bb23964bf81df",
+        "refs": {
+          "scripts/": {
+            "from": "13a7537683cf8f78ec85f1866ef20cba78f062da",
+            "to": "01841a8a68368ae812956c209e11c7a5ff792040"
+          }
+        }
       }
     },
     "docs/conventions.md": {
@@ -63,18 +85,37 @@
         "scripts/doc-tools.sh",
         "scripts/hooks"
       ],
-      "code_commit": "563f8edf4a47c839966fd31e5367f8729177ef73",
+      "code_commit": "93aaab7ed50ab01c3514165ec36cbd7cc43e64de",
       "doc_type": "conventions",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:33:50Z",
+      "last_verified": "2026-12-10T20:48:12Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "references/doc-spec.md": "104475b368a4fa1636290ee800f53a01a543e6c4",
+        "references/doc-spec.md": "e45ce21276895fa49404283ea308652a433e4df2",
         "references/spec-lifecycle-actions.md": "14a4c3f7a910583b398c24b772609129e756ff47",
-        "scripts/doc-tools.sh": "9d8d7d3e6463669e0ed292fa276e91ff7d085a08",
-        "scripts/hooks": "76583fdb489282666a6efcf7150e7c93bdd48605"
+        "scripts/doc-tools.sh": "100a36979965110223f2b838faed18e7e23264e9",
+        "scripts/hooks": "4299b7015ecb4f0517a9f653bd1f408c85b0ffdb"
+      },
+      "attested": {
+        "reason": "read against the hook-cost change: no claim about check-freshness options, the hooks' cost or commits_behind in the hooks changed",
+        "at": "2026-12-10T20:48:12Z",
+        "content_hash": "sha256:1a7b5cc667cf7bd4545ca0e68e8b164b208283475a519e47b9f205635db6e984",
+        "refs": {
+          "references/doc-spec.md": {
+            "from": "104475b368a4fa1636290ee800f53a01a543e6c4",
+            "to": "e45ce21276895fa49404283ea308652a433e4df2"
+          },
+          "scripts/doc-tools.sh": {
+            "from": "9d8d7d3e6463669e0ed292fa276e91ff7d085a08",
+            "to": "100a36979965110223f2b838faed18e7e23264e9"
+          },
+          "scripts/hooks": {
+            "from": "76583fdb489282666a6efcf7150e7c93bdd48605",
+            "to": "4299b7015ecb4f0517a9f653bd1f408c85b0ffdb"
+          }
+        }
       }
     },
     "docs/guides/getting-started.md": {
@@ -85,36 +126,58 @@
         "scripts/hooks/install.sh",
         "scripts/doc-tools.sh"
       ],
-      "code_commit": "563f8edf4a47c839966fd31e5367f8729177ef73",
+      "code_commit": "bafa96e44518e83adf0d24db421b2f662f45fbfe",
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:33:50Z",
+      "last_verified": "2026-12-10T20:48:12Z",
       "implementation": [],
       "code_oids": {
         "README.md": "229f64c779d72cae9734d84169d6041b22ab3f6c",
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
         "scripts/hooks/install.sh": "e5acb1ad657e95782c5220d84cf75c4e74484c31",
-        "scripts/doc-tools.sh": "9d8d7d3e6463669e0ed292fa276e91ff7d085a08"
+        "scripts/doc-tools.sh": "100a36979965110223f2b838faed18e7e23264e9"
+      },
+      "attested": {
+        "reason": "read against the hook-cost change: no claim about check-freshness options, the hooks' cost or commits_behind in the hooks changed",
+        "at": "2026-12-10T20:48:12Z",
+        "content_hash": "sha256:ec76a26ec97cc689f9ee1015dac7453c97f03f16f5655696b335d3b36221ff0d",
+        "refs": {
+          "scripts/doc-tools.sh": {
+            "from": "9d8d7d3e6463669e0ed292fa276e91ff7d085a08",
+            "to": "100a36979965110223f2b838faed18e7e23264e9"
+          }
+        }
       }
     },
     "docs/workflows/doc-superpowers.md": {
-      "content_hash": "sha256:a41b1aef050ed5135f50a0f7edc6117eecdaafd6d01c3b7c22034ff9a2c3c857",
+      "content_hash": "sha256:3867cfb86a90115f52c24a488680772f63d0fa55a90fac348c0fde0f689f8771",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
         "references/"
       ],
-      "code_commit": "563f8edf4a47c839966fd31e5367f8729177ef73",
+      "code_commit": "42a70b2ec693ff3de2c298c28d2cf7380c024bb9",
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:33:50Z",
+      "last_verified": "2026-12-10T23:09:12Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "a0df4b7afc8d75fe6a8d0f708e89f6a83d2d1db6",
-        "references/": "ab8fc5fa2787e5922449ef849b6fb7fa82329b3f"
+        "scripts/": "01841a8a68368ae812956c209e11c7a5ff792040",
+        "references/": "cb38c070fc746797e96c5a40049bd7355b459cb3"
+      },
+      "attested": {
+        "reason": "since the last stamp only one assertion's search text in test-doc-tools.sh changed, and none of these docs describes it",
+        "at": "2026-12-10T23:09:12Z",
+        "content_hash": "sha256:3867cfb86a90115f52c24a488680772f63d0fa55a90fac348c0fde0f689f8771",
+        "refs": {
+          "scripts/": {
+            "from": "13a7537683cf8f78ec85f1866ef20cba78f062da",
+            "to": "01841a8a68368ae812956c209e11c7a5ff792040"
+          }
+        }
       }
     },
     "docs/plans/2026-03-26-audit-report.md": {

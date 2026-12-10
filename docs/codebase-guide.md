@@ -72,6 +72,7 @@ doc-superpowers/
 │   ├── adapters/         # Reference ledger adapters (doc-superpowers:<name>): ledger-pr-gh.sh (pr list), ledger-items-gh.sh (GitHub issues as items), both via gh
 │   ├── test-ledger.sh    # Test suite for the `ledger` verb group: every verb, the inert contract, keys racing a local bare remote, in-flight fixtures, fake gh, hook modes, a 300-item smoke
 │   ├── bench-ledger.sh   # The ledger's full performance check on a synthetic corpus (bench-ledger.sh 3000); not in CI
+│   ├── bench-hooks.sh    # The freshness hooks' performance check on a synthetic large index (bench-hooks.sh 3000); not in CI
 │   ├── check-ci.sh       # Maintainer: runs locally exactly what tests.yml runs (tests.yml calls it per check); --fast, --bash PATH, <check>
 │   ├── check-self-install.sh # Maintainer: the self-installed CI tier and the .gitattributes block match what the installer writes
 │   ├── install-maintainer-hooks.sh # Maintainer: install | uninstall | status of the opt-in pre-push hook (check-ci.sh --fast)

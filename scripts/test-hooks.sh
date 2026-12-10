@@ -1790,6 +1790,122 @@ assert_bounded() {
   done
 }
 
+# hooked_fixture whose doc-tools.sh (ARGV_DT) logs one line per check-freshness
+# call to ARGV_LOG and prints a report with one stale doc, 3 commits behind.
+argv_stub_fixture() {
+  hooked_fixture
+  local d
+  d=$(harness_mktemp_d argv)
+  ARGV_LOG="$d/argv.log"
+  : > "$ARGV_LOG"
+  cat > "$d/doc-tools.sh" <<STUB
+#!/bin/sh
+[ "\$1" = check-freshness ] && echo "\$*" >> "$ARGV_LOG"
+cat >/dev/null
+printf '%s\n' '{"docs":{"docs/architecture.md":{"status":"stale","reason":"code changed","code_refs_changed":["src/index.js"],"commits_behind":3}}}'
+STUB
+  chmod +x "$d/doc-tools.sh"
+  ARGV_DT="$d/doc-tools.sh"
+}
+
+# The index with a second entry, docs/extra.md, citing <refs-json>, staged.
+stage_added_entry() {
+  jq --argjson r "$1" '.docs["docs/extra.md"] = (.docs["docs/architecture.md"] | .code_refs = $r)' \
+    docs/.doc-index.json > docs/.doc-index.new && mv docs/.doc-index.new docs/.doc-index.json
+  git add docs/.doc-index.json
+}
+
+_argv_calls_all_flagged() {
+  local n bad
+  n=$(grep -c '^check-freshness' "$ARGV_LOG" || true)
+  bad=$(grep '^check-freshness' "$ARGV_LOG" | grep -vc -e ' --no-commits-behind$' -e ' --no-commits-behind ' || true)
+  [ "$n" -gt 0 ] && [ "$bad" -eq 0 ]
+}
+
+test_hooks_pass_no_commits_behind() {
+  echo "test: every hook's check-freshness call passes --no-commits-behind (pre-commit's scoped, wide-with-refs and wide-unscoped calls too)"
+  argv_stub_fixture
+  local h before refs
+  # git tier: pre-commit, scoped and then with an added entry (wide).
+  for refs in '' '["src/"]' '[]'; do
+    : > "$ARGV_LOG"
+    echo "changed $refs" > src/index.js
+    git add src/index.js
+    [ -z "$refs" ] || stage_added_entry "$refs"
+    run_hooked DOC_TOOLS="$ARGV_DT" -- "$BASH_BIN" "$HOOKS_DIR/git/pre-commit"
+    before=$(grep -c '^check-freshness' "$ARGV_LOG" || true)
+    assert_true "pre-commit [$refs]: logged check-freshness calls ($before)" test "$before" -ge "$([ -z "$refs" ] && echo 1 || echo 2)"
+    assert_true "pre-commit [$refs]: every call has --no-commits-behind" _argv_calls_all_flagged
+    git reset -q --hard HEAD
+  done
+  : > "$ARGV_LOG"
+  echo "msg" > "$ARGV_LOG.msg"
+  echo "changed pcm" > src/index.js
+  git add src/index.js
+  run_hooked DOC_TOOLS="$ARGV_DT" -- "$BASH_BIN" "$HOOKS_DIR/git/prepare-commit-msg" "$ARGV_LOG.msg"
+  assert_true "prepare-commit-msg: every call has --no-commits-behind" _argv_calls_all_flagged
+  git reset -q --hard HEAD
+  : > "$ARGV_LOG"
+  echo "changed pm" > src/index.js
+  git commit -qam "code" --no-verify
+  run_hooked DOC_TOOLS="$ARGV_DT" -- "$BASH_BIN" "$HOOKS_DIR/git/post-merge"
+  assert_true "post-merge: every call has --no-commits-behind" _argv_calls_all_flagged
+  : > "$ARGV_LOG"
+  run_hooked DOC_TOOLS="$ARGV_DT" -- "$BASH_BIN" "$HOOKS_DIR/git/post-checkout" "$(git rev-parse HEAD~1)" "$(git rev-parse HEAD)" 1
+  assert_true "post-checkout: every call has --no-commits-behind" _argv_calls_all_flagged
+  # Claude tier.
+  : > "$ARGV_LOG"
+  run_claude_hook PostToolUse post-commit-sync "$(posttool_json 'git commit -am code')" DOC_TOOLS="$ARGV_DT"
+  assert_true "post-commit-sync: every call has --no-commits-behind" _argv_calls_all_flagged
+  : > "$ARGV_LOG"
+  echo "changed ss" > src/index.js
+  run_claude_hook Stop session-summary "$STOP_JSON" DOC_TOOLS="$ARGV_DT"
+  assert_true "session-summary: every call has --no-commits-behind" _argv_calls_all_flagged
+  git checkout -q -- src/index.js
+  for refs in '' '["src/"]' '[]'; do
+    : > "$ARGV_LOG"
+    stage_stale_change "g$refs"
+    [ -z "$refs" ] || stage_added_entry "$refs"
+    run_claude_hook PreToolUse pre-commit-gate "$(pretool_json 'git commit -m x')" DOC_TOOLS="$ARGV_DT"
+    before=$(grep -c '^check-freshness' "$ARGV_LOG" || true)
+    assert_true "pre-commit-gate [$refs]: logged check-freshness calls ($before)" test "$before" -ge "$([ -z "$refs" ] && echo 1 || echo 2)"
+    assert_true "pre-commit-gate [$refs]: every call has --no-commits-behind" _argv_calls_all_flagged
+    git reset -q --hard HEAD
+  done
+  teardown
+}
+
+test_pre_commit_no_behind_suffix() {
+  echo "test: pre-commit and the pre-commit gate name a stale doc without a '(N commits behind)' suffix"
+  argv_stub_fixture
+  stage_stale_change
+  run_hooked DOC_TOOLS="$ARGV_DT" -- "$BASH_BIN" "$HOOKS_DIR/git/pre-commit"
+  assert_contains "$RUN_OUT$RUN_ERR" "docs/architecture.md" "pre-commit: names the doc"
+  assert_not_contains "$RUN_OUT$RUN_ERR" "commits behind" "pre-commit: no commits-behind suffix"
+  run_claude_hook PreToolUse pre-commit-gate "$(pretool_json 'git commit -m x')" DOC_TOOLS="$ARGV_DT"
+  assert_contains "$RUN_OUT" "docs/architecture.md" "pre-commit-gate: names the doc"
+  assert_not_contains "$RUN_OUT" "commits behind" "pre-commit-gate: no commits-behind suffix"
+  teardown
+}
+
+# The hooks' budgets on a small synthetic index, ×3 (bench-hooks.sh's smoke;
+# the full check is bench-hooks.sh 3000, by hand).
+test_hooks_bench_smoke() {
+  echo "test: scripts/bench-hooks.sh at 300 docs — every hook's budget ×3 (CI smoke)"
+  local out rc=0 bench="$SCRIPT_DIR/bench-hooks.sh" row
+  out=$("$BASH_BIN" "$bench" 300 --history-commits 200 --scale 3 2>&1) || rc=$?
+  assert_eq "0" "$rc" "bench-hooks.sh 300 --scale 3 exits 0"
+  assert_contains "$out" "bench-hooks: ok" "…and says ok"
+  for row in "pre-commit (100 staged)" "prepare-commit-msg" "pre-commit-gate" "post-commit-sync" \
+      "post-checkout" "post-merge" "session-summary" "counting commits_behind" "--no-commits-behind, unscoped"; do
+    assert_contains "$out" "$row" "a row for '$row'"
+  done
+  assert_not_contains "$out" "stale doc(s)" "no hook output leaks into the rows"
+  if [ "$rc" != 0 ]; then printf '%s\n' "$out" | sed 's/^/    | /'; fi
+  "$BASH_BIN" "$bench" >/dev/null 2>&1 && rc=0 || rc=$?
+  assert_eq "3" "$rc" "no N: usage (3)"
+}
+
 HOOK_FULL_LIST_CMD="doc-tools.sh check-freshness"
 
 test_claude_hooks_bound_a_huge_report() {
@@ -2046,6 +2162,9 @@ test_claude_hooks_share_one_library() {
 echo ""
 echo "=== Claude Code hooks: bounded output, time budget, shared library ==="
 test_claude_hooks_bound_a_huge_report
+test_hooks_pass_no_commits_behind
+test_pre_commit_no_behind_suffix
+test_hooks_bench_smoke
 test_claude_gate_strict_bounded_with_long_advice
 test_claude_hooks_cap_lists_with_real_doc_tools
 test_claude_gate_and_sync_budget
@@ -9643,7 +9762,7 @@ test_git_pre_commit_scopes_added_entries() {
   run_hooked DOC_TOOLS="$wrap" -- git commit -qm added
   assert_eq "0" "$RUN_RC" "committed"
   assert_eq "2" "$(grep -c '^check-freshness' "$log")" "two checks: the staged paths, then the added entry"
-  assert_eq "0" "$(grep -cx 'check-freshness --tree [0-9a-f]*' "$log")" "…neither unscoped"
+  assert_eq "0" "$(grep -cx 'check-freshness --no-commits-behind --tree [0-9a-f]*' "$log")" "…neither unscoped"
   # An added entry without a code ref: no filter keeps it, so unscoped.
   : > "$log"
   echo "# Bare" > docs/bare.md
@@ -9651,7 +9770,7 @@ test_git_pre_commit_scopes_added_entries() {
   jq '.docs["docs/bare.md"].code_refs = []' docs/.doc-index.json > docs/idx.tmp && mv docs/idx.tmp docs/.doc-index.json
   git add docs/.doc-index.json
   run_hooked DOC_TOOLS="$wrap" DOC_SUPERPOWERS_STRICT=1 -- git commit -qm bare
-  assert_eq "1" "$(grep -cx 'check-freshness --tree [0-9a-f]*' "$log")" "an added entry with no code ref: the unscoped check"
+  assert_eq "1" "$(grep -cx 'check-freshness --no-commits-behind --tree [0-9a-f]*' "$log")" "an added entry with no code ref: the unscoped check"
   assert_contains "$RUN_OUT$RUN_ERR" "docs/bare.md" "…which judges it (not in this commit)"
   teardown
 }

@@ -144,7 +144,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/doc-sp-post-merge.XXXXXX") || _fail "mktemp fa
 trap 'rm -rf "$work"' EXIT
 
 # shellcheck disable=SC2329  # run by _bounded
-_check() { printf '%s\n' "$changed" | "$DOC_TOOLS" check-freshness --code-refs-from -; }
+_check() { printf '%s\n' "$changed" | "$DOC_TOOLS" check-freshness --no-commits-behind --code-refs-from -; }
 rc=0
 _bounded _check || rc=$?
 if [[ "$rc" == 124 ]]; then

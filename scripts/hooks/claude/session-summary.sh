@@ -98,7 +98,7 @@ _check() {
   local tree
   GIT_INDEX_FILE="$idx" git add -A >/dev/null 2>&1 || { echo "ERROR: cannot stage the working tree into a private index" >&2; return 1; }
   tree=$(GIT_INDEX_FILE="$idx" git write-tree) || return 1
-  printf '%s\n' "$changed" | "$DOC_TOOLS" check-freshness --tree "$tree" --code-refs-from -
+  printf '%s\n' "$changed" | "$DOC_TOOLS" check-freshness --no-commits-behind --tree "$tree" --code-refs-from -
 }
 
 # _check under the watchdog (hook-lib.sh: _bounded); 124 when it ran out of time.
