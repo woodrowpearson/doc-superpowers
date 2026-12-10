@@ -4,8 +4,8 @@
 #
 # Checks the indexed docs whose code this PR changes, and the indexed docs it
 # deletes. One PR comment (found again by its hidden marker) lists the stale
-# and missing ones, and the attested and unexplained stamps the PR brings
-# (report only), and is updated — to "none" too — on every push. Under
+# and missing ones, the attested and unexplained stamps the PR brings, and the
+# code no living doc lists and the docs the index lacks (all report only), and is updated — to "none" too — on every push. Under
 # DOC_SUPERPOWERS_STRICT=1 docs out of date fail the check. A check that
 # cannot run is never "0 stale": a ::warning::, or an ::error:: under STRICT.
 
@@ -62,6 +62,7 @@ jobs:
             const bot = 'github-actions[bot]';
             let count = 0;
             let stamps = 0;
+            let cover = 0;
             let lines;
             // Reasons and refs are untrusted text: each goes in an inline code
             // span, one line, its backticks replaced, never in a table cell,
@@ -97,6 +98,25 @@ jobs:
                 stampLines.push('', `Attested stamps: could not run: ${code(report.attested_error)}`);
               }
               stamps = attested.length + unexplained.length + (typeof report.attested_error === 'string' ? 1 : 0);
+              const uncovered = Array.isArray(report.uncovered) ? report.uncovered : [];
+              const unindexed = Array.isArray(report.unindexed) ? report.unindexed : [];
+              const coverLines = [];
+              if (uncovered.length > 0) {
+                coverLines.push('', `### Uncovered code in this change (${uncovered.length})`, '',
+                  'Changed code that no living doc lists.', '',
+                  ...uncovered.slice(0, 50).map((p) => `- ${code(p)}`),
+                  ...(uncovered.length > 50 ? [`- …and ${uncovered.length - 50} more: see the job log.`] : []));
+              }
+              if (unindexed.length > 0) {
+                coverLines.push('', `### New docs not in the index (${unindexed.length})`, '',
+                  'Docs the index does not hold: add them with `doc-tools.sh add-entry`.', '',
+                  ...unindexed.slice(0, 50).map((p) => `- ${code(p)}`),
+                  ...(unindexed.length > 50 ? [`- …and ${unindexed.length - 50} more: see the job log.`] : []));
+              }
+              if (typeof report.coverage_error === 'string') {
+                coverLines.push('', `Coverage: could not run: ${code(report.coverage_error)}`);
+              }
+              cover = uncovered.length + unindexed.length + (typeof report.coverage_error === 'string' ? 1 : 0);
               if (count === 0) {
                 lines = ['No stale or missing docs for the code this PR changes.'];
               } else {
@@ -115,7 +135,7 @@ jobs:
                   'Run `/doc-superpowers update` to refresh these docs.',
                 ];
               }
-              lines.push(...stampLines);
+              lines.push(...stampLines, ...coverLines);
             } else {
               lines = ['The freshness check could not run, so no doc here is known to be current. See the job log.'];
             }
@@ -131,6 +151,6 @@ jobs:
               && ((c.body || '').includes(marker) || (c.body || '').startsWith('## Doc Freshness Report')));
             if (existing) {
               await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
-            } else if (count > 0 || stamps > 0 || process.env.STATUS !== 'ok') {
+            } else if (count > 0 || stamps > 0 || cover > 0 || process.env.STATUS !== 'ok') {
               await github.rest.issues.createComment({ owner, repo, issue_number, body });
             }
