@@ -29,6 +29,11 @@
 ### P3 Style
 ...
 
+### Coverage
+- Uncovered code, by top directory: {`<dir>`: N paths — each path as a code span; candidates for a doc's `code_refs` or `docs/coverage/config.json`'s `exclude` | none}
+- Unindexed docs: {each doc with its `add-entry` line (`<doc>::plan` for a record) | none}
+- {"could not run: <its one line>" when the verb exits non-zero, never "covered"}
+
 ### CLAUDE.md Status
 - [ ] Directory Structure: {current | stale — list discrepancies}
 - [ ] Key Files: {current | stale — list discrepancies}
