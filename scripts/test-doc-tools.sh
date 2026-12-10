@@ -464,6 +464,36 @@ test_check_freshness_commits_behind() {
   teardown
 }
 
+test_check_freshness_no_commits_behind() {
+  echo "test: check-freshness --no-commits-behind nulls commits_behind only"
+  setup
+  echo "docs/architecture.md:src/:architecture" | "$DOC_TOOLS" build-index
+  # A pre-v3 entry (no code_oids) with its own stale baseline.
+  mkdir -p lib && echo "l1" > lib/a.js && echo "# Legacy" > docs/legacy.md
+  git add -A && git commit -m "add lib" --quiet
+  echo "docs/legacy.md:lib/:architecture" | "$DOC_TOOLS" add-entry >/dev/null 2>&1
+  local idx
+  idx=$(jq '.docs["docs/legacy.md"] |= del(.code_oids)' docs/.doc-index.json)
+  echo "$idx" > docs/.doc-index.json
+  git add -A && git commit -m "index" --quiet
+  echo "v2" > src/index.js && echo "l2" > lib/a.js && git add -A && git commit -m "change 1" --quiet
+  echo "v3" > src/index.js && git add -A && git commit -m "change 2" --quiet
+  echo "v4" > src/index.js && git add -A && git commit -m "change 3" --quiet
+  local with without norm='del(.checked_at) | .docs |= map_values(del(.commits_behind))'
+  without=$("$DOC_TOOLS" check-freshness)
+  with=$("$DOC_TOOLS" check-freshness --no-commits-behind)
+  assert_json_field "$without" '.docs["docs/architecture.md"].commits_behind' "3" "counted without the flag"
+  assert_json_field "$with" '.docs["docs/architecture.md"].status' "stale" "v3 doc stale"
+  assert_json_field "$with" '.docs["docs/architecture.md"].commits_behind' "null" "v3 commits_behind null"
+  assert_json_field "$with" '.docs["docs/legacy.md"].status' "stale" "legacy doc stale"
+  assert_json_field "$with" '.docs["docs/legacy.md"].commits_behind' "null" "legacy commits_behind null"
+  assert_eq "$(echo "$without" | jq -S "$norm")" "$(echo "$with" | jq -S "$norm")" "everything else identical"
+  local rc=0
+  "$DOC_TOOLS" check-freshness --no-commits-behind=x >/dev/null 2>&1 || rc=$?
+  assert_eq "2" "$rc" "--no-commits-behind=x exits 2"
+  teardown
+}
+
 test_check_freshness_code_refs_filter() {
   echo "test: check-freshness --code-refs filters to matching docs"
   setup
@@ -13846,6 +13876,7 @@ run_tests() {
   test_check_freshness_missing_doc
   test_check_freshness_deprecated_preserved
   test_check_freshness_commits_behind
+  test_check_freshness_no_commits_behind
   test_check_freshness_code_refs_filter
   test_check_freshness_code_refs_bidirectional_prefix
   test_check_freshness_untracked_docs
