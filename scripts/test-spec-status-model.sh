@@ -2295,7 +2295,7 @@ echo "--- amend and spec-first ---"
 # the references name the verb, its two citation forms, the injected Task N.0,
 # the end-of-chunk check and spec-verify's finding.
 test_amend_and_spec_first_references() {
-  local roles plan n1 post review dirp amd exits bad
+  local roles plan n1 n1t post review dirp amd exits bad
   roles=$(_section "$ACTIONS" '### Spec roles')
   assert_contains "$roles" 'doc-tools.sh amend' "Spec roles: names doc-tools.sh amend"
   assert_contains "$roles" '--landed-by' "Spec roles: names --landed-by (the in-plan form)"
@@ -2320,14 +2320,17 @@ test_amend_and_spec_first_references() {
   assert_contains "$n1" 'git diff --quiet <merge-base> HEAD -- <spec>' "Task N+1: …and the base diff for an unapproved one"
   assert_contains "$n1" 'status at plan time that `Task N.0` recorded' "Task N+1: approved is decided by Task N.0's plan-time status"
   # One per-chunk writer: a spec Task N.0 amended through the verb is re-recorded there, not again in Step 4.
-  assert_line_matches "$plan" '^ *Skip a spec listed in `Task N\.0`.s \*\*Spec changes\*\* that was amended through `doc-tools\.sh amend`' \
+  # The Task N+1 template, from its heading to the next numbered step (2b).
+  n1t=$(awk '/### Task N\+1: Update governing specs for this chunk/ { s = 1 } s && /^2b\. / { exit } s' <<<"$ACTIONS")
+  assert_true "Task N+1: its template text was extracted" test -n "$n1t"
+  assert_line_matches "$n1t" '^ *Skip a spec listed in `Task N\.0`.s \*\*Spec changes\*\* that was amended through `doc-tools\.sh amend`' \
     "Task N+1 Step 4: skips update-index for a spec amended through the verb"
-  assert_line_matches "$plan" '^ *Skip a spec listed in `Task N\.0`.*when Steps 1–3 wrote nothing to it.*when Steps 1–3 changed its bytes.*run `update-index` once for it' \
+  assert_line_matches "$n1t" '^ *Skip a spec listed in `Task N\.0`.*when Steps 1–3 wrote nothing to it.*when Steps 1–3 wrote anything to it \(its text or its `code_refs`\).*run `update-index` once for it' \
     "Task N+1 Step 4: …only when Steps 1–3 wrote nothing to it; else update-index runs once"
-  assert_line_matches "$plan" 'For a spec edited directly, and for every other spec, run `doc-tools\.sh update-index' \
+  assert_line_matches "$n1t" 'For a spec edited directly, and for every other spec, run `doc-tools\.sh update-index' \
     "Task N+1 Step 4: still runs update-index for an edited-directly spec and the rest"
   assert_line_matches "$(_section "$ACTIONS" '### Execute Phase' | grep -F '**One per-chunk writer.**')" \
-    '`Task N\.0`.s `amend` writes the index entry.*unless Steps 1–3 changed its bytes' "One per-chunk writer: Task N.0's amend writes that spec's index entry, unless Steps 1–3 change it after"
+    '`Task N\.0`.s `amend` writes the index entry.*unless Steps 1–3 wrote anything to it \(its text or its `code_refs`\)' "One per-chunk writer: Task N.0's amend writes that spec's index entry, unless Steps 1–3 change it after"
 
   post=$(_section "$ACTIONS" '### Post-Execute Mode')
   assert_line_matches "$post" '^ *- \*\*FAIL:\*\*.*spec-first change not landed' "spec-verify post-execute: FAIL names spec-first change not landed"
