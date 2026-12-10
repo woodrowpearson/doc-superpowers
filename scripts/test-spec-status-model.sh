@@ -2362,4 +2362,32 @@ test_amend_and_spec_first_references() {
 }
 test_amend_and_spec_first_references
 
+# The skill: the amend action, its routing and the spec-first quick route;
+# the help overview names amend.
+test_amend_skill_and_help() {
+  local sec routing
+  sec=$(_section "$SKILLMD" '### `amend`')
+  assert_true "SKILL.md has a ### \`amend\` section" test -n "$sec"
+  assert_contains "$sec" '"$DOC_TOOLS" amend' "amend: runs \"\$DOC_TOOLS\" amend"
+  assert_line_matches "$sec" '--dry-run.*(before|then).*(yes|writ)' "amend: shows --dry-run before writing, on the user's yes"
+  assert_contains "$sec" '--cite' "amend: names --cite"
+  assert_line_matches "$sec" '(Draft|not approved).*edit the text directly' "amend: unapproved text is edited directly"
+  assert_line_matches "$sec" '`## Decision`.*superseding ADR.*user.s yes' "amend: a reversed ## Decision is a superseding ADR, on the user's yes"
+  assert_line_matches "$sec" 'docs/spec-claims/.*`DOC-STALE`' "amend: the claims-host DOC-STALE route"
+  assert_line_matches "$sec" 'CI.*writes? nothing' "amend: in CI it writes nothing"
+  assert_line_matches "$sec" 'references/spec-lifecycle-protocol\.md' "amend: points to the Direction protocol reference"
+  assert_line_matches "$sec" 'references/doc-spec\.md' "amend: points to doc-spec's amend-or-supersede table"
+  assert_line_matches "$SKILLMD" '^Actions: .*\| archive \| amend \|' "Usage: the Actions line lists amend"
+  assert_line_matches "$SKILLMD" '^\| `amend` \|' "Quick Reference: an amend row"
+  routing=$(_section "$SKILLMD" '## 1. Action Routing')
+  assert_line_matches "$routing" '\[amend\]' "Action Routing: an amend node"
+  assert_line_matches "$(_section "$SKILLMD" '### Spec Lifecycle Actions')" '--spec-first' "Spec Lifecycle quick routing: names --spec-first"
+  assert_line_matches "$(_section "$SKILLMD" '### `review-pr`')" 'offer `amend`' "review-pr: offers amend for wrong approved text"
+  assert_line_matches "$(_section "$SKILLMD" '### `audit`')" 'offer `amend`' "audit: offers amend for wrong approved text"
+  assert_line_matches "$(_section "$SKILLMD" '### `update`')" '`amend`' "update: amends wrong approved text"
+  assert_contains "$(cat "$REPO_ROOT/scripts/help/overview.txt")" 'amend' "help overview: names amend"
+  assert_line_matches "$(cat "$REPO_ROOT/scripts/help/overview.txt")" '^Agent only:.*amend' "help overview: amend is agent only"
+}
+test_amend_skill_and_help
+
 print_summary
