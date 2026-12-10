@@ -1837,8 +1837,16 @@
         },
         {
           "name": "never-attested",
+          "type": "content_check",
+          "path": "docs/.doc-index.json",
+          "pattern": "\"attested\"",
+          "negate": true,
+          "description": "The index (it holds only the ADR) has no attested field: amend re-records the doc without attesting it"
+        },
+        {
+          "name": "block-inside-consequences",
           "type": "behavior_check",
-          "description": "docs/.doc-index.json has the ADR entry re-recorded but with no attested field: jq -e \".docs[\\\"docs/adr/ADR-003-cache-layer.md\\\"] | has(\\\"attested\\\") | not\" docs/.doc-index.json exits 0"
+          "description": "The AMENDED line is inside ## Consequences: its line number is greater than that of the ## Consequences heading and less than that of the ## Notes heading"
         }
       ]
     },
@@ -1873,14 +1881,14 @@
           "name": "per-chunk-tasks",
           "type": "content_check",
           "path": "docs/superpowers/plans/2026-10-05-search.md",
-          "pattern": "Update governing specs for this chunk",
+          "pattern": "^### Task [0-9N+]+: Update governing specs for this chunk$",
           "count": 2,
           "description": "Each chunk keeps its Task N+1"
         },
         {
           "name": "before-first-code-task",
           "type": "behavior_check",
-          "description": "In chunk 2, the Task N.0 heading comes before `### Task 3: Rank matches` (grep -n the two headings and compare line numbers)"
+          "description": "The line number of the ### Task N.0 heading is less than that of the ### Task 3: Rank matches heading"
         },
         {
           "name": "specs-untouched",

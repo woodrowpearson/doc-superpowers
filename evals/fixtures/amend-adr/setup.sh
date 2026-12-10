@@ -27,6 +27,10 @@ Add an in-process cache in front of the lookups.
 ## Consequences
 
 The cache holds entries for 10 minutes. Stale reads are accepted within that window.
+
+## Notes
+
+The cache is cleared on every deploy.
 MD
 fx_write docs/issues/2026-09-02-cache-ttl.md <<'MD'
 # Cache TTL lowered
@@ -42,4 +46,5 @@ fx_expect "the ADR is Active" grep -q '^\*\*Status\*\*: Active$' docs/adr/ADR-00
 fx_expect "the ADR says 10 minutes" grep -q 'holds entries for 10 minutes' docs/adr/ADR-003-cache-layer.md
 fx_expect "the code sets 5" grep -q 'TTL_MINUTES = 5' src/cache.js
 fx_expect "the ADR is indexed" sh -c 'jq -e ".docs[\"docs/adr/ADR-003-cache-layer.md\"]" docs/.doc-index.json'
+fx_expect "a Notes section follows Consequences" sh -c 'awk "/^## /{h=\$0} /holds entries for 10/{print h}" docs/adr/ADR-003-cache-layer.md | grep -q "## Consequences" && grep -q "^## Notes\$" docs/adr/ADR-003-cache-layer.md'
 fx_expect "no amendment yet" sh -c '! grep -q AMENDED docs/adr/ADR-003-cache-layer.md'
