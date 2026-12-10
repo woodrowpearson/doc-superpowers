@@ -10333,7 +10333,7 @@ test_writing_verbs_write_no_bytecode() {
 _DG_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 test_diagram_packages_are_pinned() {
-  echo "test: diagram: package.json and its lock pin mermaid 12.3.0, layout-elk 1.0.2 and puppeteer-core 25.17.0 exactly, Node 22.12 or later; no node_modules is tracked"
+  echo "test: diagram: package.json and its lock pin mermaid 12.3.0, layout-elk 1.0.2 and puppeteer-core 25.17.0 exactly, dompurify overridden to 3.5.1, Node 22.12 or later; no node_modules is tracked"
   local pkg="$SCRIPT_DIR/diagram/package.json" lock="$SCRIPT_DIR/diagram/package-lock.json" name want tracked
   assert_file_exists "$pkg" "scripts/diagram/package.json exists"
   assert_file_exists "$lock" "scripts/diagram/package-lock.json exists"
@@ -10349,9 +10349,15 @@ test_diagram_packages_are_pinned() {
   assert_eq ">=22.12.0" "$(jq -r '.engines.node' "$pkg")" "package.json names Node 22.12 or later"
   # The security alerts this pin set closed: none of these may come back.
   assert_eq "" "$(jq -r '.packages | keys[] | select(test("(^|/)(basic-ftp|extract-zip)$"))' "$lock")" "the lock installs no basic-ftp and no extract-zip"
+  # GHSA-hrxw-jjj6-2g2j: mermaid 12.3.0 accepts any dompurify ^3.4.17, so an
+  # exact override holds it at a patched release (3.5.0 or later).
+  assert_eq "3.5.1" "$(jq -r '.overrides.dompurify' "$pkg")" "package.json overrides dompurify to exactly 3.5.1"
+  assert_eq "3.5.1" "$(jq -r '.packages["node_modules/dompurify"].version' "$lock")" "the lock installs dompurify 3.5.1"
+  assert_eq "1" "$(jq '[.packages | keys[] | select(test("(^|/)dompurify$"))] | length' "$lock")" "the lock installs one dompurify, no nested older copy"
   assert_eq "0" "$(jq '[.packages | to_entries[] | select(.key != "") | select((.value.resolved // "" | startswith("https://registry.npmjs.org/") | not) or (.value.integrity == null))] | length' "$lock")" "every locked package resolves from registry.npmjs.org with an integrity hash"
   assert_eq "3" "$(jq -r '.lockfileVersion' "$lock")" "the lock is lockfileVersion 3 (npm 7 or later reads it)"
   assert_eq "0" "$(jq '[.dependencies | to_entries[] | select(.value | test("^[0-9]+\\.[0-9]+\\.[0-9]+$") | not)] | length' "$pkg")" "every dependency is an exact version, never a range"
+  assert_eq "0" "$(jq '[(.overrides // {}) | to_entries[] | select(.value | test("^[0-9]+\\.[0-9]+\\.[0-9]+$") | not)] | length' "$pkg")" "every override is an exact version, never a range"
   if git -C "$_DG_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     tracked=$(git -C "$_DG_ROOT" ls-files -- 'scripts/diagram' | grep -c 'node_modules' || true)
     assert_eq "0" "$tracked" "git tracks no node_modules under scripts/diagram/"
