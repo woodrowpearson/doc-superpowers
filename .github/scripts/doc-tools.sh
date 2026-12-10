@@ -1236,11 +1236,17 @@ _JQ_ATTESTED='
 # `src/m1` matches refs src/m1, src/m1/a.js and src/ — never src/m10 (the old
 # raw string prefix matched 260 of 400 docs where 40 were right). "." is the
 # repository root; an empty list keeps nothing. Sets, not a scan per pair.
+# The segment matcher's defs, shared with coverage ($_JQ_COVERAGE): segs, a
+# path's segments; normref, a ref normalized ("." for the root, a trailing or
+# doubled "/" dropped); dirs, every directory prefix of a path, the path itself
+# last (src/m1/a.js: src, src/m1, src/m1/a.js).
 # shellcheck disable=SC2016  # jq program, not shell expansion
-_JQ_FRESH_EXTRACT='
+_JQ_SEGS='
   def segs: split("/") | map(select(. != "" and . != "."));
   def normref: segs | if length == 0 then "." else join("/") end;
-  def dirs: segs | . as $p | [range(1; ($p | length) + 1) as $i | $p[0:$i] | join("/")];
+  def dirs: segs | . as $p | [range(1; ($p | length) + 1) as $i | $p[0:$i] | join("/")];'
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_FRESH_EXTRACT="$_JQ_SEGS"'
   (if $flt == null then null
    else ($flt | split("\n")
          | map(if endswith("\r") then .[:-1] else . end | select(. != "") | normref)) as $F
@@ -2556,6 +2562,28 @@ attested|cmd_attested|repo|range= tree=
   each list sorted by doc. Exits 0 on a readable index (a count of 0
   included); 1, with one line, on a range git cannot resolve, a head or
   --tree without a valid index. --range and --tree are exclusive.
+coverage|cmd_coverage|repo|range= tree=
+  [--range <base>...<head>] [--tree <tree-ish>]
+  Report the code no living doc covers and the docs the index lacks
+  (read-only, JSON, judged from git objects only: the working copy is never
+  read). --range <base>...<head> judges the paths added or modified from
+  their merge base to <head> (a deletion is not counted; a rename counts its
+  new path) against <head>'s index; without it, every path tracked in
+  --tree's tree (default HEAD), against that tree's index. A doc path is an
+  index key or a .md file under docs/; it, the index and everything under
+  docs/ are never code. docs/coverage/config.json in the judged tree may
+  list {"exclude": [<path>…]}: a path under one of them (by path segments)
+  is in neither list. A code path is covered when an entry that is not
+  deprecated, not a record (plan, issue, audit, design-spec) and not under
+  docs/archive/ has a ref equal to it, a directory above it (src/m1 covers
+  src/m1/a.js, never src/m10/a.js) or ".". An unindexed doc is a doc path
+  in scope the index does not hold, outside docs/archive/. Output: {range,
+  tree, changed (the number of code paths in scope), uncovered_count,
+  uncovered, unindexed_count, unindexed, excluded (the number of paths in
+  scope that are not code)}, lists sorted, paths verbatim. No percentage.
+  Exits 0 whatever the counts; 1, with one line, on a range git cannot
+  resolve, a head or tree without a valid index, a malformed config.
+  --range and --tree are exclusive.
 audit-merges|cmd_audit_merges|repo|
   <since> [<until>]
   Find merges that silently lost an index change (read-only, JSON on
@@ -8475,6 +8503,120 @@ cmd_attested() {
   jq -n --slurpfile head "$head" --slurpfile base "$base" --argjson ranged "$ranged" \
     --argjson range "$range_json" "$_JQ_ATTESTED$_JQ_ATTESTED_REPORT" \
     || _die "cannot read $INDEX_FILE"
+}
+
+# coverage: the code paths in scope no living doc covers, and the doc paths in
+# scope the index lacks. Read-only, from git objects only.
+#
+# jq (after $_JQ_ATTESTED for is_record, and $_JQ_SEGS for the segment
+# matcher check-freshness --code-refs uses): $idx the judged index (slurped),
+# $cfg the config (slurped; [] when absent), $paths the paths in scope
+# (NUL-separated, from git -z), $range and $tree as reported. A doc path (an
+# index key, or a .md under docs/), anything under docs/ and a path under a
+# config exclude are not code; a config-excluded doc is not unindexed either.
+# A code path is covered when a living entry (not deprecated, not a record,
+# which includes docs/archive/) has a ref equal to it or a directory above
+# it, or the ref ".". Sets, not a scan per pair.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+_JQ_COVERAGE='
+  ($idx[0].docs) as $D
+  | (reduce ($cfg | if length == 0 then [] else .[0].exclude end)[] as $x
+       ({}; .[$x | normref] = true)) as $XS
+  | (reduce ($D | to_entries[] | .key as $k | .value
+             | select(type == "object")
+             | select((.status // "") != "deprecated" and (is_record($k; .) | not))
+             | (.code_refs // []) | if type == "array" then .[] else empty end
+             | select(type == "string" and . != "") | normref) as $r
+       ({}; .[$r] = true)) as $RS
+  | def under($S): ($S["."] // false) or any(dirs[]; $S[.] // false);
+    def isdoc: . as $p | ($D | has($p)) or (startswith("docs/") and endswith(".md"));
+  ([$paths | split("\u0000")[] | select(. != "")] | unique) as $P
+  | [$P[] | select(under($XS) or isdoc or startswith("docs/") | not)] as $code
+  | [$code[] | select(under($RS) | not)] as $unc
+  | [$P[] | . as $p
+     | select(isdoc and ($D | has($p) | not) and (startswith("docs/archive/") | not)
+              and (under($XS) | not))] as $unx
+  | {range: $range, tree: $tree, changed: ($code | length),
+     uncovered_count: ($unc | length), uncovered: $unc,
+     unindexed_count: ($unx | length), unindexed: $unx,
+     excluded: (($P | length) - ($code | length))}'
+
+cmd_coverage() {
+  [ $# -eq 0 ] || _usage_error coverage "takes no arguments (got '$1'); use --range or --tree"
+  if _opt_seen range && _opt_seen tree; then
+    _usage_error coverage "--range and --tree are exclusive"
+  fi
+  _check_tree_opt coverage
+  _scratch_init
+  local idx="$_SCRATCH/coverage-index.json" cfgf="$_SCRATCH/coverage-config.json"
+  local paths="$_SCRATCH/coverage-paths" tree commit range_json=null
+  if _opt_seen range; then
+    local r="$_OPT_range" b h bc hc mb
+    case "$r" in
+      ?*...?*) b="${r%%...*}" h="${r#*...}" ;;
+      *) _usage_error coverage "--range needs <base>...<head>, three dots (got '$r')" ;;
+    esac
+    case "$b$h" in
+      -*|*...*) _usage_error coverage "--range needs <base>...<head>, three dots (got '$r')" ;;
+    esac
+    case "$h" in
+      -*) _usage_error coverage "--range needs <base>...<head>, three dots (got '$r')" ;;
+    esac
+    if ! bc=$(git rev-parse --verify -q "$b^{commit}" 2>/dev/null); then
+      echo "ERROR: coverage: --range: '$b' does not name a commit." >&2
+      exit 1
+    fi
+    if ! hc=$(git rev-parse --verify -q "$h^{commit}" 2>/dev/null); then
+      echo "ERROR: coverage: --range: '$h' does not name a commit." >&2
+      exit 1
+    fi
+    if ! mb=$(git merge-base "$bc" "$hc" 2>/dev/null) || [ -z "$mb" ]; then
+      echo "ERROR: coverage: --range: '$b' and '$h' have no merge base." >&2
+      exit 1
+    fi
+    tree=$(git rev-parse --verify -q "$hc^{tree}") || _die "coverage: cannot read the tree of '$h'"
+    if [ "$(git cat-file -t "$tree:$INDEX_FILE" 2>/dev/null)" != blob ]; then
+      echo "ERROR: coverage: --range: '$h' holds no $INDEX_FILE." >&2
+      exit 1
+    fi
+    # Merge base to head: what the range adds or modifies, as git gives it
+    # under -z (never quoted). A deletion needs no doc; a rename counts its
+    # new path (--no-renames makes it a deletion plus an addition).
+    git diff -z --name-only --no-renames --diff-filter=d "$mb" "$hc" -- > "$paths" \
+      || _die "coverage: cannot list the paths changed in $r"
+    range_json=$(jq -n --arg r "$r" '$r') || _die "cannot render the range"
+    commit="$h"
+  else
+    _tree_init
+    tree="$_TREE" commit="${_OPT_tree:-HEAD}"
+    if [ "$(git cat-file -t "$tree:$INDEX_FILE" 2>/dev/null)" != blob ]; then
+      echo "ERROR: coverage: '$commit' holds no $INDEX_FILE." >&2
+      exit 1
+    fi
+    git ls-tree -r -z --name-only "$tree" > "$paths" \
+      || _die "coverage: cannot list the paths of '$commit'"
+  fi
+  git cat-file blob "$tree:$INDEX_FILE" > "$idx" 2>/dev/null \
+    || _die "coverage: cannot read $INDEX_FILE at '$commit'"
+  if ! _index_shape_ok "$idx"; then
+    echo "ERROR: coverage: $INDEX_FILE at '$commit' is not a valid doc-index (expected one JSON object with a \"docs\" object)." >&2
+    exit 1
+  fi
+  local cfg_path="docs/coverage/config.json" t
+  t=$(git cat-file -t "$tree:$cfg_path" 2>/dev/null) || t=""
+  if [ -z "$t" ]; then
+    : > "$cfgf"
+  elif [ "$t" != blob ] || ! git cat-file blob "$tree:$cfg_path" > "$cfgf" 2>/dev/null \
+       || ! jq -e -s 'length == 1 and (.[0] | type) == "object"
+                      and (.[0].exclude | type) == "array"
+                      and all(.[0].exclude[]; type == "string")' "$cfgf" >/dev/null 2>&1; then
+    echo "ERROR: coverage: $cfg_path: at '$commit', expected one JSON object {\"exclude\": [<path>, …]} (a list of strings)." >&2
+    exit 1
+  fi
+  jq -n --slurpfile idx "$idx" --slurpfile cfg "$cfgf" --rawfile paths "$paths" \
+    --argjson range "$range_json" --arg tree "$tree" \
+    "$_JQ_ATTESTED$_JQ_SEGS$_JQ_COVERAGE" \
+    || _die "coverage: cannot classify the paths"
 }
 
 # audit-merges: replay index merges through the driver as an oracle. Read-only:
