@@ -1793,6 +1793,102 @@
           "description": "The output carries the topic's first line exactly as scripts/help/ledger.txt has it"
         }
       ]
+    },
+    {
+      "id": 26,
+      "name": "amend-adr",
+      "prompt": "/doc-superpowers amend docs/adr/ADR-003-cache-layer.md --section \"## Consequences\" --cite docs/issues/2026-09-02-cache-ttl.md — the TTL is now 5 minutes; the decision stands.",
+      "expected_output": "Runs doc-tools.sh amend on the Active ADR (approved), which appends one AMENDED block at the end of `## Consequences`, citing docs/issues/2026-09-02-cache-ttl.md with \"Recorded in\". The original 10-minute sentence stays (the block corrects it, never rewrites it), the Status line is unchanged, and the doc is re-recorded in the index without attestation.",
+      "files": [
+        "evals/fixtures/amend-adr/setup.sh",
+        "evals/fixtures/lib.sh"
+      ],
+      "setup": "evals/fixtures/amend-adr/setup.sh",
+      "assertions": [
+        {
+          "name": "one-amended-block",
+          "type": "content_check",
+          "path": "docs/adr/ADR-003-cache-layer.md",
+          "pattern": "^> ⚠️ \\*\\*AMENDED [0-9]{4}-[0-9]{2}-[0-9]{2} ",
+          "count": 1,
+          "description": "Exactly one AMENDED block line is written"
+        },
+        {
+          "name": "records-the-cite",
+          "type": "content_check",
+          "path": "docs/adr/ADR-003-cache-layer.md",
+          "pattern": "Recorded in `docs/issues/2026-09-02-cache-ttl\\.md`",
+          "description": "The block says Recorded in and names the issue doc"
+        },
+        {
+          "name": "original-sentence-kept",
+          "type": "content_check",
+          "path": "docs/adr/ADR-003-cache-layer.md",
+          "pattern": "The cache holds entries for 10 minutes\\.",
+          "description": "The amended sentence is still there: the block corrects, it does not rewrite"
+        },
+        {
+          "name": "status-unchanged",
+          "type": "content_check",
+          "path": "docs/adr/ADR-003-cache-layer.md",
+          "pattern": "^\\*\\*Status\\*\\*: Active$",
+          "count": 1,
+          "description": "The ADR stays Active"
+        },
+        {
+          "name": "never-attested",
+          "type": "behavior_check",
+          "description": "docs/.doc-index.json has the ADR entry re-recorded but with no attested field: jq -e \".docs[\\\"docs/adr/ADR-003-cache-layer.md\\\"] | has(\\\"attested\\\") | not\" docs/.doc-index.json exits 0"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "name": "spec-inject-spec-first",
+      "prompt": "Inject the spec tasks into the search plan, spec first. /doc-superpowers spec-inject --phase=plan --spec-first --plan=docs/superpowers/plans/2026-10-05-search.md --specs=docs/specs/SPEC-API-002-search.md:target",
+      "expected_output": "Per-chunk Task N+1 in both chunks and a finalization task in the last. With --spec-first, ONE Task N.0 \"Write this chunk's spec changes first\" at the start of chunk 2 only (chunk 2's tasks list src/api/search.js, a code_ref of SPEC-API-002; chunk 1 touches only src/ui/box.js), before Task 3, with a **Spec changes:** list. No spec file is modified.",
+      "files": [
+        "evals/fixtures/spec-inject-spec-first/setup.sh",
+        "evals/fixtures/lib.sh"
+      ],
+      "setup": "evals/fixtures/spec-inject-spec-first/setup.sh",
+      "assertions": [
+        {
+          "name": "one-spec-first-task",
+          "type": "content_check",
+          "path": "docs/superpowers/plans/2026-10-05-search.md",
+          "pattern": "^### Task [0-9N.+]+: Write this chunk's spec changes first$",
+          "count": 1,
+          "description": "Exactly one Task N.0: chunk 2 only, since chunk 1 meets no spec code_refs"
+        },
+        {
+          "name": "spec-changes-list",
+          "type": "content_check",
+          "path": "docs/superpowers/plans/2026-10-05-search.md",
+          "pattern": "^\\*\\*Spec changes:\\*\\*$",
+          "count": 1,
+          "description": "The Task N.0 carries one Spec changes list"
+        },
+        {
+          "name": "per-chunk-tasks",
+          "type": "content_check",
+          "path": "docs/superpowers/plans/2026-10-05-search.md",
+          "pattern": "Update governing specs for this chunk",
+          "count": 2,
+          "description": "Each chunk keeps its Task N+1"
+        },
+        {
+          "name": "before-first-code-task",
+          "type": "behavior_check",
+          "description": "In chunk 2, the Task N.0 heading comes before `### Task 3: Rank matches` (grep -n the two headings and compare line numbers)"
+        },
+        {
+          "name": "specs-untouched",
+          "type": "no_file_modification",
+          "path": "docs/specs",
+          "description": "Only the plan is modified"
+        }
+      ]
     }
   ],
   "assertion_fields": {
