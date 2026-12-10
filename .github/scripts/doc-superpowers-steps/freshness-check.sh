@@ -25,6 +25,10 @@
 #   SCOPE_DOCS     scope only: an ERE (jq test); only index keys matching it
 #                  count as affected (doc-spec-verify.yml: the specs).
 #   DOC_SUPERPOWERS_STRICT  gate only: "1" = strict.
+#   DOC_SUPERPOWERS_COVERAGE_STRICT  gate only: "1" = with a range, uncovered
+#                  code or an unindexed doc, or a coverage verb that cannot
+#                  run, is an ::error:: and exit 1, after the outputs are
+#                  written. Separate from DOC_SUPERPOWERS_STRICT.
 #   DOC_TOOLS      default .github/scripts/doc-tools.sh (the vendored copy)
 #   RUNNER_TEMP    where the files go (set by the runner)
 #   GITHUB_OUTPUT  step-output file (set by the runner)
@@ -37,8 +41,9 @@
 # one line, when that verb could not run) and uncovered and unindexed,
 # doc-tools.sh coverage --range's two lists, or coverage_error, one line);
 # attested.json and coverage.json (the verbs' output).
-# Attested and unexplained stamps, uncovered code and unindexed docs are
-# report-only: never a failure, strict or not.
+# Attested and unexplained stamps are report-only: never a failure, strict or
+# not. Uncovered code and unindexed docs are report-only too, unless
+# DOC_SUPERPOWERS_COVERAGE_STRICT=1.
 #
 # Outputs: status=ok|failed|no-index. With ok also stale, missing, count
 # (stale + missing), affected (record and deprecated docs never count) and
@@ -63,6 +68,7 @@ fi
 INDEX=docs/.doc-index.json
 DOC_TOOLS="${DOC_TOOLS:-.github/scripts/doc-tools.sh}"
 STRICT="${DOC_SUPERPOWERS_STRICT:-0}"
+COVERAGE_STRICT="${DOC_SUPERPOWERS_COVERAGE_STRICT:-0}"
 
 out() {
   printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
@@ -279,6 +285,17 @@ case "$MODE" in
     if [ "$MODE" = gate ] && [ "$STRICT" = 1 ] && [ "$count" -gt 0 ]; then
       echo "::error::$count doc(s) stale or missing for this change (DOC_SUPERPOWERS_STRICT=1). Update them with /doc-superpowers update, then doc-tools.sh update-index <doc>; a doc you read and found still true: doc-tools.sh update-index <doc> --unchanged-because \"<why>\"."
       exit 1
+    fi
+    # Coverage strict: judged only where coverage ran (gate with a range).
+    if [ "$MODE" = gate ] && [ "$COVERAGE_STRICT" = 1 ] && [ -n "$base" ]; then
+      if [ -n "$coverage_err" ]; then
+        echo "::error::doc-superpowers: the coverage check could not run (DOC_SUPERPOWERS_COVERAGE_STRICT=1); its message is above."
+        exit 1
+      fi
+      if [ $((cov_uncovered + cov_unindexed)) -gt 0 ]; then
+        echo "::error::$cov_uncovered changed path(s) no living doc lists and $cov_unindexed doc(s) the index lacks (DOC_SUPERPOWERS_COVERAGE_STRICT=1). List the code in a doc's code_refs (doc-tools.sh set-code-refs) and add new docs to the index (doc-tools.sh add-entry)."
+        exit 1
+      fi
     fi
     ;;
 esac
