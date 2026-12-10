@@ -165,7 +165,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/doc-sp-prepare-commit-msg.XXXXXX") || _fail "m
 trap 'rm -rf "$work"' EXIT
 
 # shellcheck disable=SC2329  # run by _bounded
-_check() { printf '%s\n' "$staged" | "$DOC_TOOLS" check-freshness --tree "$tree" --code-refs-from -; }
+_check() { printf '%s\n' "$staged" | "$DOC_TOOLS" check-freshness --no-commits-behind --tree "$tree" --code-refs-from -; }
 rc=0
 _bounded _check || rc=$?
 if [[ "$rc" == 124 ]]; then

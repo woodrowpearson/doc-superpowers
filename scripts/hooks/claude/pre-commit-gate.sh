@@ -162,7 +162,7 @@ _check() {
   local result added refs wide
   # Each run's stderr is passed on only when that run fails, so the reason
   # _why reads is the failing run's.
-  result=$(printf '%s\n' "$staged" | "$DOC_TOOLS" check-freshness --tree "$tree" --code-refs-from - 2>"$work/err.scoped") \
+  result=$(printf '%s\n' "$staged" | "$DOC_TOOLS" check-freshness --no-commits-behind --tree "$tree" --code-refs-from - 2>"$work/err.scoped") \
     || { cat "$work/err.scoped" >&2; return 1; }
   # The scope reaches a doc through its code refs only, so the entries the
   # staged index adds (its keys minus HEAD's) are judged too, scoped to their
@@ -177,10 +177,10 @@ _check() {
         [.docs[$a[]] | [(.code_refs // []) | if type == "array" then .[] else empty end | strings | select(. != "")]]
         | if any(.[]; length == 0) then empty else .[][] end' 2>/dev/null) || refs=""
       if [[ -n "$refs" ]]; then
-        wide=$(printf '%s\n' "$refs" | "$DOC_TOOLS" check-freshness --tree "$tree" --code-refs-from - 2>"$work/err.wide") \
+        wide=$(printf '%s\n' "$refs" | "$DOC_TOOLS" check-freshness --no-commits-behind --tree "$tree" --code-refs-from - 2>"$work/err.wide") \
           || { cat "$work/err.wide" >&2; return 1; }
       else
-        wide=$("$DOC_TOOLS" check-freshness --tree "$tree" 2>"$work/err.wide") \
+        wide=$("$DOC_TOOLS" check-freshness --no-commits-behind --tree "$tree" 2>"$work/err.wide") \
           || { cat "$work/err.wide" >&2; return 1; }
       fi
       result=$(printf '%s\n%s\n%s\n' "$added" "$result" "$wide" | jq -cs '
@@ -253,8 +253,7 @@ report=$(printf '%s\n%s\n' "$result" "$ondisk" | _report_jq '
      | "doc-superpowers: " + join("; ")),
     (if ($s | length) > 0 then
        "doc-superpowers: \($s | length) stale doc(s) in this commit (their code changed since they were verified)",
-       ($s | dsp_lines("  \(.key) — \(.value.reason // "stale")" + dsp_refs
-         + (if ((.value.commits_behind // 0) > 0) then " (\(.value.commits_behind) commits behind)" else "" end)))
+       ($s | dsp_lines("  \(.key) — \(.value.reason // "stale")" + dsp_refs))
      else empty end),
     (if ($u | length) > 0 then
        "doc-superpowers: \($u | length) indexed doc(s) not in this commit (on disk, but not staged)",

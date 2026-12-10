@@ -226,7 +226,7 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck disable=SC2329  # run by _bounded
 _check() {
   local result added refs wide
-  result=$(printf '%s\n' "$staged" | DOC_SUPERPOWERS_NO_TOOL_ADVICE=1 "$DOC_TOOLS" check-freshness --tree "$tree" --code-refs-from - 2>"$work/err.scoped") \
+  result=$(printf '%s\n' "$staged" | DOC_SUPERPOWERS_NO_TOOL_ADVICE=1 "$DOC_TOOLS" check-freshness --no-commits-behind --tree "$tree" --code-refs-from - 2>"$work/err.scoped") \
     || { cat "$work/err.scoped" >&2; return 1; }
   if grep -qxF docs/.doc-index.json <<<"$staged"; then
     added=$( { git cat-file blob "$tree:docs/.doc-index.json" \
@@ -237,10 +237,10 @@ _check() {
         [.docs[$a[]] | [(.code_refs // []) | if type == "array" then .[] else empty end | strings | select(. != "")]]
         | if any(.[]; length == 0) then empty else .[][] end' 2>/dev/null) || refs=""
       if [[ -n "$refs" ]]; then
-        wide=$(printf '%s\n' "$refs" | "$DOC_TOOLS" check-freshness --tree "$tree" --code-refs-from - 2>"$work/err.wide") \
+        wide=$(printf '%s\n' "$refs" | "$DOC_TOOLS" check-freshness --no-commits-behind --tree "$tree" --code-refs-from - 2>"$work/err.wide") \
           || { cat "$work/err.wide" >&2; return 1; }
       else
-        wide=$("$DOC_TOOLS" check-freshness --tree "$tree" 2>"$work/err.wide") \
+        wide=$("$DOC_TOOLS" check-freshness --no-commits-behind --tree "$tree" 2>"$work/err.wide") \
           || { cat "$work/err.wide" >&2; return 1; }
       fi
       result=$(printf '%s\n%s\n%s\n' "$added" "$result" "$wide" | jq -cs '
@@ -307,8 +307,7 @@ report=$(printf '%s\n%s\n' "$result" "$ondisk" | jq -rs --arg move "  Run 'doc-t
     (if ($s | length) > 0 then
        "doc-superpowers: \($s | length) stale doc(s) in this commit",
        ($s[] | "  \(.key) — \(.value.reason // "stale")"
-         + (if ((.value.code_refs_changed // []) | length) > 0 then ": \(.value.code_refs_changed | join(", "))" else "" end)
-         + (if ((.value.commits_behind // 0) > 0) then " (\(.value.commits_behind) commits behind)" else "" end))
+         + (if ((.value.code_refs_changed // []) | length) > 0 then ": \(.value.code_refs_changed | join(", "))" else "" end))
      else empty end),
     (if ($u | length) > 0 then
        "doc-superpowers: \($u | length) indexed doc(s) not in this commit (on disk, but not staged)",
