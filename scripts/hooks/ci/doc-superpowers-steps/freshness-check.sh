@@ -25,6 +25,10 @@
 #   SCOPE_DOCS     scope only: an ERE (jq test); only index keys matching it
 #                  count as affected (doc-spec-verify.yml: the specs).
 #   DOC_SUPERPOWERS_STRICT  gate only: "1" = strict.
+#   DOC_SUPERPOWERS_COVERAGE_STRICT  gate only: "1" = with a range, uncovered
+#                  code or an unindexed doc, or a coverage verb that cannot
+#                  run, is an ::error:: and exit 1, after the outputs are
+#                  written. Separate from DOC_SUPERPOWERS_STRICT.
 #   DOC_TOOLS      default .github/scripts/doc-tools.sh (the vendored copy)
 #   RUNNER_TEMP    where the files go (set by the runner)
 #   GITHUB_OUTPUT  step-output file (set by the runner)
@@ -34,9 +38,12 @@
 # docs the change deleted); freshness-report.json ({summary, docs}: only the
 # stale and missing docs; in gate mode with a range also attested and
 # unexplained, doc-tools.sh attested --range's two lists, or attested_error,
-# one line, when that verb could not run); attested.json (the verb's output).
-# Attested and unexplained stamps are report-only: never a failure, strict
-# or not.
+# one line, when that verb could not run) and uncovered and unindexed,
+# doc-tools.sh coverage --range's two lists, or coverage_error, one line);
+# attested.json and coverage.json (the verbs' output).
+# Attested and unexplained stamps are report-only: never a failure, strict or
+# not. Uncovered code and unindexed docs are report-only too, unless
+# DOC_SUPERPOWERS_COVERAGE_STRICT=1.
 #
 # Outputs: status=ok|failed|no-index. With ok also stale, missing, count
 # (stale + missing), affected (record and deprecated docs never count) and
@@ -61,17 +68,25 @@ fi
 INDEX=docs/.doc-index.json
 DOC_TOOLS="${DOC_TOOLS:-.github/scripts/doc-tools.sh}"
 STRICT="${DOC_SUPERPOWERS_STRICT:-0}"
+COVERAGE_STRICT="${DOC_SUPERPOWERS_COVERAGE_STRICT:-0}"
 
 out() {
   printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
 }
 
 # fail <why>: the check could not run. Never a count.
+# Under DOC_SUPERPOWERS_COVERAGE_STRICT=1 with a range, a check that could not
+# run never reached coverage, so it fails closed too.
 fail() {
   out status failed
-  if [ "$MODE" = gate ] && [ "$STRICT" != 1 ]; then
+  if [ "$MODE" = gate ] && [ "$STRICT" != 1 ] \
+     && { [ "$COVERAGE_STRICT" != 1 ] || [ -z "${RANGE:-}" ]; }; then
     echo "::warning::doc-superpowers: the freshness check could not run: $1. Nothing is known to be current (DOC_SUPERPOWERS_STRICT is off, so the PR is not blocked)."
     exit 0
+  fi
+  if [ "$MODE" = gate ] && [ "$STRICT" != 1 ]; then
+    echo "::error::doc-superpowers: the freshness check could not run: $1, so coverage was not checked (DOC_SUPERPOWERS_COVERAGE_STRICT=1)."
+    exit 1
   fi
   echo "::error::doc-superpowers: the freshness check could not run: $1."
   exit 1
@@ -178,6 +193,32 @@ if [ "$MODE" = gate ] && [ -n "$base" ]; then
   fi
 fi
 
+# gate with a range: the code no living doc lists and the docs the index
+# lacks (doc-tools.sh coverage --range), added to the report as two arrays and
+# as the step outputs uncovered and unindexed. Report only. When the verb
+# cannot run, the arrays and outputs are absent and coverage_error holds one
+# line instead.
+coverage_err=""
+cov_uncovered="" cov_unindexed=""
+if [ "$MODE" = gate ] && [ -n "$base" ]; then
+  cov="$RUNNER_TEMP/coverage.json"
+  if "$DOC_TOOLS" coverage --range "$base...$head" > "$cov" 2> "$cov.err" \
+    && jq --slurpfile c "$cov" '
+         if ($c | length) == 1 and ($c[0].uncovered | type) == "array" and ($c[0].unindexed | type) == "array"
+         then . + {uncovered: $c[0].uncovered, unindexed: $c[0].unindexed}
+         else error("not a coverage result") end' "$report" > "$report.new" 2>/dev/null \
+    && mv "$report.new" "$report"; then
+    cov_uncovered=$(jq -r '.uncovered | length' "$report")
+    cov_unindexed=$(jq -r '.unindexed | length' "$report")
+  else
+    coverage_err=$(grep -m 1 '^ERROR' "$cov.err" 2>/dev/null || grep -m 1 '[^[:space:]]' "$cov.err" 2>/dev/null || true)
+    coverage_err="${coverage_err:-doc-tools.sh coverage gave no list}"
+    jq --arg e "$coverage_err" '. + {coverage_error: $e}' "$report" > "$report.new" \
+      && mv "$report.new" "$report" \
+      || fail "cannot write $report"
+  fi
+fi
+
 counts=$(jq -r '.summary | "\(.stale) \(.missing) \(.affected)"' "$report") || fail "cannot read $report"
 # shellcheck disable=SC2086  # three numbers
 set -- $counts
@@ -189,6 +230,10 @@ out missing "$missing"
 out count "$count"
 out affected "$affected"
 out report "$report"
+if [ -n "$cov_uncovered" ]; then
+  out uncovered "$cov_uncovered"
+  out unindexed "$cov_unindexed"
+fi
 
 scope_note="${base:+ for the changes in ${base:0:12}...${head:0:12}}"
 case "$MODE" in
@@ -208,6 +253,24 @@ case "$MODE" in
       # One line, never a workflow command (it holds a revision name).
       echo "Attested stamps: could not run: $(printf '%s' "$attested_err" | LC_ALL=C tr '\000-\037\177' '?')"
     fi
+    if [ -n "$coverage_err" ]; then
+      echo "Coverage: could not run: $(printf '%s' "$coverage_err" | LC_ALL=C tr '\000-\037\177' '?')"
+    fi
+    # Paths are untrusted text: control characters print as "?", and each line
+    # starts with a fixed label.
+    # shellcheck disable=SC2016  # jq program
+    jq -r '
+      def clean: tostring | gsub("[\u0000-\u001f\u007f]"; "?");
+      (.uncovered // []) as $c | (.unindexed // []) as $n
+      | (if ($c | length) > 0 then
+           ["Uncovered code in this change (no living doc lists it):"]
+           + [$c[:200][] | "  - \(clean)"]
+         else [] end)
+      + (if ($n | length) > 0 then
+           ["Docs in this change the index lacks (doc-tools.sh add-entry):"]
+           + [$n[:200][] | "  - \(clean)"]
+         else [] end)
+      | .[]' "$report" || echo "Coverage: cannot be printed from $report."
     # Docs, reasons and refs are untrusted text: every control character
     # (U+0000-U+001F, U+007F; the runner ends a line at \r as at \n) prints
     # as "?", and each line starts with a fixed label, so none can start
@@ -229,6 +292,17 @@ case "$MODE" in
     if [ "$MODE" = gate ] && [ "$STRICT" = 1 ] && [ "$count" -gt 0 ]; then
       echo "::error::$count doc(s) stale or missing for this change (DOC_SUPERPOWERS_STRICT=1). Update them with /doc-superpowers update, then doc-tools.sh update-index <doc>; a doc you read and found still true: doc-tools.sh update-index <doc> --unchanged-because \"<why>\"."
       exit 1
+    fi
+    # Coverage strict: judged only where coverage ran (gate with a range).
+    if [ "$MODE" = gate ] && [ "$COVERAGE_STRICT" = 1 ] && [ -n "$base" ]; then
+      if [ -n "$coverage_err" ]; then
+        echo "::error::doc-superpowers: the coverage check could not run (DOC_SUPERPOWERS_COVERAGE_STRICT=1); its message is above."
+        exit 1
+      fi
+      if [ $((cov_uncovered + cov_unindexed)) -gt 0 ]; then
+        echo "::error::$cov_uncovered changed path(s) no living doc lists and $cov_unindexed doc(s) the index lacks (DOC_SUPERPOWERS_COVERAGE_STRICT=1). List the code in a doc's code_refs (doc-tools.sh set-code-refs) and add new docs to the index (doc-tools.sh add-entry)."
+        exit 1
+      fi
     fi
     ;;
 esac

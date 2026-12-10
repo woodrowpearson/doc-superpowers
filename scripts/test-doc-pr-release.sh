@@ -1194,9 +1194,9 @@ test_workflow_yaml_placeholders() {
   tmp=$(harness_mktemp_d yaml)
   for f in "$TEMPLATE_DIR"/doc-*.yml; do
     name=$(basename "$f")
-    sed -e 's/__BASE_BRANCH__/main/g' -e 's/__VERSION__/9.9.9/g' -e 's/__PLUGIN_COMMIT__/abc/g' -e 's/__CRON_SCHEDULE__/0 0 * * 0/g' -e 's/__CI_STRICT__/false/g' \
+    sed -e 's/__BASE_BRANCH__/main/g' -e 's/__VERSION__/9.9.9/g' -e 's/__PLUGIN_COMMIT__/abc/g' -e 's/__CRON_SCHEDULE__/0 0 * * 0/g' -e 's/__CI_STRICT__/false/g' -e 's/__COVERAGE_STRICT__/0/g' \
       -e 's|__MARKETPLACE_URL__|https://git.example.com/acme/doc-superpowers.git|g' "$f" > "$tmp/$name"
-    if grep -E '__BASE_BRANCH__|__VERSION__|__CRON_SCHEDULE__|__CI_STRICT__|__MARKETPLACE_URL__|__PLUGIN_COMMIT__' "$tmp/$name" >/dev/null; then
+    if grep -E '__BASE_BRANCH__|__VERSION__|__CRON_SCHEDULE__|__CI_STRICT__|__COVERAGE_STRICT__|__MARKETPLACE_URL__|__PLUGIN_COMMIT__' "$tmp/$name" >/dev/null; then
       detail="${detail}    $name still contains an unsubstituted placeholder"$'\n'
       fail=1
     fi
@@ -5806,6 +5806,148 @@ test_freshness_gate_lists_attested_stamps() {
   assert_eq "0|false" "$rc|$(jq -r 'has("attested") or has("attested_error")' "$(_out "$out" report)")" "scope mode: no attested lists"
 }
 
+# coverage_repo: the CI tier installed; docs/a.md cites src/. The head adds
+# other/x.js and other/c<SOH>d.js (uncovered; the second
+# holds a control character) and docs/new.md (a doc the index lacks). Nothing
+# is stale. SHAs in .git/fx-base, fx-head.
+coverage_repo() {
+  local dir
+  dir=$(installed_repo --ci) || return 1
+  (
+    cd "$dir" || exit 1
+    dt() { PATH="$BASH_PATH" .github/scripts/doc-tools.sh "$@"; }
+    mkdir -p docs src
+    echo a > src/a.js
+    echo '# A' > docs/a.md
+    git add -A && git commit -q -m "base files"
+    printf 'docs/a.md:src/:arch\n' | dt build-index >/dev/null 2>&1
+    dt update-index docs/a.md >/dev/null 2>&1
+    git add -A && git commit -q -m "base"
+    git rev-parse HEAD > .git/fx-base
+    mkdir -p other
+    echo x > other/x.js
+    echo y > "other/c$(printf '\001')d.js"
+    echo '# New' > docs/new.md
+    git add -A && git commit -q -m "head"
+    git rev-parse HEAD > .git/fx-head
+  ) || return 1
+  printf '%s' "$dir"
+}
+
+test_freshness_gate_lists_coverage() {
+  echo "Test: freshness-check.sh gate — the report carries uncovered and unindexed (none, some, the verb failing); report-only, strict or not"
+  local repo out rc rng report log wrap
+  repo=$(coverage_repo) || { assert_true "coverage fixture" false; return 0; }
+  out="$(harness_mktemp_d step)/out"
+  rng="$(cat "$repo/.git/fx-base")...$(cat "$repo/.git/fx-head")"
+
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  report=$(_out "$out" report)
+  assert_eq "0|ok|0" "$rc|$(_out "$out" status)|$(_out "$out" count)" "strict, uncovered code and nothing stale: exits 0 (coverage is report-only)"
+  assert_eq "2|1" "$(_out "$out" uncovered)|$(_out "$out" unindexed)" "outputs: uncovered=2 unindexed=1"
+  assert_eq "other/c"$'\001'"d.js,other/x.js" "$(jq -r '.uncovered | join(",")' "$report")" "report.uncovered: the two uncovered paths, verbatim"
+  assert_eq "docs/new.md" "$(jq -r '.unindexed | join(",")' "$report")" "report.unindexed: the new doc"
+  assert_eq "false" "$(jq -r 'has("coverage_error")' "$report")" "no coverage_error when the verb ran"
+  log=$(cat "$out.log")
+  assert_contains "$log" "Uncovered code in this change (no living doc lists it):" "the log has the Uncovered section"
+  assert_contains "$log" "  - other/x.js" "…its paths, each prefixed"
+  assert_contains "$log" "  - other/c?d.js" "…a control character printed as ?"
+  assert_contains "$log" "Docs in this change the index lacks (doc-tools.sh add-entry):" "…and the New docs section"
+  assert_contains "$log" "  - docs/new.md" "…with the doc"
+  assert_eq "0" "$(LC_ALL=C tr -cd '\000-\010\013-\037\177' < "$out.log" | wc -c | tr -d ' ')" "no control character reaches the log"
+  assert_eq "" "$(tr '\r' '\n' < "$out.log" | grep -n '^[[:space:]]*::' | grep -v '::notice::' || true)" "no log line is a workflow command"
+
+  # None: an empty range.
+  rc=0
+  run_installed "$repo" "$out" RANGE="$(cat "$repo/.git/fx-base")...$(cat "$repo/.git/fx-base")" DOC_SUPERPOWERS_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  report=$(_out "$out" report)
+  assert_eq "0|[]|[]|0|0" "$rc|$(jq -c '.uncovered' "$report")|$(jq -c '.unindexed' "$report")|$(_out "$out" uncovered)|$(_out "$out" unindexed)" "none: two empty arrays, counts 0"
+  assert_not_contains "$(cat "$out.log")" "Uncovered code in this change" "none: no Uncovered section"
+  assert_not_contains "$(cat "$out.log")" "Docs in this change the index lacks" "none: no New docs section"
+
+  # The verb failing: arrays absent, coverage_error one line, verdict unchanged.
+  wrap="$(harness_mktemp_d wrap)/doc-tools.sh"
+  # shellcheck disable=SC2016  # the wrapper's own expansions
+  printf '#!/bin/sh\n[ "$1" = coverage ] && { echo "ERROR: coverage: invented failure" >&2; exit 1; }\nexec "%s/.github/scripts/doc-tools.sh" "$@"\n' "$repo" > "$wrap"
+  chmod +x "$wrap"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=1 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
+  report=$(_out "$out" report)
+  assert_eq "0|ok|0" "$rc|$(_out "$out" status)|$(_out "$out" count)" "the verb failing, strict: the verdict is unchanged (exit 0)"
+  assert_eq "false|false" "$(jq -r '"\(has("uncovered"))|\(has("unindexed"))"' "$report")" "…the arrays are absent"
+  assert_eq "ERROR: coverage: invented failure" "$(jq -r '.coverage_error' "$report")" "…coverage_error holds its one line"
+  assert_eq "" "$(_out "$out" uncovered)$(_out "$out" unindexed)" "…and no uncovered or unindexed output"
+  assert_contains "$(cat "$out.log")" "Coverage: could not run: ERROR: coverage: invented failure" "…the log says it could not run"
+
+  # Scope mode runs no coverage verb.
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" -- "$FRESHNESS" scope || rc=$?
+  assert_eq "0|false" "$rc|$(jq -r 'has("uncovered") or has("coverage_error")' "$(_out "$out" report)")" "scope mode: no coverage lists"
+}
+
+test_freshness_check_coverage_strict() {
+  echo "Test: freshness-check.sh gate, DOC_SUPERPOWERS_COVERAGE_STRICT=1 — coverage findings or a coverage verb that cannot run fail the check after the outputs; none passes; DOC_SUPERPOWERS_STRICT alone never fails on coverage"
+  local repo out rc rng log wrap
+  repo=$(coverage_repo) || { assert_true "coverage fixture" false; return 0; }
+  out="$(harness_mktemp_d step)/out"
+  rng="$(cat "$repo/.git/fx-base")...$(cat "$repo/.git/fx-head")"
+
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=0 DOC_SUPERPOWERS_COVERAGE_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  log=$(cat "$out.log")
+  assert_eq "1|ok|2|1" "$rc|$(_out "$out" status)|$(_out "$out" uncovered)|$(_out "$out" unindexed)" "coverage strict, uncovered code: exit 1, the outputs written first"
+  assert_contains "$log" "::error::" "…with an ::error:: line"
+  assert_contains "$(grep '::error::' <<<"$log")" "DOC_SUPERPOWERS_COVERAGE_STRICT=1" "…naming the switch"
+  assert_contains "$log" "  - other/x.js" "…after the coverage lists are printed"
+  assert_eq "1" "$(grep -c '^::error::' <<<"$log")" "…one ::error:: line"
+
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0" "$rc" "DOC_SUPERPOWERS_STRICT=1 alone with uncovered code: exit 0"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_COVERAGE_STRICT=0 -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0" "$rc" "DOC_SUPERPOWERS_COVERAGE_STRICT=0 with uncovered code: exit 0"
+
+  rc=0
+  run_installed "$repo" "$out" RANGE="$(cat "$repo/.git/fx-base")...$(cat "$repo/.git/fx-base")" DOC_SUPERPOWERS_COVERAGE_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0|0|0" "$rc|$(_out "$out" uncovered)|$(_out "$out" unindexed)" "coverage strict, nothing uncovered or unindexed: exit 0"
+  assert_not_contains "$(cat "$out.log")" "::error::" "…no ::error::"
+
+  wrap="$(harness_mktemp_d wrap)/doc-tools.sh"
+  # shellcheck disable=SC2016  # the wrapper's own expansions
+  printf '#!/bin/sh\n[ "$1" = coverage ] && { echo "ERROR: coverage: invented failure" >&2; exit 1; }\nexec "%s/.github/scripts/doc-tools.sh" "$@"\n' "$repo" > "$wrap"
+  chmod +x "$wrap"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_COVERAGE_STRICT=1 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
+  log=$(cat "$out.log")
+  assert_eq "1|ok" "$rc|$(_out "$out" status)" "coverage strict, the coverage verb failing: exit 1 (fails closed), the outputs written"
+  assert_contains "$(grep '::error::' <<<"$log")" "coverage check could not run" "…its ::error:: says the coverage check could not run"
+  assert_contains "$log" "Coverage: could not run: ERROR: coverage: invented failure" "…after the log line"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=1 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0" "$rc" "the verb failing under DOC_SUPERPOWERS_STRICT alone: exit 0 (report only)"
+
+  # check-freshness failing never reaches coverage: under coverage strict
+  # with a range that fails closed too; without the switch it stays a warning.
+  # shellcheck disable=SC2016  # the wrapper's own expansions
+  printf '#!/bin/sh\n[ "$1" = check-freshness ] && { echo "ERROR: invented freshness failure" >&2; exit 1; }\nexec "%s/.github/scripts/doc-tools.sh" "$@"\n' "$repo" > "$wrap"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=0 DOC_SUPERPOWERS_COVERAGE_STRICT=1 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
+  log=$(cat "$out.log")
+  assert_eq "1|failed" "$rc|$(_out "$out" status)" "coverage strict, check-freshness failing: exit 1 (fails closed), status failed"
+  assert_contains "$(grep '::error::' <<<"$log")" "DOC_SUPERPOWERS_COVERAGE_STRICT=1" "…its ::error:: names the coverage switch"
+  assert_not_contains "$log" "the PR is not blocked" "…never says the PR is not blocked"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=0 DOC_SUPERPOWERS_COVERAGE_STRICT=0 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0|failed" "$rc|$(_out "$out" status)" "check-freshness failing, both switches off: exit 0 (warning), status failed"
+
+  # No range (no PR context): coverage does not run, nothing to judge.
+  rc=0
+  run_installed "$repo" "$out" DOC_SUPERPOWERS_COVERAGE_STRICT=1 -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0|" "$rc|$(_out "$out" uncovered)" "coverage strict without a range: exit 0, no coverage output"
+}
+
 test_freshness_strict_error_offers_both_ways() {
   echo "Test: freshness-check.sh gate, strict — the ::error:: offers an update or a recorded reason, not a bare update-index"
   local repo out rc rng log
@@ -5897,6 +6039,36 @@ test_pr_comment_lists_attested_stamps() {
   item=$(grep -F 'docs/a.md' <<<"$body" || true)
   assert_eq "- \`docs/a.md\`: reason \`'${xs:0:199}…\`; refs \`src/\`" "$item" \
     "a long reason: capped at 200 characters and …, inside one code span, the backtick replaced"
+}
+
+test_pr_comment_lists_coverage() {
+  echo "Test: doc-freshness-pr.yml's comment — created when only uncovered or unindexed is non-empty; paths in code spans; 50 shown; an error line"
+  yaml_unavailable "pr_comment_lists_coverage" && return 0
+  node_unavailable "pr_comment_lists_coverage" && return 0
+  local dir body
+  dir=$(harness_mktemp_d pr-comment)
+  printf '%s' '{"summary":{"stale":0,"missing":0,"affected":1},"docs":{},"uncovered":[],"unindexed":[]}' > "$dir/none.json"
+  body=$(pr_comment "$dir" STATUS=ok REPORT="$dir/none.json") || true
+  assert_eq "<no comment>" "$body" "nothing stale, no coverage item: no comment created"
+
+  jq -n '{summary: {stale: 0, missing: 0, affected: 1}, docs: {},
+    uncovered: ["src/a`b.js", "other/x.js"], unindexed: ["docs/new.md"]}' > "$dir/cov.json"
+  body=$(pr_comment "$dir" STATUS=ok REPORT="$dir/cov.json") || true
+  assert_contains "$body" "<!-- doc-superpowers:freshness-report -->" "only coverage non-empty: a comment is created"
+  assert_contains "$body" "### Uncovered code in this change (2)" "…with the Uncovered heading and count"
+  assert_contains "$body" "- \`src/a'b.js\`" "…a path in a code span, its backtick replaced"
+  assert_contains "$body" "- \`other/x.js\`" "…each path one item"
+  assert_contains "$body" "### Docs in this change the index lacks (1)" "…and the New docs heading"
+  assert_contains "$body" "- \`docs/new.md\`" "…with the doc"
+
+  jq -n '{summary: {stale: 0, missing: 0, affected: 1}, docs: {}, uncovered: [range(0;60) | "src/f\(.).js"], unindexed: []}' > "$dir/many.json"
+  body=$(pr_comment "$dir" STATUS=ok REPORT="$dir/many.json") || true
+  assert_eq "50" "$(grep -c '^- `src/f' <<<"$body")" "60 uncovered: 50 shown"
+  assert_contains "$body" "- …and 10 more: see the job log." "…then the more-line"
+
+  printf '%s' '{"summary":{"stale":0,"missing":0,"affected":1},"docs":{},"coverage_error":"ERROR: coverage: invented `failure`"}' > "$dir/err.json"
+  body=$(pr_comment "$dir" STATUS=ok REPORT="$dir/err.json") || true
+  assert_contains "$body" "Coverage: could not run: \`ERROR: coverage: invented 'failure'\`" "the verb failing: the comment says it could not run, in a created comment"
 }
 
 # _cc_cmd_lines <log>: the log's lines, split at \r as well as \n (the runner
@@ -6137,6 +6309,9 @@ test_commit_changes_in_force_def_matches_doc_tools() {
 test_freshness_gate_lists_attested_stamps
 test_freshness_strict_error_offers_both_ways
 test_pr_comment_lists_attested_stamps
+test_freshness_gate_lists_coverage
+test_freshness_check_coverage_strict
+test_pr_comment_lists_coverage
 test_commit_changes_refuses_attestations
 test_commit_changes_lets_an_attestation_at_refresh
 test_commit_changes_in_force_def_matches_doc_tools

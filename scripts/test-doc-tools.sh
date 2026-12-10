@@ -1655,6 +1655,141 @@ _avb_range() {
   git add -A && git commit -m "head index" --quiet
 }
 
+# --- doc sources (sources_changed / sources_retired) -------------------------
+
+# _dl_fix <arch refs>: docs/adr/a.md (cites src/) and docs/arch.md (cites
+# <arch refs>), both recorded and committed.
+_dl_fix() {
+  mkdir -p docs/adr
+  printf '# A\n' > docs/adr/a.md
+  printf '# Arch\n' > docs/arch.md
+  printf '%s\n' "docs/adr/a.md:src/:adr" "docs/arch.md:$1:architecture" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  git add -A && git commit -m "docs" --quiet
+}
+
+test_doc_links_source_moved() {
+  echo "test: a doc whose source doc changed reads reason sources_changed, in check-freshness and status"
+  setup
+  _dl_fix docs/adr/a.md
+  printf '# A edited\n' > docs/adr/a.md
+  git add -A && git commit -m "edit source" --quiet
+  local out st
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/arch.md"].reason' "sources_changed" "reason=sources_changed"
+  assert_json_field "$out" '.docs["docs/arch.md"].sources_changed | tojson' '["docs/adr/a.md"]' "sources_changed lists the source"
+  assert_json_field "$out" '.docs["docs/arch.md"].code_refs_changed | tojson' '["docs/adr/a.md"]' "code_refs_changed keeps it"
+  assert_json_field "$out" '.summary.sources_changed' "1" "summary.sources_changed=1"
+  st=$("$DOC_TOOLS" status docs/arch.md)
+  assert_json_field "$st" '.reason' "sources_changed" "status: reason"
+  assert_json_field "$st" '.sources_changed | tojson' '["docs/adr/a.md"]' "status: sources_changed"
+  assert_json_field "$st" '.code_refs_changed | tojson' '["docs/adr/a.md"]' "status: code_refs_changed"
+  teardown
+}
+
+test_doc_links_mixed_refs() {
+  echo "test: a doc citing a doc and code stays code_changed unless only docs moved"
+  setup
+  _dl_fix docs/adr/a.md,src/
+  echo "console.log('changed')" > src/index.js
+  git add -A && git commit -m "code only" --quiet
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/arch.md"].reason' "code_changed" "only code moved: code_changed"
+  assert_json_field "$out" '.docs["docs/arch.md"] | has("sources_changed")' "false" "no sources_changed key"
+  assert_json_field "$out" '.summary.sources_changed' "0" "summary 0"
+  printf '# A edited\n' > docs/adr/a.md
+  git add -A && git commit -m "source too" --quiet
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/arch.md"].reason' "code_changed" "both moved: code_changed"
+  assert_json_field "$out" '.docs["docs/arch.md"].sources_changed | tojson' '["docs/adr/a.md"]' "both moved: the source is listed"
+  teardown
+}
+
+test_doc_links_no_links_unchanged() {
+  echo "test: a project with no doc links reads as before"
+  setup
+  echo "docs/architecture.md:src/:architecture" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  echo "console.log('changed')" > src/index.js
+  git add -A && git commit -m "change code" --quiet
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/architecture.md"].reason' "code_changed" "code_changed"
+  assert_json_field "$out" '.docs["docs/architecture.md"] | [has("sources_changed"), has("sources_retired")] | tojson' \
+    '[false,false]' "neither key"
+  assert_json_field "$out" '.summary | [.sources_changed, .sources_retired] | tojson' '[0,0]' "summary counts 0"
+  teardown
+}
+
+test_doc_links_retired() {
+  echo "test: a live doc citing a deprecated doc carries sources_retired; a record doc does not"
+  setup
+  _dl_fix docs/adr/a.md
+  mkdir -p docs/plans
+  printf '# P\n' > docs/plans/p.md
+  echo "docs/plans/p.md:docs/adr/a.md:plan" | "$DOC_TOOLS" add-entry >/dev/null 2>&1
+  "$DOC_TOOLS" deprecate-entry docs/adr/a.md >/dev/null 2>&1
+  git add -A && git commit -m "deprecate" --quiet
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/arch.md"].status' "current" "arch is current"
+  assert_json_field "$out" '.docs["docs/arch.md"].sources_retired | tojson' '["docs/adr/a.md"]' "sources_retired lists it"
+  assert_json_field "$out" '.docs["docs/plans/p.md"] | has("sources_retired")' "false" "a record doc has none"
+  assert_json_field "$out" '.summary.sources_retired' "1" "summary.sources_retired=1"
+  teardown
+}
+
+test_doc_links_follow_archive() {
+  echo "test: archive --apply repoints a citing doc, which stays current and reads sources_retired"
+  setup
+  mkdir -p docs/issues
+  printf -- '---\nstatus: Resolved\n---\n# I\n' > docs/issues/i.md
+  printf '# Arch\n' > docs/arch.md
+  printf '%s\n' "docs/issues/i.md::issue" "docs/arch.md:docs/issues/i.md:architecture" | "$DOC_TOOLS" build-index >/dev/null 2>&1
+  git add -A && git commit -m "docs" --quiet
+  local before
+  before=$(jq -r '.docs["docs/arch.md"].code_oids["docs/issues/i.md"]' docs/.doc-index.json)
+  _ar_run --apply docs/issues/i.md
+  assert_eq "0" "$AR_RC" "archive --apply exits 0"
+  git add -A && git commit -m "archive" --quiet
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/arch.md"].code_refs | tojson' '["docs/archive/issues/i.md"]' "code_refs repointed"
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/arch.md"].code_oids["docs/archive/issues/i.md"]' "$before" "code_oids holds the pre-move id"
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$out" '.docs["docs/arch.md"].status' "current" "arch current"
+  assert_json_field "$out" '.docs["docs/arch.md"].sources_retired | tojson' '["docs/archive/issues/i.md"]' "sources_retired names the archived doc"
+  teardown
+}
+
+test_doc_links_follow_move_stdin() {
+  echo "test: move-entry --stdin repoints a citing doc; the target is live, so no sources_retired"
+  setup
+  _dl_fix docs/adr/a.md
+  git mv docs/adr/a.md docs/adr/b.md
+  printf 'docs/adr/a.md\tdocs/adr/b.md\n' | "$DOC_TOOLS" move-entry --stdin >/dev/null 2>&1
+  git add -A && git commit -m "move" --quiet
+  local out
+  out=$("$DOC_TOOLS" check-freshness)
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/arch.md"].code_refs | tojson' '["docs/adr/b.md"]' "code_refs repointed"
+  assert_json_field "$out" '.docs["docs/arch.md"].status' "current" "arch current"
+  assert_json_field "$out" '.docs["docs/arch.md"] | has("sources_retired")' "false" "no sources_retired"
+  teardown
+}
+
+test_doc_links_attest_needed() {
+  echo "test: re-recording a doc whose source changed needs a reason; the attestation names the source"
+  setup
+  _dl_fix docs/adr/a.md
+  printf '# A edited\n' > docs/adr/a.md
+  git add -A && git commit -m "edit source" --quiet
+  local out rc=0
+  out=$("$DOC_TOOLS" update-index docs/arch.md 2>&1) || rc=$?
+  assert_eq "1" "$rc" "no reason: exit 1"
+  assert_contains "$out" "docs/adr/a.md" "the skip names the source"
+  "$DOC_TOOLS" update-index docs/arch.md --unchanged-because "only wording" >/dev/null 2>&1
+  assert_json_field "$(cat docs/.doc-index.json)" '.docs["docs/arch.md"].attested.refs | has("docs/adr/a.md")' "true" "attested.refs has the source"
+  teardown
+}
+
 test_attested_lists_in_force() {
   echo "test: attested with no option lists the working index's attested entries in force, sorted by doc"
   setup
@@ -1998,6 +2133,251 @@ test_attested_older_writer_paths() {
   _att_fixture
   echo "docs/architecture.md:src/,lib/:architecture" | "$DOC_TOOLS" build-index --force >/dev/null 2>&1
   assert_json_field "$(cat docs/.doc-index.json)" "$has" "false" "build-index --force drops the field"
+  teardown
+}
+
+# --- coverage (uncovered code, unindexed docs) --------------------------------
+
+# _cov_index <docs json>: write docs/.doc-index.json with those entries (only
+# code_refs, status, doc_type matter to coverage).
+_cov_index() {
+  jq -n "{version: 3, docs: ($1)}" > docs/.doc-index.json
+}
+
+# _cov_lines <text>: its line count.
+_cov_lines() { printf '%s\n' "$1" | wc -l | tr -d ' '; }
+
+test_coverage_range_basics() {
+  echo "test: coverage --range lists the added and modified code no living doc covers; a deletion is not counted, a rename counts its new path"
+  setup
+  mkdir -p src/m1
+  printf 'k\n' > src/m1/keep.js
+  printf 'o\n' > src/old.js
+  printf '# A\n' > docs/a.md
+  _cov_index '{"docs/a.md": {code_refs: ["src/m1"], doc_type: "architecture"}}'
+  git add -A && git commit -m "base" --quiet
+  git checkout -q -b topic
+  mkdir -p src/m10 lib
+  printf 'x\n' > src/m1/x.js
+  printf 'y\n' > src/m10/y.js
+  printf 'z\n' > lib/z.js
+  git rm -q src/old.js
+  git mv src/m1/keep.js lib/keep.js
+  git add -A && git commit -m "topic" --quiet
+  local out rc=0
+  out=$("$DOC_TOOLS" coverage --range main...topic 2>&1) || rc=$?
+  assert_eq "0" "$rc" "exit 0"
+  assert_json_field "$out" '.range' "main...topic" "range echoed as given"
+  assert_json_field "$out" '.tree' "$(git rev-parse 'topic^{tree}')" "tree: the head's tree"
+  assert_json_field "$out" '.uncovered | tojson' '["lib/keep.js","lib/z.js","src/m10/y.js"]' \
+    "uncovered: the renamed file's new path, lib/z.js, src/m10 (not under src/m1)"
+  assert_json_field "$out" '.uncovered_count' "3" "uncovered_count 3"
+  assert_json_field "$out" '.changed' "4" "changed 4: the deletion and the rename's old path not counted"
+  assert_json_field "$out" '.unindexed | tojson' '[]' "no doc added"
+  assert_json_field "$out" '.unindexed_count' "0" "unindexed_count 0"
+  assert_json_field "$out" '.excluded' "0" "nothing excluded"
+  assert_json_field "$out" 'keys | join(",")' \
+    "changed,excluded,range,tree,uncovered,uncovered_count,unindexed,unindexed_count" "exactly the documented keys"
+  teardown
+}
+
+test_coverage_living_only() {
+  echo "test: coverage counts only living entries' refs; a ref with a trailing slash or . covers"
+  setup
+  mkdir -p src/m1
+  printf 'a\n' > src/m1/a.js
+  printf '# A\n' > docs/a.md
+  git add -A && git commit -m "code" --quiet
+  local out spec what
+  for spec in \
+    'deprecated|{"docs/a.md": {code_refs: ["src/m1"], status: "deprecated"}}' \
+    'plan|{"docs/a.md": {code_refs: ["src/m1"], doc_type: "plan"}}' \
+    'archived|{"docs/archive/a.md": {code_refs: ["src/m1"], doc_type: "architecture"}}'; do
+    what=${spec%%|*}
+    _cov_index "${spec#*|}"
+    git add -A && git commit -m "$what" --quiet
+    out=$("$DOC_TOOLS" coverage 2>&1)
+    assert_json_field "$out" '.uncovered | index("src/m1/a.js") != null' "true" \
+      "the only covering entry $what: src/m1/a.js uncovered"
+  done
+  _cov_index '{"docs/a.md": {code_refs: ["src/m1/"], doc_type: "architecture"}}'
+  git add -A && git commit -m "slash" --quiet
+  out=$("$DOC_TOOLS" coverage 2>&1)
+  assert_json_field "$out" '.uncovered | tojson' '["src/index.js"]' "a trailing / on a ref is ignored: src/m1/a.js covered"
+  _cov_index '{"docs/a.md": {code_refs: ["."], doc_type: "architecture"}}'
+  git add -A && git commit -m "root" --quiet
+  out=$("$DOC_TOOLS" coverage 2>&1)
+  assert_json_field "$out" '.uncovered | tojson' '[]' "ref . on a living entry: nothing uncovered"
+  assert_json_field "$out" '.uncovered_count' "0" "uncovered_count 0"
+  teardown
+}
+
+test_coverage_docs_and_excludes() {
+  echo "test: coverage: unindexed docs, docs/ and the config's exclude kept out of code; an indexed doc is in neither list"
+  setup
+  mkdir -p docs/coverage
+  printf '# A\n' > docs/a.md
+  printf '# R\n' > README.md
+  printf '{"exclude": ["vendor", "docs/superpowers"]}\n' > docs/coverage/config.json
+  _cov_index '{"docs/a.md": {code_refs: ["src"], doc_type: "architecture"},
+               "README.md": {code_refs: ["src"], doc_type: "guide"}}'
+  git add -A && git commit -m "base" --quiet
+  git checkout -q -b topic
+  mkdir -p docs/archive docs/img vendor vendor2 docs/superpowers
+  printf '# N\n' > docs/new.md
+  printf '# O\n' > docs/archive/old.md
+  printf 'png\n' > docs/img/x.png
+  printf 'v\n' > vendor/a.js
+  printf '# S\n' > docs/superpowers/s.md
+  printf 'w\n' > vendor2/b.js
+  git add -A && git commit -m "topic" --quiet
+  local out rc=0
+  out=$("$DOC_TOOLS" coverage --range main...topic 2>&1) || rc=$?
+  assert_eq "0" "$rc" "exit 0"
+  assert_json_field "$out" '.unindexed | tojson' '["docs/new.md"]' \
+    "unindexed: docs/new.md (archive and config-excluded docs not listed)"
+  assert_json_field "$out" '.unindexed_count' "1" "unindexed_count 1"
+  assert_json_field "$out" '.uncovered | tojson' '["vendor2/b.js"]' "uncovered: vendor2 (vendor excluded by segment)"
+  assert_json_field "$out" '.changed' "1" "changed 1"
+  assert_json_field "$out" '.excluded' "5" "excluded 5: the docs, the PNG, vendor/a.js"
+
+  printf '# A edited\n' > docs/a.md
+  printf '# R edited\n' > README.md
+  git add -A && git commit -m "edit indexed docs" --quiet
+  out=$("$DOC_TOOLS" coverage --range main...topic 2>&1)
+  assert_json_field "$out" '.unindexed | tojson' '["docs/new.md"]' "an indexed doc changed: not unindexed"
+  assert_json_field "$out" '.uncovered | tojson' '["vendor2/b.js"]' "an indexed doc (README.md, outside docs/) changed: not code"
+  assert_json_field "$out" '.excluded' "7" "excluded 7: both indexed docs counted"
+  teardown
+}
+
+test_coverage_whole_tree() {
+  echo "test: coverage without --range judges every tracked path of HEAD (or --tree) against that tree's index"
+  setup
+  mkdir -p src/m1 lib
+  printf 'a\n' > src/m1/a.js
+  printf 'b\n' > lib/b.js
+  printf '# A\n' > docs/a.md
+  _cov_index '{"docs/a.md": {code_refs: ["src/m1"], doc_type: "architecture"}}'
+  git add -A && git commit -m "base" --quiet
+  local out rc=0
+  out=$("$DOC_TOOLS" coverage 2>&1) || rc=$?
+  assert_eq "0" "$rc" "exit 0"
+  assert_json_field "$out" '.range' "null" "range null"
+  assert_json_field "$out" '.tree' "$(git rev-parse 'HEAD^{tree}')" "tree: HEAD's"
+  assert_json_field "$out" '.uncovered | tojson' '["lib/b.js","src/index.js"]' "every tracked code path not covered"
+  assert_json_field "$out" '.changed' "3" "changed 3: every tracked code path"
+  assert_json_field "$out" '.unindexed | tojson' '["docs/architecture.md"]' "the tree's unindexed docs"
+  assert_json_field "$out" '.excluded' "3" "excluded 3: the index and the two docs"
+
+  # Working-copy edits are never read: the tree's index is judged.
+  _cov_index '{"docs/a.md": {code_refs: ["."], doc_type: "architecture"}}'
+  printf 'c\n' > lib/c.js
+  out=$("$DOC_TOOLS" coverage --tree HEAD 2>&1)
+  assert_json_field "$out" '.uncovered | tojson' '["lib/b.js","src/index.js"]' "--tree HEAD: the working copy's index ignored"
+  out=$("$DOC_TOOLS" coverage 2>&1)
+  assert_json_field "$out" '.uncovered | tojson' '["lib/b.js","src/index.js"]' "no option: the working copy's index ignored"
+  git add -A && git commit -m "root" --quiet
+  out=$("$DOC_TOOLS" coverage --tree HEAD~1 2>&1)
+  assert_json_field "$out" '.uncovered | tojson' '["lib/b.js","src/index.js"]' "--tree HEAD~1: the older tree"
+  assert_json_field "$out" '.tree' "$(git rev-parse 'HEAD~1^{tree}')" "--tree: that tree's id"
+  out=$("$DOC_TOOLS" coverage 2>&1)
+  assert_json_field "$out" '.uncovered_count' "0" "the committed ref . covers everything"
+  teardown
+}
+
+test_coverage_odd_paths() {
+  echo "test: coverage lists paths holding a tab, a quote, a newline or a leading dash verbatim"
+  setup
+  printf '# A\n' > docs/a.md
+  _cov_index '{"docs/a.md": {code_refs: ["src/m1"], doc_type: "architecture"}}'
+  git add -A && git commit -m "base" --quiet
+  git checkout -q -b topic
+  printf 't\n' > "src/a	b.js"
+  printf 'q\n' > 'src/q"x.js'
+  printf 'n\n' > "src/n
+l.js"
+  printf 'd\n' > ./-lead.js
+  git add -A && git commit -m "odd" --quiet
+  local out rc=0
+  out=$("$DOC_TOOLS" coverage --range main...topic 2>&1) || rc=$?
+  assert_eq "0" "$rc" "exit 0"
+  assert_json_field "$out" '.uncovered | tojson' '["-lead.js","src/a\tb.js","src/n\nl.js","src/q\"x.js"]' \
+    "all four listed verbatim, never quoted"
+  out=$("$DOC_TOOLS" coverage 2>&1)
+  assert_json_field "$out" '.uncovered | tojson' '["-lead.js","src/a\tb.js","src/index.js","src/n\nl.js","src/q\"x.js"]' \
+    "whole tree: the same paths verbatim"
+  teardown
+}
+
+test_coverage_errors() {
+  echo "test: coverage: misuse exits 2; a bad range, a head or tree without the index, a malformed config exit 1 with one line"
+  setup
+  printf '# A\n' > docs/a.md
+  _cov_index '{"docs/a.md": {code_refs: ["src"], doc_type: "architecture"}}'
+  git add -A && git commit -m "index" --quiet
+  local out rc bad
+  for bad in "HEAD..HEAD" "...HEAD" "HEAD..." "HEAD"; do
+    rc=0
+    "$DOC_TOOLS" coverage --range "$bad" >/dev/null 2>&1 || rc=$?
+    assert_eq "2" "$rc" "--range '$bad' (not <a>...<b>): usage error"
+  done
+  rc=0
+  "$DOC_TOOLS" coverage --range HEAD~1...HEAD --tree HEAD >/dev/null 2>&1 || rc=$?
+  assert_eq "2" "$rc" "--range with --tree: usage error"
+  rc=0
+  "$DOC_TOOLS" coverage src >/dev/null 2>&1 || rc=$?
+  assert_eq "2" "$rc" "a positional argument: usage error"
+  rc=0
+  "$DOC_TOOLS" coverage --tree -x >/dev/null 2>&1 || rc=$?
+  assert_eq "2" "$rc" "--tree starting with -: usage error"
+
+  rc=0
+  out=$("$DOC_TOOLS" coverage --range no-such-ref...HEAD 2>&1) || rc=$?
+  assert_eq "1" "$rc" "unknown base: exit 1"
+  assert_eq "1" "$(_cov_lines "$out")" "unknown base: one line"
+  assert_contains "$out" "no-such-ref" "…naming the revision"
+
+  rc=0
+  out=$("$DOC_TOOLS" coverage --range HEAD...HEAD~1 2>&1) || rc=$?
+  assert_eq "1" "$rc" "head without the index: exit 1"
+  assert_eq "ERROR: coverage: --range: 'HEAD~1' holds no docs/.doc-index.json." "$out" "head without the index: the one line"
+
+  rc=0
+  out=$("$DOC_TOOLS" coverage --tree HEAD~1 2>&1) || rc=$?
+  assert_eq "1" "$rc" "--tree without the index: exit 1"
+  assert_eq "1" "$(_cov_lines "$out")" "--tree without the index: one line"
+
+  rc=0
+  out=$("$DOC_TOOLS" coverage --range HEAD~1...HEAD 2>&1) || rc=$?
+  assert_eq "0" "$rc" "base without the index: exit 0"
+  assert_json_field "$out" '.unindexed | tojson' '[]' "base without the index: the head's index is read"
+
+  mkdir -p docs/coverage
+  printf '{"exclude": "vendor"}\n' > docs/coverage/config.json
+  git add -A && git commit -m "bad config" --quiet
+  rc=0
+  out=$("$DOC_TOOLS" coverage 2>&1) || rc=$?
+  assert_eq "1" "$rc" "malformed config: exit 1"
+  assert_eq "1" "$(_cov_lines "$out")" "malformed config: one line"
+  assert_contains "$out" "ERROR: coverage: docs/coverage/config.json: " "…naming the config"
+  rc=0
+  out=$("$DOC_TOOLS" coverage --range HEAD~1...HEAD 2>&1) || rc=$?
+  assert_eq "1" "$rc" "malformed config at the range's head: exit 1"
+  printf 'not json\n' > docs/coverage/config.json
+  git add -A && git commit -m "not json" --quiet
+  rc=0
+  out=$("$DOC_TOOLS" coverage 2>&1) || rc=$?
+  assert_eq "1" "$rc" "config not JSON: exit 1"
+  assert_eq "1" "$(_cov_lines "$out")" "config not JSON: one line"
+
+  printf '{"docs": []}\n' > docs/.doc-index.json
+  printf '{"exclude": []}\n' > docs/coverage/config.json
+  git add -A && git commit -m "bad index" --quiet
+  rc=0
+  out=$("$DOC_TOOLS" coverage 2>&1) || rc=$?
+  assert_eq "1" "$rc" "index of the wrong shape: exit 1"
+  assert_eq "1" "$(_cov_lines "$out")" "index of the wrong shape: one line"
   teardown
 }
 
@@ -13485,6 +13865,13 @@ run_tests() {
   test_check_freshness_attested_in_force
   test_check_freshness_attested_inert_cases
   test_status_attested
+  test_doc_links_source_moved
+  test_doc_links_mixed_refs
+  test_doc_links_no_links_unchanged
+  test_doc_links_retired
+  test_doc_links_follow_archive
+  test_doc_links_follow_move_stdin
+  test_doc_links_attest_needed
   test_attested_lists_in_force
   test_attested_tree
   test_attested_range_new_changed_unchanged
@@ -13496,6 +13883,12 @@ run_tests() {
   test_attested_range_edges
   test_check_freshness_attested_on_legacy_entry
   test_attested_older_writer_paths
+  test_coverage_range_basics
+  test_coverage_living_only
+  test_coverage_docs_and_excludes
+  test_coverage_whole_tree
+  test_coverage_odd_paths
+  test_coverage_errors
   test_update_index_moved_unedited_needs_reason
   test_update_index_attests_with_reason
   test_update_index_edit_drops_attested

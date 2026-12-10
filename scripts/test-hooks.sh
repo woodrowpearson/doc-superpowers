@@ -1380,6 +1380,116 @@ test_claude_hooks_share_one_commit_regex
 test_claude_gate_quiet_strict_still_gives_the_reason
 test_claude_gate_judges_the_staged_index
 
+# --- Pre-commit hooks: staged new docs the index lacks (report only) ---
+
+# The two hooks' text for the cases below: run the git hook directly (GIT) or
+# the Claude gate through its registered command (CLAUDE). Sets NEW_RC and
+# NEW_TEXT (everything the hook printed, JSON unwrapped for the gate).
+run_newdocs_hook() {
+  local kind="$1"
+  shift
+  if [ "$kind" = git ]; then
+    set +e
+    NEW_TEXT=$(env ${1+"$@"} DOC_TOOLS="$DOC_TOOLS" "$BASH_BIN" "$HOOKS_DIR/git/pre-commit" 2>&1)
+    NEW_RC=$?
+    set -e
+  else
+    run_claude_hook PreToolUse pre-commit-gate "$(pretool_json 'git commit -m x')" ${1+"$@"}
+    NEW_RC=$RUN_RC
+    NEW_TEXT="$RUN_ERR$(jq -r '[.systemMessage, .hookSpecificOutput.additionalContext] | map(select(. != null)) | join("\n")' <<<"$RUN_OUT" 2>/dev/null || true)"
+  fi
+}
+
+check_newdocs_cases() {
+  local kind="$1" sum_before sum_after
+  hooked_fixture
+  sum_before=$(shasum docs/.doc-index.json)
+
+  echo "# New" > docs/new.md
+  git add docs/new.md
+  run_newdocs_hook "$kind"
+  assert_eq "0" "$NEW_RC" "$kind: a staged new doc the index lacks: exits 0"
+  assert_contains "$NEW_TEXT" "1 new doc(s) not in the index" "$kind: the section's heading"
+  assert_contains "$NEW_TEXT" "  docs/new.md" "$kind: names the doc"
+  assert_contains "$NEW_TEXT" "Index each: printf '%s\\n' '<doc>:<code_refs>:<doc_type>' | doc-tools.sh add-entry (a record such as a plan: '<doc>::plan')." "$kind: the add-entry line"
+
+  run_newdocs_hook "$kind" DOC_SUPERPOWERS_STRICT=1
+  assert_eq "0" "$NEW_RC" "$kind: STRICT with only this section: not blocked"
+  assert_contains "$NEW_TEXT" "docs/new.md" "$kind: STRICT still names the doc"
+  assert_not_contains "$NEW_TEXT" "Commit blocked" "$kind: STRICT prints no block line"
+
+  run_newdocs_hook "$kind" DOC_SUPERPOWERS_QUIET=1
+  assert_not_contains "$NEW_TEXT" "new doc(s)" "$kind: QUIET silences it"
+
+  # Staged under docs/archive/: not named.
+  git reset -q docs/new.md
+  mkdir -p docs/archive
+  echo "# Old" > docs/archive/old.md
+  git add docs/archive/old.md
+  run_newdocs_hook "$kind"
+  assert_not_contains "$NEW_TEXT" "new doc(s)" "$kind: a staged doc under docs/archive/: no section"
+  git reset -q docs/archive/old.md
+  trash docs/archive 2>/dev/null || /bin/rm -rf docs/archive
+
+  # Unstaged and untracked: not named (nothing is staged but an unrelated file).
+  echo "unrelated" > unrelated.txt
+  git add unrelated.txt
+  run_newdocs_hook "$kind"
+  assert_not_contains "$NEW_TEXT" "new doc(s)" "$kind: an unstaged untracked doc: no section"
+  git reset -q unrelated.txt
+
+  # Staged and indexed: not named.
+  git add docs/new.md
+  printf '%s\n' 'docs/new.md:src/:architecture' | "$DOC_TOOLS" add-entry >/dev/null 2>&1
+  git add docs/.doc-index.json
+  run_newdocs_hook "$kind"
+  assert_not_contains "$NEW_TEXT" "new doc(s)" "$kind: staged and indexed: no section"
+  git reset -q
+  git rm -q --cached docs/new.md 2>/dev/null || true
+  git checkout -q -- docs/.doc-index.json
+  rm -f docs/new.md
+
+  # A staged edit of a committed, never-indexed doc: not new.
+  echo "# Plain" > docs/plain.md
+  git add docs/plain.md && git commit -qm "plain doc" >/dev/null 2>&1
+  echo "edited" >> docs/plain.md
+  git add docs/plain.md
+  run_newdocs_hook "$kind"
+  assert_not_contains "$NEW_TEXT" "new doc(s)" "$kind: a staged edit of a committed doc: no section"
+
+  sum_after=$(shasum docs/.doc-index.json)
+  assert_eq "$sum_before" "$sum_after" "$kind: the hooks never write the index"
+  teardown
+}
+
+test_pre_commit_names_staged_new_docs() {
+  echo "test: git pre-commit names staged new docs the index lacks, report only"
+  check_newdocs_cases git
+}
+
+test_claude_gate_names_staged_new_docs() {
+  echo "test: claude pre-commit-gate names staged new docs the index lacks, report only"
+  check_newdocs_cases claude
+}
+
+test_pre_commit_new_docs_with_other_findings_strict_blocks() {
+  echo "test: a stale doc beside a new doc: STRICT still blocks, for the stale doc"
+  hooked_fixture
+  stage_stale_change
+  echo "# New" > docs/new.md
+  git add docs/new.md
+  run_newdocs_hook git DOC_SUPERPOWERS_STRICT=1
+  assert_eq "1" "$NEW_RC" "git: STRICT blocks for the stale doc"
+  assert_contains "$NEW_TEXT" "docs/new.md" "git: the new doc is named too"
+  run_newdocs_hook claude DOC_SUPERPOWERS_STRICT=1
+  assert_eq "2" "$NEW_RC" "claude: STRICT blocks for the stale doc"
+  teardown
+}
+
+test_pre_commit_names_staged_new_docs
+test_claude_gate_names_staged_new_docs
+test_pre_commit_new_docs_with_other_findings_strict_blocks
+
 # --- Claude Code Hook: session-summary (Stop) ---
 #
 # Stop fires every time Claude finishes a response, not at session end, so the
@@ -3437,6 +3547,68 @@ test_ci_resolve_pr_runs_choice() {
   teardown
 }
 
+test_ci_coverage_strict_choice() {
+  # --coverage-strict: doc-freshness-pr fails on coverage findings. Separate
+  # from --ci-strict, off by default, recorded only when on.
+  echo "test: --coverage-strict — \"0\" by default and not recorded; on: rendered \"1\", recorded true, kept by a plain install, shown by status and status --json, no drift; =false renders \"0\" and drops the key; another value or no --ci exits 2"
+  local f=.claude/doc-superpowers/installed.json before bad
+  setup
+  inst install --ci
+  assert_eq "0" "$IRC" "install --ci exits 0"
+  assert_contains "$(cat .github/workflows/doc-freshness-pr.yml)" 'DOC_SUPERPOWERS_COVERAGE_STRICT: "0"' "default: rendered \"0\""
+  assert_eq "false" "$(jq -r '.tiers.ci | has("coverage_strict")' "$f")" "…and no coverage_strict key is written"
+  inst status --ci --json
+  assert_eq "false" "$(jq -r .tiers.ci.choices.coverage_strict <<<"$IOUT" 2>/dev/null || true)" "status --json: choices.coverage_strict false"
+  inst install --ci --coverage-strict
+  assert_eq "0" "$IRC" "--coverage-strict exits 0"
+  assert_contains "$(cat .github/workflows/doc-freshness-pr.yml)" 'DOC_SUPERPOWERS_COVERAGE_STRICT: "1"' "on: rendered \"1\""
+  assert_contains "$(cat .github/workflows/doc-freshness-pr.yml)" 'DOC_SUPERPOWERS_STRICT: "0"' "…--ci-strict stays off"
+  assert_eq "true" "$(jq -r '.tiers.ci.coverage_strict' "$f")" "recorded as .tiers.ci.coverage_strict: true"
+  assert_eq "false" "$(jq -r '.tiers.ci.ci_strict' "$f")" "…ci_strict unchanged"
+  assert_contains "$IOUT" "coverage strict true" "the install's choices line names it"
+  inst install --ci
+  assert_eq "0" "$IRC" "a plain install --ci exits 0"
+  assert_contains "$(cat .github/workflows/doc-freshness-pr.yml)" 'DOC_SUPERPOWERS_COVERAGE_STRICT: "1"' "…and keeps the recorded choice"
+  inst status --ci
+  assert_contains "$IOUT" "coverage strict true" "status --ci shows the recorded choice"
+  inst status --ci --json
+  assert_eq "true" "$(jq -r .tiers.ci.choices.coverage_strict <<<"$IOUT" 2>/dev/null || true)" "…and status --json, as a boolean"
+  inst status --check --ci
+  assert_eq "0" "$IRC" "status --check --ci reads a coverage-strict workflow as current"
+  inst install --ci --coverage-strict=true
+  assert_eq "0" "$IRC" "--coverage-strict=true exits 0"
+  before=$(_tree_state)
+  for bad in maybe 1 yes ''; do
+    inst install --ci "--coverage-strict=$bad"
+    assert_eq "2" "$IRC" "--coverage-strict='$bad': exit 2"
+  done
+  assert_contains "$IOUT" "--coverage-strict" "…the error names the option"
+  inst install --coverage-strict
+  assert_eq "2" "$IRC" "without --ci: exit 2 (it applies to the CI tier)"
+  assert_eq "$before" "$(_tree_state)" "…and nothing is written"
+  inst install --ci --coverage-strict=false
+  assert_eq "0" "$IRC" "--coverage-strict=false exits 0"
+  assert_contains "$(cat .github/workflows/doc-freshness-pr.yml)" 'DOC_SUPERPOWERS_COVERAGE_STRICT: "0"' "…renders \"0\""
+  assert_eq "false" "$(jq -r '.tiers.ci | has("coverage_strict")' "$f")" "…and removes the key"
+  assert_not_contains "$IOUT" "coverage strict" "…and the choices line no longer names it"
+  inst status --check --ci
+  assert_eq "0" "$IRC" "…status --check reads no drift"
+  teardown
+}
+
+test_ci_coverage_strict_legacy_inferred() {
+  echo "test: --coverage-strict read back from the rendered workflow when no install record holds the CI tier"
+  setup
+  mkdir -p .github/workflows
+  sed -e 's|__BASE_BRANCH__|main|g' -e 's|__CI_STRICT__|0|g' -e 's|__COVERAGE_STRICT__|1|g' \
+    "$HOOKS_DIR/ci/doc-freshness-pr.yml" > .github/workflows/doc-freshness-pr.yml
+  inst install --ci
+  assert_eq "0" "$IRC" "exits 0"
+  assert_contains "$(cat .github/workflows/doc-freshness-pr.yml)" 'DOC_SUPERPOWERS_COVERAGE_STRICT: "1"' "coverage strict kept (read from the installed workflow)"
+  assert_eq "true" "$(jq -r '.tiers.ci.coverage_strict' .claude/doc-superpowers/installed.json)" "…and recorded"
+  teardown
+}
+
 test_install_help_lists_index_resolve_as_shell_optin() {
   echo "test: install.sh help — doc-index-resolve under 'shell, opt-in by name'; --workflows=all's help says it never installs it; --resolve-test-workflow is described"
   local out optin claude
@@ -4510,6 +4682,8 @@ test_ci_index_resolve_is_opt_in_by_name
 test_ci_resolve_test_workflow_choice
 test_ci_resolve_test_pr_input_choice
 test_ci_resolve_pr_runs_choice
+test_ci_coverage_strict_choice
+test_ci_coverage_strict_legacy_inferred
 test_install_help_lists_index_resolve_as_shell_optin
 test_install_ci_helpers_false_still_wires_steps
 test_install_ci_version_comes_from_doc_tools

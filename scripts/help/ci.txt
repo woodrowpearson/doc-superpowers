@@ -8,7 +8,7 @@ Default:    off. setup leaves CI at none. "hooks install --ci" on its own
 Terminal:   doc-superpowers hooks install --ci [--workflows=<csv|all|none>]
               [--base-branch NAME] [--cron EXPR] [--ci-strict[=true|false]]
               [--resolve-test-workflow=<file>] [--resolve-test-pr-input=<name>]
-              [--resolve-pr-runs=approved]
+              [--resolve-pr-runs=approved] [--coverage-strict[=true|false]]
             doc-superpowers setup --set ci.workflows=doc-freshness-pr
 Skill:      /doc-superpowers hooks install --ci
 Workflows:  11 templates.
@@ -25,7 +25,8 @@ Workflows:  11 templates.
                      doc-release  doc-review-pr  doc-spec-verify
                      (they need CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY)
 Options:    base branch main, cron "0 9 * * 1", strict off (strict makes a
-            stale doc fail the PR check instead of warn).
+            stale doc fail the PR check instead of warn), coverage strict
+            off (on: uncovered code or an unindexed doc fails the PR check).
 Stamps:     the PR check's comment also lists docs re-stamped current in the
             PR: attested (a reason recorded with update-index
             --unchanged-because) and unexplained (code moved, text unchanged,

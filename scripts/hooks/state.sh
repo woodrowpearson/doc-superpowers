@@ -31,6 +31,8 @@
 #                                           one (that dispatch's input for the number)
 #       "resolve_pr_runs": "approved",     ← only when --resolve-pr-runs gave it (a
 #                                           later step approves the push's own runs)
+#       "coverage_strict": true,           ← only when --coverage-strict is on (absent:
+#                                           off; a CI record without it reads false)
 #       "workflows": {                  ← the workflow set
 #         "doc-freshness-pr":       {"state": "installed", "installed_at": "…"},
 #         "doc-freshness-schedule": {"state": "uninstalled", "intentional": true}
@@ -71,6 +73,7 @@ STATE_MARKET=""   # recorded --marketplace-url ("" = none: the plugin's own repo
 STATE_RTW=""      # recorded --resolve-test-workflow ("" = none: nothing is dispatched)
 STATE_RPI=""      # recorded --resolve-test-pr-input ("" = none: the dispatch sends no inputs)
 STATE_RPR=""      # recorded --resolve-pr-runs ("" = none: the comment asks for a push)
+STATE_COVSTRICT="" # recorded --coverage-strict: "true", "false" (a CI record without the key), "" (no CI record)
 STATE_WF=""       # one line per workflow: name US state US intentional US installed_at
 
 # One jq pass: validate the shape, then emit the choices line and one line
@@ -93,7 +96,8 @@ _STATE_READ_JQ='
          ($ci.marketplace_url // "" | s),
          ($ci.resolve_test_workflow // "" | s),
          ($ci.resolve_test_pr_input // "" | s),
-         ($ci.resolve_pr_runs // "" | s)
+         ($ci.resolve_pr_runs // "" | s),
+         (if $ci == null then "" elif $ci.coverage_strict == true then "true" else "false" end)
        ] | join("\u001f")),
       (($ci.workflows // {}) | to_entries[]
        | [ (.key | s), (.value.state // "" | s), (.value.intentional // false | s), (.value.installed_at // "" | s) ]
@@ -104,7 +108,7 @@ _STATE_READ_JQ='
 # it exists but cannot be used; the caller must then write nothing.
 state_load() {
   STATE_PRESENT=0 STATE_RECOVERY=0 STATE_DIRTY=0 STATE_ERROR="" STATE_HAS_CI=0
-  STATE_BASE="" STATE_CRON="" STATE_STRICT="" STATE_MARKET="" STATE_RTW="" STATE_RPI="" STATE_RPR="" STATE_WF=""
+  STATE_BASE="" STATE_CRON="" STATE_STRICT="" STATE_MARKET="" STATE_RTW="" STATE_RPI="" STATE_RPR="" STATE_COVSTRICT="" STATE_WF=""
   if [ ! -e "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ]; then
     if [ -e "$STATE_CORRUPT" ]; then
       # shellcheck disable=SC2034  # read by install.sh, which sources this file
@@ -124,7 +128,7 @@ state_load() {
   fi
   STATE_PRESENT=1
   first="${out%%$'\n'*}"
-  IFS="$_SEP" read -r STATE_HAS_CI STATE_BASE STATE_CRON STATE_STRICT STATE_MARKET STATE_RTW STATE_RPI STATE_RPR <<<"$first"
+  IFS="$_SEP" read -r STATE_HAS_CI STATE_BASE STATE_CRON STATE_STRICT STATE_MARKET STATE_RTW STATE_RPI STATE_RPR STATE_COVSTRICT <<<"$first"
   case "$out" in
     *$'\n'*) STATE_WF="${out#*$'\n'}" ;;
   esac
@@ -214,13 +218,14 @@ state_mark_uninstalled() {
 }
 
 # state_set_choices <base_branch> <cron> <true|false> <marketplace_url | ""> <resolve_test_workflow | "">
-#   <resolve_test_pr_input | ""> <resolve_pr_runs | "">
+#   <resolve_test_pr_input | ""> <resolve_pr_runs | ""> <coverage_strict: true|false>
 state_set_choices() {
   if [ "$STATE_HAS_CI" != 1 ] || [ "$1" != "$STATE_BASE" ] || [ "$2" != "$STATE_CRON" ] || [ "$3" != "$STATE_STRICT" ] \
-    || [ "$4" != "$STATE_MARKET" ] || [ "$5" != "$STATE_RTW" ] || [ "$6" != "$STATE_RPI" ] || [ "$7" != "$STATE_RPR" ]; then
+    || [ "$4" != "$STATE_MARKET" ] || [ "$5" != "$STATE_RTW" ] || [ "$6" != "$STATE_RPI" ] || [ "$7" != "$STATE_RPR" ] \
+    || [ "$8" != "$STATE_COVSTRICT" ]; then
     STATE_DIRTY=1
   fi
-  STATE_HAS_CI=1 STATE_BASE="$1" STATE_CRON="$2" STATE_STRICT="$3" STATE_MARKET="$4" STATE_RTW="$5" STATE_RPI="$6" STATE_RPR="$7"
+  STATE_HAS_CI=1 STATE_BASE="$1" STATE_CRON="$2" STATE_STRICT="$3" STATE_MARKET="$4" STATE_RTW="$5" STATE_RPI="$6" STATE_RPR="$7" STATE_COVSTRICT="$8"
 }
 
 # shellcheck disable=SC2016  # jq program
@@ -235,6 +240,7 @@ _STATE_WRITE_JQ='
       | (if $rtw != "" then .resolve_test_workflow = $rtw else del(.resolve_test_workflow) end)
       | (if $rpi != "" then .resolve_test_pr_input = $rpi else del(.resolve_test_pr_input) end)
       | (if $rpr != "" then .resolve_pr_runs = $rpr else del(.resolve_pr_runs) end)
+      | (if $cs == "true" then .coverage_strict = true else del(.coverage_strict) end)
       | .workflows = (reduce ($wf | split("\n")[] | select(length > 0) | split("\u001f")) as $r ({};
           .[$r[0]] = (if $r[1] == "installed"
                       then {state: "installed"} + (if ($r[3] // "") != "" then {installed_at: $r[3]} else {} end)
@@ -249,11 +255,11 @@ state_flush() {
   [ "$STATE_PRESENT" = 1 ] || src=/dev/null
   if [ "$STATE_PRESENT" = 1 ]; then
     new=$(jq --arg schema "$STATE_SCHEMA" --arg b "$STATE_BASE" --arg c "$STATE_CRON" --arg s "$STATE_STRICT" \
-      --arg m "$STATE_MARKET" --arg rtw "$STATE_RTW" --arg rpi "$STATE_RPI" --arg rpr "$STATE_RPR" --arg wf "$STATE_WF" "$_STATE_WRITE_JQ" "$src") || die "cannot update $STATE_FILE"
+      --arg m "$STATE_MARKET" --arg rtw "$STATE_RTW" --arg rpi "$STATE_RPI" --arg rpr "$STATE_RPR" --arg cs "$STATE_COVSTRICT" --arg wf "$STATE_WF" "$_STATE_WRITE_JQ" "$src") || die "cannot update $STATE_FILE"
     [ "$new" != "$(cat "$STATE_FILE")" ] || return 0
   else
     new=$(jq -n --arg schema "$STATE_SCHEMA" --arg b "$STATE_BASE" --arg c "$STATE_CRON" --arg s "$STATE_STRICT" \
-      --arg m "$STATE_MARKET" --arg rtw "$STATE_RTW" --arg rpi "$STATE_RPI" --arg rpr "$STATE_RPR" --arg wf "$STATE_WF" "{} | $_STATE_WRITE_JQ") || die "cannot build $STATE_FILE"
+      --arg m "$STATE_MARKET" --arg rtw "$STATE_RTW" --arg rpi "$STATE_RPI" --arg rpr "$STATE_RPR" --arg cs "$STATE_COVSTRICT" --arg wf "$STATE_WF" "{} | $_STATE_WRITE_JQ") || die "cannot build $STATE_FILE"
   fi
   tmp_beside "$STATE_FILE"
   printf '%s\n' "$new" > "$_TMP"

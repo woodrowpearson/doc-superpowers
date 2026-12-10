@@ -712,6 +712,20 @@ assert_contains "$_rev" 'Bash(.github/scripts/doc-tools.sh attested:*)' \
 assert_not_contains "$_resp" 'doc-tools.sh attested' "…its respond job does not"
 assert_contains "$(grep -F -- '--allowedTools' "$CI/doc-pr-full-cycle.yml")" 'Bash(.github/scripts/doc-tools.sh:*)' \
   "doc-pr-full-cycle's doc-tools.sh:* grant covers the attested verb"
+# review-pr and audit read the coverage verb: the review job grants it (the
+# respond job does not); doc-pr-full-cycle's doc-tools.sh:* already covers it.
+assert_contains "$_rev" 'Bash(.github/scripts/doc-tools.sh coverage:*)' \
+  "doc-review-pr's review job grants the coverage verb (review-pr reports coverage)"
+assert_not_contains "$_resp" 'doc-tools.sh coverage' "…its respond job does not grant coverage"
+assert_contains "$(grep -F -- '--allowedTools' "$CI/doc-pr-full-cycle.yml")" 'Bash(.github/scripts/doc-tools.sh:*)' \
+  "doc-pr-full-cycle's doc-tools.sh:* grant covers the coverage verb"
+_skill_cov=$SKILLMD
+assert_contains "$_skill_cov" '"$DOC_TOOLS" coverage --range "$BASE...HEAD"' "SKILL.md review-pr step runs coverage over the range"
+assert_contains "$_skill_cov" 'never "covered"' "SKILL.md review-pr coverage failure is never read as covered"
+assert_contains "$_skill_cov" 'Coverage: every changed file is covered' "SKILL.md review-pr names the all-covered line"
+assert_contains "$_skill_cov" '`doc-tools.sh coverage`' "SKILL.md tool table has a coverage row"
+assert_contains "$_skill_cov" '"$DOC_TOOLS" coverage`' "SKILL.md audit runs coverage without a range"
+assert_contains "$(cat "$REPO_ROOT/references/output-templates.md")" '### Coverage' "audit report template has a Coverage section"
 # The unattended templates that run update never re-stamp a doc on their own:
 # they list for a human the docs that are unchanged but still true.
 for _wf in doc-audit-update doc-pr-full-cycle; do
