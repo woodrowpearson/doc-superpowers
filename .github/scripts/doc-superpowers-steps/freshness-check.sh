@@ -75,11 +75,18 @@ out() {
 }
 
 # fail <why>: the check could not run. Never a count.
+# Under DOC_SUPERPOWERS_COVERAGE_STRICT=1 with a range, a check that could not
+# run never reached coverage, so it fails closed too.
 fail() {
   out status failed
-  if [ "$MODE" = gate ] && [ "$STRICT" != 1 ]; then
+  if [ "$MODE" = gate ] && [ "$STRICT" != 1 ] \
+     && { [ "$COVERAGE_STRICT" != 1 ] || [ -z "${RANGE:-}" ]; }; then
     echo "::warning::doc-superpowers: the freshness check could not run: $1. Nothing is known to be current (DOC_SUPERPOWERS_STRICT is off, so the PR is not blocked)."
     exit 0
+  fi
+  if [ "$MODE" = gate ] && [ "$STRICT" != 1 ]; then
+    echo "::error::doc-superpowers: the freshness check could not run: $1, so coverage was not checked (DOC_SUPERPOWERS_COVERAGE_STRICT=1)."
+    exit 1
   fi
   echo "::error::doc-superpowers: the freshness check could not run: $1."
   exit 1
@@ -260,7 +267,7 @@ case "$MODE" in
            + [$c[:200][] | "  - \(clean)"]
          else [] end)
       + (if ($n | length) > 0 then
-           ["New docs not in the index (doc-tools.sh add-entry):"]
+           ["Docs in this change the index lacks (doc-tools.sh add-entry):"]
            + [$n[:200][] | "  - \(clean)"]
          else [] end)
       | .[]' "$report" || echo "Coverage: cannot be printed from $report."

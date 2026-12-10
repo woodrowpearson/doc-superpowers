@@ -111,7 +111,7 @@ jobs:
                   ...(uncovered.length > 50 ? [`- …and ${uncovered.length - 50} more: see the job log.`] : []));
               }
               if (unindexed.length > 0) {
-                coverLines.push('', `### New docs not in the index (${unindexed.length})`, '',
+                coverLines.push('', `### Docs in this change the index lacks (${unindexed.length})`, '',
                   'Docs the index does not hold: add them with `doc-tools.sh add-entry`.', '',
                   ...unindexed.slice(0, 50).map((p) => `- ${code(p)}`),
                   ...(unindexed.length > 50 ? [`- …and ${unindexed.length - 50} more: see the job log.`] : []));

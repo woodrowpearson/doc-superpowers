@@ -5853,7 +5853,7 @@ test_freshness_gate_lists_coverage() {
   assert_contains "$log" "Uncovered code in this change (no living doc lists it):" "the log has the Uncovered section"
   assert_contains "$log" "  - other/x.js" "…its paths, each prefixed"
   assert_contains "$log" "  - other/c?d.js" "…a control character printed as ?"
-  assert_contains "$log" "New docs not in the index (doc-tools.sh add-entry):" "…and the New docs section"
+  assert_contains "$log" "Docs in this change the index lacks (doc-tools.sh add-entry):" "…and the New docs section"
   assert_contains "$log" "  - docs/new.md" "…with the doc"
   assert_eq "0" "$(LC_ALL=C tr -cd '\000-\010\013-\037\177' < "$out.log" | wc -c | tr -d ' ')" "no control character reaches the log"
   assert_eq "" "$(tr '\r' '\n' < "$out.log" | grep -n '^[[:space:]]*::' | grep -v '::notice::' || true)" "no log line is a workflow command"
@@ -5864,7 +5864,7 @@ test_freshness_gate_lists_coverage() {
   report=$(_out "$out" report)
   assert_eq "0|[]|[]|0|0" "$rc|$(jq -c '.uncovered' "$report")|$(jq -c '.unindexed' "$report")|$(_out "$out" uncovered)|$(_out "$out" unindexed)" "none: two empty arrays, counts 0"
   assert_not_contains "$(cat "$out.log")" "Uncovered code in this change" "none: no Uncovered section"
-  assert_not_contains "$(cat "$out.log")" "New docs not in the index" "none: no New docs section"
+  assert_not_contains "$(cat "$out.log")" "Docs in this change the index lacks" "none: no New docs section"
 
   # The verb failing: arrays absent, coverage_error one line, verdict unchanged.
   wrap="$(harness_mktemp_d wrap)/doc-tools.sh"
@@ -5927,6 +5927,20 @@ test_freshness_check_coverage_strict() {
   rc=0
   run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=1 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
   assert_eq "0" "$rc" "the verb failing under DOC_SUPERPOWERS_STRICT alone: exit 0 (report only)"
+
+  # check-freshness failing never reaches coverage: under coverage strict
+  # with a range that fails closed too; without the switch it stays a warning.
+  # shellcheck disable=SC2016  # the wrapper's own expansions
+  printf '#!/bin/sh\n[ "$1" = check-freshness ] && { echo "ERROR: invented freshness failure" >&2; exit 1; }\nexec "%s/.github/scripts/doc-tools.sh" "$@"\n' "$repo" > "$wrap"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=0 DOC_SUPERPOWERS_COVERAGE_STRICT=1 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
+  log=$(cat "$out.log")
+  assert_eq "1|failed" "$rc|$(_out "$out" status)" "coverage strict, check-freshness failing: exit 1 (fails closed), status failed"
+  assert_contains "$(grep '::error::' <<<"$log")" "DOC_SUPERPOWERS_COVERAGE_STRICT=1" "…its ::error:: names the coverage switch"
+  assert_not_contains "$log" "the PR is not blocked" "…never says the PR is not blocked"
+  rc=0
+  run_installed "$repo" "$out" RANGE="$rng" DOC_SUPERPOWERS_STRICT=0 DOC_SUPERPOWERS_COVERAGE_STRICT=0 DOC_TOOLS="$wrap" -- "$FRESHNESS" gate || rc=$?
+  assert_eq "0|failed" "$rc|$(_out "$out" status)" "check-freshness failing, both switches off: exit 0 (warning), status failed"
 
   # No range (no PR context): coverage does not run, nothing to judge.
   rc=0
@@ -6044,7 +6058,7 @@ test_pr_comment_lists_coverage() {
   assert_contains "$body" "### Uncovered code in this change (2)" "…with the Uncovered heading and count"
   assert_contains "$body" "- \`src/a'b.js\`" "…a path in a code span, its backtick replaced"
   assert_contains "$body" "- \`other/x.js\`" "…each path one item"
-  assert_contains "$body" "### New docs not in the index (1)" "…and the New docs heading"
+  assert_contains "$body" "### Docs in this change the index lacks (1)" "…and the New docs heading"
   assert_contains "$body" "- \`docs/new.md\`" "…with the doc"
 
   jq -n '{summary: {stale: 0, missing: 0, affected: 1}, docs: {}, uncovered: [range(0;60) | "src/f\(.).js"], unindexed: []}' > "$dir/many.json"
