@@ -245,7 +245,7 @@ b_reset() {
   git clean -qfd src docs
 }
 # The first <n> code files, spread over the modules, from offset <s>.
-b_pick() { git ls-files src | awk -v n="$1" -v s="$2" -v t="$B_FILES" 'NR % int(t / n) == s' | head -n "$1"; }
+b_pick() { git ls-files src | awk -v n="$1" -v s="$2" -v t="$B_FILES" 'NR % int(t / n) == s && c < n { print; c++ }'; }
 b_touch() { while IFS= read -r p; do echo "edit" >> "$p"; done; }
 
 s_staged100() { b_reset; b_pick 100 1 > "$B_ROOT/p100"; b_touch < "$B_ROOT/p100"; xargs git add -- < "$B_ROOT/p100"; }

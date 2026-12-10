@@ -1818,7 +1818,7 @@ stage_added_entry() {
 _argv_calls_all_flagged() {
   local n bad
   n=$(grep -c '^check-freshness' "$ARGV_LOG" || true)
-  bad=$(grep '^check-freshness' "$ARGV_LOG" | grep -vc -- '--no-commits-behind' || true)
+  bad=$(grep '^check-freshness' "$ARGV_LOG" | grep -vc -e ' --no-commits-behind$' -e ' --no-commits-behind ' || true)
   [ "$n" -gt 0 ] && [ "$bad" -eq 0 ]
 }
 
