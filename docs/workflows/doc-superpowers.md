@@ -28,6 +28,7 @@ flowchart LR
   C -->|diagram| H["Check Mermaid blocks → Regenerate"]
   C -->|sync| I["Reconcile the index with docs/"]
   C -->|archive| AR["List archive candidates → Move the named docs"]
+  C -->|amend| AM["Boundary → amend --dry-run → Dated AMENDED block"]
   C -->|spec-generate| SG["Parse design doc → Formal specs"]
   C -->|spec-inject| SI["Inject spec tasks / Track drift"]
   C -->|spec-verify| SV["Compliance check / Review findings"]
@@ -38,6 +39,7 @@ flowchart LR
   H --> J
   I --> J
   AR --> J
+  AM --> J
   SG --> J
   SI --> J
   SV --> J
@@ -353,6 +355,20 @@ Update is the **write counterpart** to audit's read-only analysis. It consumes a
 
 In a CI run (`GITHUB_ACTIONS` or `CI` set) the flow only lists: `archive --apply` refuses there (exit 1). The weekly `doc-freshness-schedule` lists the same candidates in its run summary through `archive-report.sh`.
 
+## Process: `amend` — Correct Approved Text
+
+`doc-tools.sh amend` writes one dated `AMENDED` block at the end of a section of approved text — a spec at `Approved`, `Implemented` or `Active`, an ADR at `Active` or `Accepted` — outside a plan, citing the record that says why (`--cite`: a repository path that exists, or a URL). The block appends; the old text stays. The verb then re-records the doc as an edit, never attested. When to amend and when to supersede: `references/doc-spec.md` → *Amending or superseding (ADRs and specs)*. Inside a plan, an `:amends` spec or spec-first's `Task N.0` writes the block with `--landed-by <plan>:<task>` instead.
+
+### Steps
+
+1. Read the doc and its index entry (`"$DOC_TOOLS" status <doc>`); refuse a doc the verb would refuse, with its reason
+2. Show the boundary and route: a doc not approved yet is edited directly (then `update-index`); a reversed ADR `## Decision`, or a doc replaced whole, is a supersession (a new doc, on the user's yes), not an amend; anything else is an amend
+3. On a claims host, when the amendment changes a claim anchor's sentence: the Direction protocol outside a plan (`references/spec-lifecycle-protocol.md` → **Amending outside a plan**); `CODE-DIVERGES` means no amend
+4. Show the block and its place with `amend … --dry-run`, then run the verb on the user's yes. Exit 1 refused, nothing written; exit 2 usage
+5. Report the line the verb printed (`amended <doc> § <heading>`)
+
+In a CI run nobody answers: the flow reports the proposed block and writes nothing.
+
 ## Process: `setup` and `help`
 
 `setup` is the guided entry point for a repository (`references/setup.md`). It does not run discovery: it routes to `"$ROOT/scripts/doc-superpowers" setup` (`scripts/setup/setup.sh`), which probes what is installed (`install.sh status --json` for the git, Claude, CI and doc-search tiers, the records, host checks), starts from the team record or the fixed safe defaults (the merge driver, the 5 report-only git hooks, the 3 Claude hooks; no doc-search, CI, ledger, claims or terminal command), and plans the selection against what is installed.
@@ -648,6 +664,7 @@ Two modes: **plan phase** (inject spec maintenance tasks into implementation pla
 - `--phase=plan`
 - `--plan=<path>` — Path to the implementation plan
 - `--specs=<paths>` — Comma-separated paths to governing specs. Each path may carry an optional role suffix — `<path>:target`, `<path>:constraint` or `<path>:amends` — declaring whether the work is expected to advance that spec, only reads it, or corrects what it *says* without building its surface (an amendment: status-neutral, verified as landed). Unsuffixed paths are resolved by inference at execution time, and inference never yields `:amends`. See **Spec Status Model → Spec roles** in `references/spec-lifecycle-actions.md`
+- `--spec-first` — Optional, opt-in. Adds step 1d's `Task N.0` to each chunk; without it the plan gets none
 
 **Steps:**
 
@@ -656,6 +673,7 @@ The numbers and task names are those of `references/spec-lifecycle-actions.md`. 
 1. Read the plan document and identify chunk boundaries (`## Chunk N:` or `### Task N:` headings)
 1b. **Claims lines** — give each implementation task a `**Claims:**` line naming the claims it builds (or `**Claims:** none — <reason>`)
 1c. **Related work** — before the first task, paste `ledger sweep --plan <plan>` as the plan's `## Related work` table (confirmed relations, then candidates); the author marks each row `include` or `exclude: <reason>`, and `ledger validate --plan <plan>` checks the marks (advisory; `--strict` blocks). An `include` row also links the plan to that item for `ledger upkeep` (a spec or ADR amendment that cites the plan goes to the item it links). Routed on the ledger's 0/1/2/3 exit family
+1d. **`Task N.0`, spec-first** (with `--spec-first` only) — at the start of each chunk whose planned files meet a target or unsuffixed spec's `code_refs` (`check-freshness --code-refs-from -`): write the chunk's changed behaviour into those specs before any code task runs — a direct edit for a spec not approved at plan time, a dated `AMENDED` block (`amend … --landed-by <plan>:N.0`) for an approved one — and list each spec and section under **Spec changes**. The chunk's `Task N+1` checks every entry before Step 1 (the landed-check for an approved spec, a diff against the branch base for one that was not), and skips `update-index` for a spec the verb re-recorded unless Steps 1–3 wrote to it again
 2. **`Task N+1`, per chunk** — append a **guarded** spec update task — read the spec's current `Status` first, then apply the **Spec Status Model**; verify Implementation Notes, refine `code_refs` (`set-code-refs`), run `update-index`
 2b. **`Task N+1g`, Claims gate (chunk N)** — in each chunk, before its `Task N+1`: `claims gate --plan <plan> --chunk <N>`, run by the orchestrating agent, which promotes what the chunk built — a test claim through `claims promote`, a lint, log or judge claim by a reviewed status edit — and reconciles every red claim through the direction protocol before the next chunk starts
 2c. **`Task N+1n`, Ledger notices (chunk N)** — at the end of each chunk: `ledger notices --gate`, run by the orchestrating agent; an unacked `stop` (exit 1) is reconciled, or acked with a `Ledger-Ack: <id> — <clause>` trailer, before the next chunk starts; exit 2 — including "could not verify", when the in-flight fetch failed and only a stale copy or the refs here could decide — is never green
@@ -682,6 +700,8 @@ Runs after each plan chunk completes (not after every individual task). With the
    - **Amendment** (`:amends`) — neither: the spec's text was meant to change, so a staleness flag on it is expected; no `Status`, Implementation Notes or `code_refs` write. Until the plan task that writes the `AMENDED` block (Task N) has run, report "amendment pending (Task N)" and check nothing; from then on, run the landed-check (with no `--plan`, block-present only, plus `WARN: amendment citation unverified (no --plan)`). `update-index` refreshes the hash when this phase is the writer, and is left to the plan's `Task N+1a` otherwise
 3. **Status transitions**: governed by the **Spec Status Model** in `references/spec-lifecycle-actions.md` — the ladder is `Draft` → `In Review` → `Approved` → `Implemented`, monotonic, with exempt statuses, constraint specs and amendment specs never transitioned. This phase itself only ever writes `Draft` → `In Review`: `Implemented` belongs to the plan's finalize task (`Task N+2`), and `Approved` is human-set — no action writes it. In a claims-enabled project a target is also held short of `Implemented` until its claims clear the final gate (**Spec Status Model → R5**)
 4. Output updated spec files (if aligned and this phase is the writer), pending or landed amendment reports, or deviation flags (if drifted)
+
+With `--spec-first`, nothing changes here: the chunk's `Task N.0` writes the spec changes, and its `Task N+1` checks them.
 
 ![spec-inject Sequence](diagrams/sequence-spec-inject.png)
 
@@ -765,7 +785,7 @@ Two modes: **post-execute** (final compliance check before merging) and **review
 0. **Claims verdict** (claims-enabled projects only) — `claims attest --plan <plan> --final`: exit 1 is a FAIL, exit 2 reports "claims verdict owed" (never a PASS), and so does a run without `--plan` (there is no plan to attest); the report includes its amendment batch
 1. **Existence check** — run `doc-tools.sh check-freshness` across all specs in scope
 2. **Staleness check** — are any specs still flagged stale after all tasks completed?
-3. **Status check** — is every spec the Spec Status Model requires to reach `Implemented` there? Constraint references, exempt statuses, and targets held at `In Review` (or left at `Approved`) with recorded remaining scope are not findings. Each `:amends` spec gets the amendment landed-check instead. The check also emits four non-blocking **P3 informational** lines — inferred constraints, unrecognized statuses, amendments verified as landed, and targets held at `In Review` by design
+3. **Status check** — is every spec the Spec Status Model requires to reach `Implemented` there? Constraint references, exempt statuses, and targets held at `In Review` (or left at `Approved`) with recorded remaining scope are not findings. Each `:amends` spec gets the amendment landed-check instead. With `--plan` naming a plan injected with `--spec-first`, every `Task N.0` **Spec changes** entry gets the spec-first check; a miss is a FAIL, "spec-first change not landed" (without `--plan`, no check and no WARN). The check also emits four non-blocking **P3 informational** lines — inferred constraints, unrecognized statuses, amendments verified as landed, and targets held at `In Review` by design
 4. **Coverage check** — five-way alignment:
    - **Design doc → Specs**: does each design section have a corresponding formal spec?
    - **Specs → Code**: do spec `code_refs` directories/files exist with implementation?
@@ -773,8 +793,8 @@ Two modes: **post-execute** (final compliance check before merging) and **review
    - **CLAUDE.md → Filesystem**: do CLAUDE.md's Directory Structure, Key Files, and Commands sections match the current project state?
    - **README.md → Capabilities**: do README.md's feature list, action list, and usage examples match current project capabilities?
 5. **PASS/FAIL verdict**:
-   - **PASS**: every spec the Status check requires to be `Implemented` is, every `:amends` spec's amendment landed and cites this plan, no unresolved deviations, no uncovered design intent, CLAUDE.md and README.md are current, and claims are disabled or `claims attest --final` exited 0
-   - **FAIL**: any spec the Status check requires to be `Implemented` is not, an `:amends` spec whose `AMENDED` block is absent or unattributed, unresolved deviations, uncovered design intent, CLAUDE.md/README.md staleness, or claims enabled and `claims attest --final` exiting 1. Its exit 2, or no `--plan`, is "claims verdict owed": never a PASS
+   - **PASS**: every spec the Status check requires to be `Implemented` is, every `:amends` spec's amendment landed and cites this plan, every spec-first change landed, no unresolved deviations, no uncovered design intent, CLAUDE.md and README.md are current, and claims are disabled or `claims attest --final` exited 0
+   - **FAIL**: any spec the Status check requires to be `Implemented` is not, an `:amends` spec whose `AMENDED` block is absent or unattributed, a spec-first change not landed, unresolved deviations, uncovered design intent, CLAUDE.md/README.md staleness, or claims enabled and `claims attest --final` exiting 1. Its exit 2, or no `--plan`, is "claims verdict owed": never a PASS
 6. **Output compliance report** with verdict, summary, details table, unresolved items, the four P3 informational lines (inferred constraints, unrecognized statuses, amendments verified as landed, targets held at `In Review` by design), and recommendation
 
 ### Review Mode
@@ -789,7 +809,7 @@ Two modes: **post-execute** (final compliance check before merging) and **review
 1. **Map changed files to governing specs** via `.doc-index.json` `code_refs`
 2. **Run `check-freshness` on affected specs**
 3. **Coverage gap detection** — flag changed files with no governing spec as "unspecified changes"
-3b. **Amendment landed-check** — for each `:amends` spec, the post-execute check; no attributed block → **P1 Amendment not landed**
+3b. **Amendment landed-check** — for each `:amends` spec, the post-execute check; no attributed block → **P1 Amendment not landed**; with `--plan` naming a plan injected with `--spec-first`, the spec-first check on each `Task N.0` entry → **P1 Spec-first change not landed**
 3c. **Claims** (claims-enabled projects only) — `claims run --planes-of <base>...HEAD` and `claims validate --all`'s V9 items; a red claim or an open V9 item → **P1 Claim red**. A CI run skips it: there `doc-spec-verify.yml`'s non-AI `claims` job is the 3c check (the AI step is granted no claims verb, which would run the PR's own adapters)
 4. **Produce review findings** in standard severity format (P1 Stale, P2 Incomplete, P3 Style)
 
@@ -860,12 +880,13 @@ Claims are enabled when `docs/spec-claims/` exists. The chunk gate and the final
 | `/doc-superpowers diagram [scope]` | Regenerate architecture and workflow diagrams |
 | `/doc-superpowers sync` | Sync doc index with filesystem |
 | `/doc-superpowers archive` | List the docs ready for `docs/archive/` and move exactly the ones the user names (`doc-tools.sh archive --apply <doc>…`); in CI it only lists |
+| `/doc-superpowers amend <doc> [--section "<heading>"] [--cite <record>]` | Correct approved spec or ADR text with one dated `AMENDED` block citing its record (`doc-tools.sh amend`, `--dry-run` first, on the user's yes); in CI it only proposes |
 | `/doc-superpowers hooks install [--git] [--claude] [--ci] [--all] [--ledger] [--ledger-claude] [--search] [--search-gate]` | Install workflow hooks into target project (the ledger and doc-search sets: opt-in, never in `--all`) |
 | `/doc-superpowers hooks status [--git] [--claude] [--ci] [--all] [--ledger] [--ledger-claude] [--search] [--search-gate]` | Show installed hooks per tier, and each opt-in set |
 | `/doc-superpowers hooks uninstall [--git] [--claude] [--ci] [--all] [--ledger] [--ledger-claude] [--search] [--search-gate]` | Remove installed hooks |
 | `/doc-superpowers release [--from=<ref>]` | Draft release notes entry from git history (`--from` overrides the range start) |
 | `/doc-superpowers spec-generate --design-doc=<path>` | Generate formal specs from a design document |
-| `/doc-superpowers spec-inject --phase=plan --plan=<path> --specs=<paths>` | Inject spec maintenance tasks into implementation plan |
+| `/doc-superpowers spec-inject --phase=plan --plan=<path> --specs=<paths> [--spec-first]` | Inject spec maintenance tasks into implementation plan (`--spec-first`: a `Task N.0` per chunk that writes its spec changes first) |
 | `/doc-superpowers spec-inject --phase=execute --specs=<paths> [--plan=<path>]` | Detect drift and update spec status after chunk |
 | `/doc-superpowers spec-verify --mode=post-execute --specs=<paths> --design-doc=<path> [--plan=<path>]` | Final compliance check with PASS/FAIL verdict (`--plan`: full amendment landed-check) |
 | `/doc-superpowers spec-verify --mode=review --changed-files=<paths> [--specs=<paths>] [--plan=<path>]` | Spec coverage findings for code review |
@@ -879,8 +900,9 @@ Claims are enabled when `docs/spec-claims/` exists. The chunk gate and the final
 
 | Script | What it does | Used by |
 |--------|--------------|---------|
-| `scripts/doc-tools.sh` (25 subcommands, `claims`, `ledger`, `writing`, `diagram` and `archive` among them) — index writers: `build-index`, `update-index`, `add-entry`, `remove-entry`, `move-entry`, `set-code-refs`, `set-doc-type`, `upgrade-entries`, `deprecate-entry`, `undeprecate-entry` | Write `docs/.doc-index.json` under its lock, one verb per kind of change (SKILL.md *Index-write routing*). Only `update-index` re-baselines a doc, and only one read against its code (one whose code moved while its text did not needs `--unchanged-because "<why>"`, recorded as an `attested` stamp); `set-doc-type` retypes an entry in place, e.g. when a doc becomes a record; `upgrade-entries` fills pre-v3 entries' `code_oids` without a baseline reset; `move-entry` also repoints other entries' links and `code_refs` to the moved doc; the read-only `audit-merges` replays index merges through the driver to find silent reverts; `archive` lists the docs ready for `docs/archive/` and, with `--apply`, moves them through `move-entry --stdin` and `deprecate-entry` | `init`, `update`, `sync`, `archive`, `spec-generate`, `spec-inject` |
+| `scripts/doc-tools.sh` (26 subcommands, `claims`, `ledger`, `writing`, `diagram`, `archive` and `amend` among them) — index writers: `build-index`, `update-index`, `add-entry`, `remove-entry`, `move-entry`, `set-code-refs`, `set-doc-type`, `upgrade-entries`, `deprecate-entry`, `undeprecate-entry` | Write `docs/.doc-index.json` under its lock, one verb per kind of change (SKILL.md *Index-write routing*). Only `update-index` re-baselines a doc, and only one read against its code (one whose code moved while its text did not needs `--unchanged-because "<why>"`, recorded as an `attested` stamp); `set-doc-type` retypes an entry in place, e.g. when a doc becomes a record; `upgrade-entries` fills pre-v3 entries' `code_oids` without a baseline reset; `move-entry` also repoints other entries' links and `code_refs` to the moved doc; the read-only `audit-merges` replays index merges through the driver to find silent reverts; `archive` lists the docs ready for `docs/archive/` and, with `--apply`, moves them through `move-entry --stdin` and `deprecate-entry` | `init`, `update`, `sync`, `archive`, `spec-generate`, `spec-inject` |
 | `scripts/doc-tools.sh` — read-only checks: `check-freshness`, `status`, `attested`, `implementation-status` | Report freshness (`status`: one doc's; `check-freshness`: all, or scoped by `--tree` / `--code-refs-from`; both show a current doc's `attested` stamp and count them in `summary.attested`), list the attested stamps in force or, with `--range`, the attested and unexplained stamps a range brings (`attested`), or an ADR's or SPEC's realization state | Discovery, `audit`, `review-pr`, `update`, `sync`, `spec-*`, the hooks and CI |
+| `scripts/doc-tools.sh` — `amend` | Writes one dated `AMENDED` block at the end of a section of an approved spec or ADR (`--cite <record>` or `--landed-by <plan>:<task>`), then re-records the doc as an edit, never attested; `--dry-run` shows the block; exit 1 refused with nothing written, 2 usage | `amend`; spec-first's `Task N.0` and an amendment task (`--landed-by`) |
 | `scripts/doc-tools.sh` — `set-implementation` | Writes one entry of an ADR's `Implementation:` or a SPEC's `Realized-by:` block; `update-index` records the entries in the index | No flow above calls it |
 | `scripts/doc-tools.sh` — `bump-version`, `check-version`, `fragments list` / `validate` / `merge` | Write and verify the version in the manifests the project has; list, validate and merge the per-PR release-notes fragments | `release` (steps 3, 8, 9); the CI release templates |
 | `scripts/doc-tools.sh` — `claims validate` / `run` / `promote` / `render` / `gate` / `attest` / `rulings` | Executable spec claims (`references/spec-claims.md`): check sidecars and claims, run claim-bound checks, prove and promote a test claim to `built`, render a doc's claim status block, record the chunk and final gate verdicts, print the amendment batch. Every verb is inert (`enabled: false`, exit 0) without `docs/spec-claims/` | `spec-generate`, `spec-inject` (the gate tasks it injects), `spec-verify`; the git hooks and the CI claims step |
@@ -916,7 +938,7 @@ flowchart LR
   subgraph S2["Phase 2: Action Execution"]
     E{"Route to action"} -->|init, audit, review-pr, update| F["Dispatch parallel agents"]
     E -->|release| FR["Dispatch one drafting agent"]
-    E -->|hooks, sync, diagram, spec actions, ledger| FN["Run inline, no agent"]
+    E -->|hooks, sync, diagram, amend, spec actions, ledger| FN["Run inline, no agent"]
     F --> G["Collect findings"]
     G --> GA{"Writes docs?"}
     GA -->|audit| GR["Write the report to docs/plans/"]
@@ -973,6 +995,7 @@ The phases are the three of the pipeline flowchart above.
 | Audit report review | After audit writes report to docs/plans/ | Review findings, decide to update | Decision to run update |
 | Doc move confirmation | Before `init` or `update` migrates flat docs, `update` archives or deletes one, `archive` moves the docs the user names, or `spec-generate` supersedes one | Approve the list of what moves where | Docs moved, or (in CI, or without a yes) left in place and reported |
 | Ledger bootstrap review | `init` step 12b (ledger opt-in): after the first `ledger init --report`, and again before `--accept` | Edit the proposed registry (`docs/ledger/ledgers.proposed.json`); after the second report (`--registry` the proposal) fill the decisions file; open items' decisions are the user's alone | `ledger init --accept` applies exactly what was decided; undecided open items stay `unassigned` |
+| Amend block review | `amend` step 4, after `amend --dry-run` | Approve the block and the section it goes in | Block written and the doc re-recorded, or (in CI, or without a yes) proposed only |
 | Init commit offer | `init` step 13, after generation | Accept or decline committing the docs, the index and CLAUDE.md / README.md | Commit made, or the verification gate stays open |
 | `hooks --ci` consent | Before `hooks install --ci` | Review each workflow's permissions and commits, what an AI job's agent can reach, and the recommendation to protect the base branch and `release/**`; name the workflows agreed to | Only the workflows agreed to are installed |
 | Diff review | After update | Review git diff of changes | Approval to commit |
