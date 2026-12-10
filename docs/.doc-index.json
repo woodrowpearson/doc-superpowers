@@ -5,7 +5,7 @@
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
-      "content_hash": "sha256:73acfba7ab82dc31b5fbb80001813e6d06d55bddd71182461df2a17d56cd1518",
+      "content_hash": "sha256:9fd6e7bee1b6c90d0f1ad6fd2caad8716bb339b067fd9ffcb4785c6f2e6755ed",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
@@ -14,34 +14,42 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "edd6e2565044328f9c4e8b614c3358de883808b7",
+      "code_commit": "03c3795740b52cd72f0ead57b7257e8a23ae9959",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:29:11Z",
+      "last_verified": "2026-12-10T19:32:02Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "d9c929746b19c3751b979000a8b950f8924142e3",
-        "scripts/": "7b8fa0864a6a00f3d73733adbb1f0c4471bda7b5",
-        "references/": "684a1dfd107256f0a19eebdcf11a47541da45e91",
-        "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
+        "skills/doc-superpowers/SKILL.md": "9b371170ea91e22329ab2fd5cce1a75b090b0648",
+        "scripts/": "cc8f5097cc85f2cd2e892217138114fc201702cc",
+        "references/": "f1ad23b09bf8d545b327a46722ac653a666b2ad5",
+        "evals/": "dd9b4491d9e2c66f8c170ed20e749fe3d61d608f",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "e532055bebe01e70836b0827102454341329d39f"
       },
       "attested": {
-        "reason": "Re-read after edd6e25: amend's temp file now goes through _TMP_PATHS; nothing this doc states about amend, spec-first or the landed-check changed",
-        "at": "2026-12-10T19:29:11Z",
-        "content_hash": "sha256:73acfba7ab82dc31b5fbb80001813e6d06d55bddd71182461df2a17d56cd1518",
+        "reason": "the fix wave changed the coverage-strict fail path and a CI label; this doc names neither",
+        "at": "2026-12-10T19:32:02Z",
+        "content_hash": "sha256:9fd6e7bee1b6c90d0f1ad6fd2caad8716bb339b067fd9ffcb4785c6f2e6755ed",
         "refs": {
+          "skills/doc-superpowers/SKILL.md": {
+            "from": "2a6d9726242128e1627626dfee6f9563680bf700",
+            "to": "9b371170ea91e22329ab2fd5cce1a75b090b0648"
+          },
           "scripts/": {
-            "from": "5892c08f25905a6dfb4bcddf50c3c1f4667aa28c",
-            "to": "7b8fa0864a6a00f3d73733adbb1f0c4471bda7b5"
+            "from": "479f87a0e300cb0ca59d78a62713e31f582aeb1a",
+            "to": "cc8f5097cc85f2cd2e892217138114fc201702cc"
+          },
+          "references/": {
+            "from": "0233590aef167bb4c21900aa80b341b4eac1edc2",
+            "to": "f1ad23b09bf8d545b327a46722ac653a666b2ad5"
           }
         }
       }
     },
     "docs/codebase-guide.md": {
-      "content_hash": "sha256:bf4e408f5b0aeca558ae1ea925aca706220a53a63ed30c3a7db9108ad78b64fb",
+      "content_hash": "sha256:e7177a4ec3e0bf79fcc06bf3397fc682f06721ee5938e0bb2608dc957559c366",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
@@ -50,34 +58,42 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "edd6e2565044328f9c4e8b614c3358de883808b7",
+      "code_commit": "03c3795740b52cd72f0ead57b7257e8a23ae9959",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:29:12Z",
+      "last_verified": "2026-12-10T19:32:03Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "d9c929746b19c3751b979000a8b950f8924142e3",
-        "scripts/": "7b8fa0864a6a00f3d73733adbb1f0c4471bda7b5",
-        "references/": "684a1dfd107256f0a19eebdcf11a47541da45e91",
-        "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
+        "skills/doc-superpowers/SKILL.md": "9b371170ea91e22329ab2fd5cce1a75b090b0648",
+        "scripts/": "cc8f5097cc85f2cd2e892217138114fc201702cc",
+        "references/": "f1ad23b09bf8d545b327a46722ac653a666b2ad5",
+        "evals/": "dd9b4491d9e2c66f8c170ed20e749fe3d61d608f",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "e532055bebe01e70836b0827102454341329d39f"
       },
       "attested": {
-        "reason": "Re-read after edd6e25: amend's temp file now goes through _TMP_PATHS; nothing this doc states about amend, spec-first or the landed-check changed",
-        "at": "2026-12-10T19:29:12Z",
-        "content_hash": "sha256:bf4e408f5b0aeca558ae1ea925aca706220a53a63ed30c3a7db9108ad78b64fb",
+        "reason": "the fix wave changed the coverage-strict fail path and a CI label; this doc names neither",
+        "at": "2026-12-10T19:32:03Z",
+        "content_hash": "sha256:e7177a4ec3e0bf79fcc06bf3397fc682f06721ee5938e0bb2608dc957559c366",
         "refs": {
+          "skills/doc-superpowers/SKILL.md": {
+            "from": "2a6d9726242128e1627626dfee6f9563680bf700",
+            "to": "9b371170ea91e22329ab2fd5cce1a75b090b0648"
+          },
           "scripts/": {
-            "from": "5892c08f25905a6dfb4bcddf50c3c1f4667aa28c",
-            "to": "7b8fa0864a6a00f3d73733adbb1f0c4471bda7b5"
+            "from": "479f87a0e300cb0ca59d78a62713e31f582aeb1a",
+            "to": "cc8f5097cc85f2cd2e892217138114fc201702cc"
+          },
+          "references/": {
+            "from": "0233590aef167bb4c21900aa80b341b4eac1edc2",
+            "to": "f1ad23b09bf8d545b327a46722ac653a666b2ad5"
           }
         }
       }
     },
     "docs/conventions.md": {
-      "content_hash": "sha256:95b24c8571c5943e442479ea95476a8df29e2dea9c9fc925db484c19d7cfb043",
+      "content_hash": "sha256:3704e8311712587c1784c6e84fa99444602391b840a9ece073849213a4e00c70",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "references/doc-spec.md",
@@ -85,91 +101,84 @@
         "scripts/doc-tools.sh",
         "scripts/hooks"
       ],
-      "code_commit": "edd6e2565044328f9c4e8b614c3358de883808b7",
+      "code_commit": "03c3795740b52cd72f0ead57b7257e8a23ae9959",
       "doc_type": "conventions",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:29:13Z",
+      "last_verified": "2026-12-10T19:32:03Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "d9c929746b19c3751b979000a8b950f8924142e3",
-        "references/doc-spec.md": "fea834b604ce2177bac52e879521eb498f345cf2",
-        "references/spec-lifecycle-actions.md": "14a4c3f7a910583b398c24b772609129e756ff47",
-        "scripts/doc-tools.sh": "d876198775f91b768dbe41bd34505071508c754d",
-        "scripts/hooks": "e7ca7da67f4816b2eb19ec2e5f1c49036d183cc6"
+        "skills/doc-superpowers/SKILL.md": "9b371170ea91e22329ab2fd5cce1a75b090b0648",
+        "references/doc-spec.md": "6f47991674add261b2eb4d5ccdda344c6256b89c",
+        "references/spec-lifecycle-actions.md": "312a3fa836a9f861486d7b4742366114affa2963",
+        "scripts/doc-tools.sh": "433323011bcf914831e4352d5e3a86372bf49b37",
+        "scripts/hooks": "76583fdb489282666a6efcf7150e7c93bdd48605"
       },
       "attested": {
-        "reason": "Re-read after edd6e25: amend's temp file now goes through _TMP_PATHS; nothing this doc states about amend, spec-first or the landed-check changed",
-        "at": "2026-12-10T19:29:13Z",
-        "content_hash": "sha256:95b24c8571c5943e442479ea95476a8df29e2dea9c9fc925db484c19d7cfb043",
+        "reason": "the fix wave changed the coverage-strict fail path and a CI label; this doc names neither",
+        "at": "2026-12-10T19:32:03Z",
+        "content_hash": "sha256:3704e8311712587c1784c6e84fa99444602391b840a9ece073849213a4e00c70",
         "refs": {
-          "scripts/doc-tools.sh": {
-            "from": "3d803925b06c0b5ba6ad4e192dd9b8c52283160a",
-            "to": "d876198775f91b768dbe41bd34505071508c754d"
+          "skills/doc-superpowers/SKILL.md": {
+            "from": "2a6d9726242128e1627626dfee6f9563680bf700",
+            "to": "9b371170ea91e22329ab2fd5cce1a75b090b0648"
+          },
+          "scripts/hooks": {
+            "from": "30465bdc5344ed19dacbfb604f4d8d956e0adb47",
+            "to": "76583fdb489282666a6efcf7150e7c93bdd48605"
           }
         }
       }
     },
     "docs/guides/getting-started.md": {
-      "content_hash": "sha256:dcb9a18dcbfd1ba2f75c6069d8816a0828d34c7865d67785f4131adb78144597",
+      "content_hash": "sha256:0912ce096fd261deccf9d64993b920ae6dfc68b5b95909bd4b9f96437f3be07d",
       "code_refs": [
         "README.md",
         "skills/doc-superpowers/SKILL.md",
         "scripts/hooks/install.sh",
         "scripts/doc-tools.sh"
       ],
-      "code_commit": "edd6e2565044328f9c4e8b614c3358de883808b7",
+      "code_commit": "03c3795740b52cd72f0ead57b7257e8a23ae9959",
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:29:22Z",
+      "last_verified": "2026-12-10T19:32:04Z",
       "implementation": [],
       "code_oids": {
-        "README.md": "8acbed48ed6e23ca30d18cf74183a1b642b69fb2",
-        "skills/doc-superpowers/SKILL.md": "d9c929746b19c3751b979000a8b950f8924142e3",
-        "scripts/hooks/install.sh": "e07f68396deec71f9174bca79f2abde3bcfd643e",
-        "scripts/doc-tools.sh": "d876198775f91b768dbe41bd34505071508c754d"
+        "README.md": "207036ddd0b3bc28af6f5942f53dd0ec335cc4a2",
+        "skills/doc-superpowers/SKILL.md": "9b371170ea91e22329ab2fd5cce1a75b090b0648",
+        "scripts/hooks/install.sh": "e5acb1ad657e95782c5220d84cf75c4e74484c31",
+        "scripts/doc-tools.sh": "433323011bcf914831e4352d5e3a86372bf49b37"
       },
       "attested": {
-        "reason": "Re-read after edd6e25: amend's temp file now goes through _TMP_PATHS; nothing this doc states about amend, spec-first or the landed-check changed",
-        "at": "2026-12-10T19:29:22Z",
-        "content_hash": "sha256:dcb9a18dcbfd1ba2f75c6069d8816a0828d34c7865d67785f4131adb78144597",
+        "reason": "the fix wave changed the coverage-strict fail path and a CI label; this doc names neither",
+        "at": "2026-12-10T19:32:04Z",
+        "content_hash": "sha256:0912ce096fd261deccf9d64993b920ae6dfc68b5b95909bd4b9f96437f3be07d",
         "refs": {
-          "scripts/doc-tools.sh": {
-            "from": "3d803925b06c0b5ba6ad4e192dd9b8c52283160a",
-            "to": "d876198775f91b768dbe41bd34505071508c754d"
+          "skills/doc-superpowers/SKILL.md": {
+            "from": "2a6d9726242128e1627626dfee6f9563680bf700",
+            "to": "9b371170ea91e22329ab2fd5cce1a75b090b0648"
           }
         }
       }
     },
     "docs/workflows/doc-superpowers.md": {
-      "content_hash": "sha256:14592641142f71400a208863825a67b19699c05681fd3e5c20e3ca129656b40d",
+      "content_hash": "sha256:4a2a5fc1b75a2674f1f2d61a2215b778ac5a0b9dfd3484b85ef34851a0aebddc",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
         "references/"
       ],
-      "code_commit": "edd6e2565044328f9c4e8b614c3358de883808b7",
+      "code_commit": "03c3795740b52cd72f0ead57b7257e8a23ae9959",
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T19:29:23Z",
+      "last_verified": "2026-12-10T19:32:02Z",
       "implementation": [],
       "code_oids": {
-        "skills/doc-superpowers/SKILL.md": "d9c929746b19c3751b979000a8b950f8924142e3",
-        "scripts/": "7b8fa0864a6a00f3d73733adbb1f0c4471bda7b5",
-        "references/": "684a1dfd107256f0a19eebdcf11a47541da45e91"
-      },
-      "attested": {
-        "reason": "Re-read after edd6e25: amend's temp file now goes through _TMP_PATHS; nothing this doc states about amend, spec-first or the landed-check changed",
-        "at": "2026-12-10T19:29:23Z",
-        "content_hash": "sha256:14592641142f71400a208863825a67b19699c05681fd3e5c20e3ca129656b40d",
-        "refs": {
-          "scripts/": {
-            "from": "5892c08f25905a6dfb4bcddf50c3c1f4667aa28c",
-            "to": "7b8fa0864a6a00f3d73733adbb1f0c4471bda7b5"
-          }
-        }
+        "skills/doc-superpowers/SKILL.md": "9b371170ea91e22329ab2fd5cce1a75b090b0648",
+        "scripts/": "cc8f5097cc85f2cd2e892217138114fc201702cc",
+        "references/": "f1ad23b09bf8d545b327a46722ac653a666b2ad5"
       }
     },
     "docs/plans/2026-03-26-audit-report.md": {
