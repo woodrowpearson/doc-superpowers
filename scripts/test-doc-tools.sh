@@ -1178,6 +1178,7 @@ test_shipped_jq_is_free_of_jq17_only_forms() {
     'add/1 [jq 1.7.1+]|(^|[^A-Za-z0-9_$.])add[[:space:]]*[(]'
     '@urid [jq 1.7.1+]|@urid'
     'limit(0; …) [emits one value before jq 1.7]|(^|[^A-Za-z0-9_$.])limit[(][[:space:]]*0[[:space:]]*;'
+    'an operator in an unparenthesised object value ({k: a + b}; write {k: (a + b)}) [jq 1.8+]|[{,][[:space:]]*([$@]?[A-Za-z_][A-Za-z0-9_]*|"[^"]*"|[(][^()]*[)])[[:space:]]*:[[:space:]]*([$.A-Za-z_][$A-Za-z0-9_.]*|[0-9][0-9.]*|"[^"]*")([(][^()]*[)]|[[][^][]*[]])*[[:space:]]+([+*/<>%-]|//|[=!<>]=|and|or)[[:space:]]'
   )
   local samples=(
     "x=\$(jq -c '.a as \$or | \$or' f)"
@@ -1189,6 +1190,7 @@ test_shipped_jq_is_free_of_jq17_only_forms() {
     "jq -r 'add(.[])' f"
     "jq -r '@urid' f"
     "jq -c '[limit(0; .[])]' f"
+    "jq -c '{k: .k, c: MSG + \" (why)\"}' f"
   )
   local idx=0 spec sample_rc unmatched="" plant
   plant=$(harness_mktemp jq17plant)

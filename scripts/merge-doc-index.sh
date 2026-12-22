@@ -501,7 +501,7 @@ def rekey_merge($bk; $xn; $yk; $xours):
 | [$rows0[] | select(.n != null) | .n] as $claims
 | [$rows0[] | . as $r
    | if $r.n != null and ([$claims[] | select(. == $r.n)] | length) > 1
-     then {k: $r.k, c: DELCHANGED + " (and no single re-key of it was found on the deleting side)"}
+     then {k: $r.k, c: (DELCHANGED + " (and no single re-key of it was found on the deleting side)")}
      else $r end] as $rows
 | [$rows[] | select(.c) | if .n != null then "\(.k) (re-keyed to \(.n)): \(.c)" else "\(.k): \(.c)" end] as $conflicts
 | if ($conflicts | length) > 0 then error($conflicts | join("\n")) else . end
