@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2026-12-22T23:03:47Z",
+  "generated_at": "2026-12-22T23:31:26Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
@@ -14,28 +14,32 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": null,
+      "code_commit": "599cf8d47d2277bc9d8066ef8b2d2de14ad20e64",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-22T23:03:47Z",
+      "last_verified": "2026-12-22T23:31:26Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
-        "references/": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
+        "scripts/": "075d186a47d446032989a628409f6d035c12cda6",
+        "references/": "7bbe65d843a0244fdc67ef778d25ca0c500bab6a",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
       },
       "attested": {
-        "reason": "Parentheses in the merge driver's jq program and one more pattern in the static jq guard: no component, flow or command these docs describe changes",
-        "at": "2026-12-22T23:03:47Z",
+        "reason": "only the v3.22.1 release stamps changed, in scripts/search/launch.sh and the two rule files; the merge driver fix before them changes no flow, command or component these docs describe",
+        "at": "2026-12-22T23:31:26Z",
         "content_hash": "sha256:b8bf616e7dcf3f14a1a0df4489f11e118af7c9387e6824c782aa4aa1d20d5d14",
         "refs": {
           "scripts/": {
-            "from": "bc4361af19092bb9529c0cc80f0c743715a37c8e",
-            "to": "30912286d8fbd0df0631b95c41f3faeaad433d3b"
+            "from": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
+            "to": "075d186a47d446032989a628409f6d035c12cda6"
+          },
+          "references/": {
+            "from": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
+            "to": "7bbe65d843a0244fdc67ef778d25ca0c500bab6a"
           }
         }
       }
@@ -50,19 +54,34 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": null,
+      "code_commit": "599cf8d47d2277bc9d8066ef8b2d2de14ad20e64",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-22T23:03:47Z",
+      "last_verified": "2026-12-22T23:31:26Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
-        "references/": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
+        "scripts/": "075d186a47d446032989a628409f6d035c12cda6",
+        "references/": "7bbe65d843a0244fdc67ef778d25ca0c500bab6a",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
+      },
+      "attested": {
+        "reason": "only the v3.22.1 release stamps changed, in scripts/search/launch.sh and the two rule files; the merge driver fix before them changes no flow, command or component these docs describe",
+        "at": "2026-12-22T23:31:26Z",
+        "content_hash": "sha256:73ebaaafe6c8fa5c62ce9019b3e8beb825e5a319859af6a97251f10c8e892799",
+        "refs": {
+          "scripts/": {
+            "from": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
+            "to": "075d186a47d446032989a628409f6d035c12cda6"
+          },
+          "references/": {
+            "from": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
+            "to": "7bbe65d843a0244fdc67ef778d25ca0c500bab6a"
+          }
+        }
       }
     },
     "docs/conventions.md": {
@@ -146,25 +165,29 @@
         "scripts/",
         "references/"
       ],
-      "code_commit": null,
+      "code_commit": "599cf8d47d2277bc9d8066ef8b2d2de14ad20e64",
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-22T23:03:47Z",
+      "last_verified": "2026-12-22T23:31:26Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
-        "references/": "c34adcbeb79b1f277748cea16649db3f3f3a274a"
+        "scripts/": "075d186a47d446032989a628409f6d035c12cda6",
+        "references/": "7bbe65d843a0244fdc67ef778d25ca0c500bab6a"
       },
       "attested": {
-        "reason": "Parentheses in the merge driver's jq program and one more pattern in the static jq guard: no component, flow or command these docs describe changes",
-        "at": "2026-12-22T23:03:47Z",
+        "reason": "only the v3.22.1 release stamps changed, in scripts/search/launch.sh and the two rule files; the merge driver fix before them changes no flow, command or component these docs describe",
+        "at": "2026-12-22T23:31:26Z",
         "content_hash": "sha256:3867cfb86a90115f52c24a488680772f63d0fa55a90fac348c0fde0f689f8771",
         "refs": {
           "scripts/": {
-            "from": "bc4361af19092bb9529c0cc80f0c743715a37c8e",
-            "to": "30912286d8fbd0df0631b95c41f3faeaad433d3b"
+            "from": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
+            "to": "075d186a47d446032989a628409f6d035c12cda6"
+          },
+          "references/": {
+            "from": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
+            "to": "7bbe65d843a0244fdc67ef778d25ca0c500bab6a"
           }
         }
       }
@@ -837,22 +860,22 @@
       ],
       "code_oids": {
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093",
-        "scripts/search/": "5f7e3a5a597d54b16a58726462704fbcb4ad71f8"
+        "scripts/search/": "7e9d0772016c58a6cc4b767d243468c307fa5e7e"
       },
       "code_commit": "82f9d65ed2c50681b96bf5af4a9a5aaf6d6409c9",
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T23:24:46Z",
+      "last_verified": "2026-12-22T23:31:26Z",
       "implementation": [],
       "attested": {
-        "reason": "only the v3.22.0 release stamps changed, in scripts/search/launch.sh and the two rule files",
-        "at": "2026-12-10T23:24:46Z",
+        "reason": "only the v3.22.1 release stamps changed, in scripts/search/launch.sh and the two rule files; the merge driver fix before them changes no flow, command or component these docs describe",
+        "at": "2026-12-22T23:31:26Z",
         "content_hash": "sha256:ce9e996fa3fbb4a255c773e2b9fc25ddfcab61742594f84d8395b3ad53433e25",
         "refs": {
           "scripts/search/": {
-            "from": "bb2cd3170ef7105b86edd1cd0f41ad7a2183f672",
-            "to": "5f7e3a5a597d54b16a58726462704fbcb4ad71f8"
+            "from": "5f7e3a5a597d54b16a58726462704fbcb4ad71f8",
+            "to": "7e9d0772016c58a6cc4b767d243468c307fa5e7e"
           }
         }
       }
