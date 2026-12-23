@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2026-12-22T23:03:47Z",
+  "generated_at": "2026-12-23T16:41:03Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
@@ -18,24 +18,28 @@
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-22T23:03:47Z",
+      "last_verified": "2026-12-23T16:41:03Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
-        "references/": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
+        "scripts/": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
+        "references/": "4058886c13d9876d4eeb693d2232047616045784",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
       },
       "attested": {
-        "reason": "Parentheses in the merge driver's jq program and one more pattern in the static jq guard: no component, flow or command these docs describe changes",
-        "at": "2026-12-22T23:03:47Z",
+        "reason": "PR 127 changes how a ledger notice id for another branch is computed (scripts/ledger/inflight.sh), its help text and its reference; this doc names the notices verb and its files, not the id",
+        "at": "2026-12-23T16:41:03Z",
         "content_hash": "sha256:b8bf616e7dcf3f14a1a0df4489f11e118af7c9387e6824c782aa4aa1d20d5d14",
         "refs": {
           "scripts/": {
-            "from": "bc4361af19092bb9529c0cc80f0c743715a37c8e",
-            "to": "30912286d8fbd0df0631b95c41f3faeaad433d3b"
+            "from": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
+            "to": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0"
+          },
+          "references/": {
+            "from": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
+            "to": "4058886c13d9876d4eeb693d2232047616045784"
           }
         }
       }
@@ -54,19 +58,34 @@
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-22T23:03:47Z",
+      "last_verified": "2026-12-23T16:41:03Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
-        "references/": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
+        "scripts/": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
+        "references/": "4058886c13d9876d4eeb693d2232047616045784",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
+      },
+      "attested": {
+        "reason": "PR 127 changes how a ledger notice id for another branch is computed (scripts/ledger/inflight.sh), its help text and its reference; this doc names the notices verb and its files, not the id",
+        "at": "2026-12-23T16:41:03Z",
+        "content_hash": "sha256:73ebaaafe6c8fa5c62ce9019b3e8beb825e5a319859af6a97251f10c8e892799",
+        "refs": {
+          "scripts/": {
+            "from": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
+            "to": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0"
+          },
+          "references/": {
+            "from": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
+            "to": "4058886c13d9876d4eeb693d2232047616045784"
+          }
+        }
       }
     },
     "docs/conventions.md": {
-      "content_hash": "sha256:1a7b5cc667cf7bd4545ca0e68e8b164b208283475a519e47b9f205635db6e984",
+      "content_hash": "sha256:2478a49e502c9646ea22624bd0b1e33d6269f9af5c769aec583124c6c9c33913",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "references/doc-spec.md",
@@ -74,37 +93,18 @@
         "scripts/doc-tools.sh",
         "scripts/hooks"
       ],
-      "code_commit": "93aaab7ed50ab01c3514165ec36cbd7cc43e64de",
+      "code_commit": null,
       "doc_type": "conventions",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T20:48:12Z",
+      "last_verified": "2026-12-23T16:41:03Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
         "references/doc-spec.md": "e45ce21276895fa49404283ea308652a433e4df2",
-        "references/spec-lifecycle-actions.md": "14a4c3f7a910583b398c24b772609129e756ff47",
-        "scripts/doc-tools.sh": "100a36979965110223f2b838faed18e7e23264e9",
+        "references/spec-lifecycle-actions.md": "9b7bafb6a612b3d07e2323c9e7a63c49792bf017",
+        "scripts/doc-tools.sh": "71c2f541eee62f1724948874aeb97d93ae820705",
         "scripts/hooks": "4299b7015ecb4f0517a9f653bd1f408c85b0ffdb"
-      },
-      "attested": {
-        "reason": "read against the hook-cost change: no claim about check-freshness options, the hooks' cost or commits_behind in the hooks changed",
-        "at": "2026-12-10T20:48:12Z",
-        "content_hash": "sha256:1a7b5cc667cf7bd4545ca0e68e8b164b208283475a519e47b9f205635db6e984",
-        "refs": {
-          "references/doc-spec.md": {
-            "from": "104475b368a4fa1636290ee800f53a01a543e6c4",
-            "to": "e45ce21276895fa49404283ea308652a433e4df2"
-          },
-          "scripts/doc-tools.sh": {
-            "from": "9d8d7d3e6463669e0ed292fa276e91ff7d085a08",
-            "to": "100a36979965110223f2b838faed18e7e23264e9"
-          },
-          "scripts/hooks": {
-            "from": "76583fdb489282666a6efcf7150e7c93bdd48605",
-            "to": "4299b7015ecb4f0517a9f653bd1f408c85b0ffdb"
-          }
-        }
       }
     },
     "docs/guides/getting-started.md": {
@@ -115,26 +115,26 @@
         "scripts/hooks/install.sh",
         "scripts/doc-tools.sh"
       ],
-      "code_commit": "bafa96e44518e83adf0d24db421b2f662f45fbfe",
+      "code_commit": null,
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T20:48:12Z",
+      "last_verified": "2026-12-23T16:41:03Z",
       "implementation": [],
       "code_oids": {
         "README.md": "229f64c779d72cae9734d84169d6041b22ab3f6c",
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
         "scripts/hooks/install.sh": "e5acb1ad657e95782c5220d84cf75c4e74484c31",
-        "scripts/doc-tools.sh": "100a36979965110223f2b838faed18e7e23264e9"
+        "scripts/doc-tools.sh": "71c2f541eee62f1724948874aeb97d93ae820705"
       },
       "attested": {
-        "reason": "read against the hook-cost change: no claim about check-freshness options, the hooks' cost or commits_behind in the hooks changed",
-        "at": "2026-12-10T20:48:12Z",
+        "reason": "PR 127 changes how a ledger notice id for another branch is computed (scripts/ledger/inflight.sh), its help text and its reference; this doc names the notices verb and its files, not the id",
+        "at": "2026-12-23T16:41:03Z",
         "content_hash": "sha256:ec76a26ec97cc689f9ee1015dac7453c97f03f16f5655696b335d3b36221ff0d",
         "refs": {
           "scripts/doc-tools.sh": {
-            "from": "9d8d7d3e6463669e0ed292fa276e91ff7d085a08",
-            "to": "100a36979965110223f2b838faed18e7e23264e9"
+            "from": "100a36979965110223f2b838faed18e7e23264e9",
+            "to": "71c2f541eee62f1724948874aeb97d93ae820705"
           }
         }
       }
@@ -150,21 +150,25 @@
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-22T23:03:47Z",
+      "last_verified": "2026-12-23T16:41:03Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
-        "references/": "c34adcbeb79b1f277748cea16649db3f3f3a274a"
+        "scripts/": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
+        "references/": "4058886c13d9876d4eeb693d2232047616045784"
       },
       "attested": {
-        "reason": "Parentheses in the merge driver's jq program and one more pattern in the static jq guard: no component, flow or command these docs describe changes",
-        "at": "2026-12-22T23:03:47Z",
+        "reason": "PR 127 changes how a ledger notice id for another branch is computed; the notices gate, ack and exit codes described here are the same. Owed: the state diagram's label 'other side moves' should read 'overlap changes' (with its PNG)",
+        "at": "2026-12-23T16:41:03Z",
         "content_hash": "sha256:3867cfb86a90115f52c24a488680772f63d0fa55a90fac348c0fde0f689f8771",
         "refs": {
           "scripts/": {
-            "from": "bc4361af19092bb9529c0cc80f0c743715a37c8e",
-            "to": "30912286d8fbd0df0631b95c41f3faeaad433d3b"
+            "from": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
+            "to": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0"
+          },
+          "references/": {
+            "from": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
+            "to": "4058886c13d9876d4eeb693d2232047616045784"
           }
         }
       }
@@ -789,14 +793,15 @@
       "last_verified": null
     },
     "docs/superpowers/specs/2026-10-12-work-ledger-design.md": {
-      "content_hash": "sha256:78a2cd10286b1f784ae68c110c4aa62b0ec54624c16f5bcbad90ca662da7c175",
+      "content_hash": "sha256:50120fb78cc74f2aa54f7e74504e44f5b21b3fba856a259e03b3835874f9e061",
       "code_refs": [],
       "code_oids": {},
       "code_commit": null,
       "doc_type": "design-spec",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": null
+      "last_verified": "2026-12-23T16:41:03Z",
+      "implementation": []
     },
     "docs/archive/plans/2026-10-15-audit-report.md": {
       "content_hash": "sha256:904f15ef4bc2051a35efb37477a72140605dc370b16323b3f3d522c7e4e56d8d",
