@@ -1647,15 +1647,17 @@ _lg_branch_facts() {
 #     (its net diff: the sorted -/+ and mode lines) and "E\t<path>\t
 #     <sha256>" per non-merge commit of its range that changes the file (that
 #     commit's diff, line numbers dropped). Neither moves when the base is
-#     merged into it; N alone would miss a change undone in one place and made
-#     in another, E alone a merge that drops one of its lines. An ack is a
+#     merged into it (but for a hunk git aligns differently in repetitive
+#     code: one more ack); N alone would miss a change undone in one place and
+#     made in another, E alone a merge that drops one of its lines. An ack is a
 #     commit too: keyed to the tip, the acks of branches that share an overlap
 #     kept undoing each other. The doc-index is in no branch state, nor in the
 #     hashed <values> of a files overlap: every branch regenerates it.
 #   B's own branch ahead on another host: its tip — each commit is the news.
 # The net diff is read from the merge base with the base as it is HERE: a
 # host whose base lags what a branch merged reads the base's newer work as
-# that branch's, and gets another id until it fetches the base.
+# that branch's, and gets another id until it fetches the base. So does a
+# shallow clone that lacks some of the branch's own commits; a note says so.
 # The text and JSON keep the display
 # name ("<name>" this host's, "<name>@<host>" another's). B's claimed
 # items (their consumes, their siblings) are this working tree's: with
@@ -1806,28 +1808,36 @@ _lg_ifl_sha_dir() {
 # branch/o-<tip>-<mb>-<sig>.tsv ("# ledger-own/1 <sig>", the lines without
 # the first two columns, "# end") — facts about two commits, kept like a
 # branch's, for the paths asked so far; a path it lacks reads that branch
-# again, its known paths with it. One `git log` per such branch, one
-# diff-tree and one hash run for all of them. Every diff option that a git
-# config, an attribute or the environment could change is given: the digests
-# must be equal on every host.
+# again, its known paths with it. <out> takes a cached branch's lines from
+# the one read that found them complete and the others' from this run, never
+# from the cache again: another worktree's run may have replaced the file
+# meanwhile, with other paths. A shallow clone that cuts a branch's own
+# commits off gives a state no other host computes: a note says so, and it is
+# not cached (it would outlive `git fetch --unshallow`).
 _LG_IFL_OWN="ledger-own/1"
+_LG_IFL_OWN_BATCH=20
 _lg_ifl_own() {
-  local want="$1" out="$2" s dir hdr o mb x n tmp p
+  local want="$1" out="$2" s dir hdr b nb n cut
   _lg_scratch_name
   s=$_LG_SCRATCH_NAME
   _lg_ifl_sig
   dir="$_LG_CACHE/branch"
   hdr="# $_LG_IFL_OWN $_LG_IFL_SIG"
-  # The branches whose cache lacks a wanted path: "<x>\t<tip>\t<mb>" and
-  # "<x>\t<path>", the paths the cache knows included.
-  LC_ALL=C awk -F '\t' -v dir="$dir" -v sig="$_LG_IFL_SIG" -v hdr="$hdr" -v cold="$s.cold" -v paths="$s.want" '
-    BEGIN { printf "" > cold; printf "" > paths }
+  # The branches whose cache lacks a wanted path, <per> to a batch <b>:
+  # "<x>\t<tip>\t<mb>" in <s>.cold.<b> and "<x>\t<path>", the paths the cache
+  # knows included, in <s>.want.<b>. The other branches' lines: <out>.
+  LC_ALL=C awk -F '\t' -v dir="$dir" -v sig="$_LG_IFL_SIG" -v hdr="$hdr" -v s="$s" -v per="$_LG_IFL_OWN_BATCH" -v out="$out" '
+    BEGIN { printf "" > out }
     {
       k = $1 "\t" $2
       if (!(k in F)) {
         F[k] = 1; K[++n] = k; f = dir "/o-" $1 "-" $2 "-" sig ".tsv"; h = ""; e = 0
         if ((getline h < f) > 0 && h == hdr) {
-          while ((getline l < f) > 0) { split(l, a, "\t"); if (a[1] == "N") { HAVE[k, a[2]] = 1; L[k] = L[k] "\n" a[2] } else if (l == "# end") e = 1 }
+          while ((getline l < f) > 0) {
+            if (l == "# end") { e = 1; break }
+            W[k] = W[k] k "\t" l "\n"
+            split(l, a, "\t"); if (a[1] == "N") { HAVE[k, a[2]] = 1; L[k] = L[k] "\n" a[2] }
+          }
         }
         close(f)
         if (!e) MISS[k] = 1
@@ -1836,93 +1846,128 @@ _lg_ifl_own() {
     }
     END {
       for (i = 1; i <= n; i++) {
-        k = K[i]; if (!(k in MISS)) continue
+        k = K[i]; if (!(k in MISS)) { printf "%s", W[k] > out; continue }
+        if (x % per == 0) { if (b != "") { close(cold); close(paths) } cold = s ".cold." (b + 0); paths = s ".want." (b + 0); b++; printf "" > paths }
         print (++x) "\t" k > cold
         m = split(L[k], a, "\n"); for (j = 2; j <= m; j++) print x "\t" a[j] > paths
       }
-    }' "$want" || _lg_die "cannot read the branches' own changes"
-  if [ -s "$s.cold" ]; then
-    # The diffs to read, as "<commit> <parent>" lines: each branch's net diff
-    # ("<tip> <mb>"), then its own commits — each with its parent, because git
-    # keeps the parents a line gave a commit for the rest of its run.
-    # The log's record lines: "\001<x>\tn\t<tip> <mb>", "\001<x>\te\t<commit>
-    # <parents>"; a merge is no commit of the branch's own.
-    while IFS="$(printf '\t')" read -r x o mb; do
-      printf '\001%s\tn\t%s %s\n' "$x" "$o" "$mb"
-      git -c log.showSignature=false log --no-color --encoding=UTF-8 --format="%x01$x%x09e%x09%H %P%n%B" "$mb..$o" -- 2> "$s.err" \
-        || _lg_die "git log failed (the branch at $o): $(head -n 1 "$s.err")"
-    done < "$s.cold" > "$s.log"
-    LC_ALL=C awk -v tr="$_SCRATCH/lg-ifl-tr" -v rev="$s.rev" -v sq="$s.seq" -v cc="$s.cc" "$_LG_AWK_TRAILER"'
-      BEGIN { tr_load(tr); printf "" > rev; printf "" > sq; printf "" > cc }
-      substr($0, 1, 1) == "\001" {
-        split(substr($0, 2), a, "\t"); x = a[1]
-        if (split(a[3], b, " ") <= 2) { print b[1] (b[2] == "" ? "" : " " b[2]) > rev; print x "\t" a[2] > sq }
-        next
-      }
-      { tr_match($0); for (i = 1; i <= TRM; i++) if (TRMK[i] == "contract_change") print x "\t" TRMV[i] > cc }' "$s.log" \
-      || _lg_die "cannot read the branches' own commits"
-    # The pathspecs: every wanted path once; more than 500, none (the reader
-    # drops what nobody asked for).
-    set --
-    cut -f 2 "$s.want" | LC_ALL=C sort -u > "$s.specs" || _lg_die "cannot list the overlaps' paths"
-    if [ "$(wc -l < "$s.specs" | tr -d ' ')" -le 500 ]; then
-      while IFS= read -r p; do
-        p=${p//$'\001'/$'\n'}
-        p=${p//$'\002'/$'\t'}
-        set -- "$@" "$p"
-      done < "$s.specs"
-    fi
-    mkdir -p -- "$s.d" || _lg_die "cannot create $s.d"
-    : > "$s.net"; : > "$s.map"
-    if [ -s "$s.want" ]; then
-      GIT_LITERAL_PATHSPECS=1 GIT_DIFF_OPTS='' git -c core.quotePath=false -c diff.suppressBlankEmpty=false \
-        diff-tree --stdin --always --root -r -p --unified=3 --inter-hunk-context=0 --diff-algorithm=myers --indent-heuristic \
-        --text --no-ext-diff --no-textconv --no-renames --no-color --ignore-submodules=none --submodule=short \
-        --src-prefix=a/ --dst-prefix=b/ -- "$@" < "$s.rev" > "$s.diff" 2> "$s.err" \
-        || _lg_die "git diff-tree failed (the branches' own changes): $(head -n 1 "$s.err")"
-      tr '\000' '\001' < "$s.diff" | LC_ALL=C awk -v seq="$s.seq" -v want="$s.want" -v dir="$s.d" -v map="$s.map" "$_LG_AWK_IFL_OWN" > "$s.net" \
-        || _lg_die "cannot read the branches' own changes"
-    fi
-    # Each net diff sorted, one file per (branch, path): "<x>\t<path>\t" is
-    # no prefix of another, so its lines are together.
-    LC_ALL=C sort "$s.net" > "$s.nets" || _lg_die "cannot sort the branches' net changes"
-    LC_ALL=C awk -v dir="$s.d" -v map="$s.map" '
-      {
-        i = index($0, "\t"); j = index(substr($0, i + 1), "\t"); k = substr($0, 1, i + j - 1)
-        if (k != last) { if (f != "") close(f); f = dir "/n" (++n); last = k; print "n" n "\t" substr(k, 1, i) "N\t" substr(k, i + 1) >> map }
-        print substr($0, i + j + 1) > f
-      }' "$s.nets" || _lg_die "cannot split the branches' net changes"
-    _lg_ifl_sha_dir "$s.d" "$s.dg"
-    mkdir -p -- "$dir" 2>/dev/null || _lg_die "cannot create $dir"
-    tmp=$(mktemp -d "$dir/.new.XXXXXX") || _lg_die "cannot create a temp dir in $dir"
-    # A wanted path without a net change here still counts as read ("-").
-    if ! LC_ALL=C awk -F '\t' -v dir="$tmp" -v sig="$_LG_IFL_SIG" -v hdr="$hdr" -v dg="$s.dg" -v map="$s.map" -v want="$s.want" -v cc="$s.cc" '
-        BEGIN {
-          while ((getline l < dg) > 0) { split(l, a, "\t"); D[a[1]] = a[2] }
-          while ((getline l < map) > 0) {
-            split(l, a, "\t"); if (!(a[1] in D)) exit 3
-            B[a[2]] = B[a[2]] a[3] "\t" a[4] "\t" D[a[1]] "\n"
-            if (a[3] == "N") HN[a[2], a[4]] = 1
-          }
-          while ((getline l < want) > 0) { split(l, a, "\t"); if (!((a[1], a[2]) in HN)) B[a[1]] = B[a[1]] "N\t" a[2] "\t-\n" }
-          while ((getline l < cc) > 0) { i = index(l, "\t"); x = substr(l, 1, i - 1); B[x] = B[x] "C\t" substr(l, i + 1) "\n" }
-        }
-        { f = dir "/o-" $2 "-" $3 "-" sig ".tsv"; print hdr "\n" B[$1] "# end" > f; close(f) }' "$s.cold" \
-        || ! mv -f -- "$tmp"/o-* "$dir"/; then
-      rm -rf -- "$tmp"
-      _lg_die "cannot write the branches' own changes"
-    fi
-    rm -rf -- "$tmp"
-    n=$(wc -l < "$s.cold" | tr -d ' ')
-    _lg_ix_trace "inflight-own $n cold"
+      print (b + 0) "\t" (x + 0)
+    }' "$want" > "$s.n" || _lg_die "cannot read the branches' own changes"
+  IFS="$(printf '\t')" read -r nb n < "$s.n" || _lg_die "cannot read the branches' own changes"
+  [ "$n" -gt 0 ] || return 0
+  : > "$s.shallow"
+  if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+    cat -- "$(git rev-parse --git-path shallow)" > "$s.shallow" || _lg_die "cannot read the shallow clone's boundary"
   fi
-  LC_ALL=C awk -F '\t' -v dir="$dir" -v sig="$_LG_IFL_SIG" '
-    !(($1, $2) in S) {
-      S[$1, $2] = 1; f = dir "/o-" $1 "-" $2 "-" sig ".tsv"; e = 0
-      while ((getline l < f) > 0) { if (l == "# end") e = 1; else if (substr(l, 1, 1) != "#") print $1 "\t" $2 "\t" l }
-      close(f)
-      if (!e) exit 3
-    }' "$want" > "$out" || _lg_die "cannot read the branches' own changes"
+  : > "$s.cut"
+  # Each batch is cached when it is done: a run its caller stops (the
+  # SessionStart hook's 2 s) leaves less for the next.
+  b=0
+  while [ "$b" -lt "$nb" ]; do
+    _lg_ifl_own_read "$s.cold.$b" "$s.want.$b" "$s.shallow" "$s.cut" "$out"
+    b=$((b + 1))
+  done
+  _lg_ix_trace "inflight-own $n cold"
+  if [ -s "$s.cut" ]; then
+    cut=$(wc -l < "$s.cut" | tr -d ' ')
+    # (Not _lg_ifl_note: the run's one note is out since the index was built.)
+    printf 'ledger: shallow clone: the own commits of %s other branch(es) are cut off here, so the ids of their notices are not the ones other hosts compute and an acked one may show again — run git fetch --unshallow before you ack\n' "$cut" >&2
+  fi
+}
+
+# _lg_ifl_own_read <cold> <want> <shallow> <cut> <out>: one batch of
+# _lg_ifl_own's branches (<cold>: "<x>\t<tip>\t<mb>"; <want>: "<x>\t<path>")
+# read from git, their lines added to <out> and cached — but for a branch
+# with a commit of its own in <shallow> (the boundary commits): its <x> is
+# added to <cut> instead. One `git log` per branch, one diff-tree and one
+# hash run for all of them. Every diff option that a git config, an attribute
+# or the environment could change is given: the digests must be equal on
+# every host.
+_lg_ifl_own_read() {
+  local cold="$1" want="$2" shallow="$3" cut="$4" out="$5" s dir hdr o mb x tmp p
+  _lg_scratch_name
+  s=$_LG_SCRATCH_NAME
+  dir="$_LG_CACHE/branch"
+  hdr="# $_LG_IFL_OWN $_LG_IFL_SIG"
+  # The diffs to read, as "<commit> <parent>" lines: each branch's net diff
+  # ("<tip> <mb>"), then its own commits — each with its parent, because git
+  # keeps the parents a line gave a commit for the rest of its run.
+  # The log's record lines: "\001<x>\tn\t<tip> <mb>", "\001<x>\te\t<commit>
+  # <parents>"; a merge is no commit of the branch's own.
+  while IFS="$(printf '\t')" read -r x o mb; do
+    printf '\001%s\tn\t%s %s\n' "$x" "$o" "$mb"
+    git -c log.showSignature=false log --no-color --encoding=UTF-8 --format="%x01$x%x09e%x09%H %P%n%B" "$mb..$o" -- 2> "$s.err" \
+      || _lg_die "git log failed (the branch at $o): $(head -n 1 "$s.err")"
+  done < "$cold" > "$s.log"
+  LC_ALL=C awk -v tr="$_SCRATCH/lg-ifl-tr" -v rev="$s.rev" -v sq="$s.seq" -v cc="$s.cc" -v shallow="$shallow" -v cut="$cut" "$_LG_AWK_TRAILER"'
+    BEGIN { while ((getline l < shallow) > 0) SH[l] = 1; tr_load(tr); printf "" > rev; printf "" > sq; printf "" > cc }
+    substr($0, 1, 1) == "\001" {
+      split(substr($0, 2), a, "\t"); x = a[1]
+      m = split(a[3], b, " ")
+      if (a[2] == "e" && (b[1] in SH) && !(x in CUT)) { CUT[x] = 1; print x >> cut }
+      if (m <= 2) { print b[1] (b[2] == "" ? "" : " " b[2]) > rev; print x "\t" a[2] > sq }
+      next
+    }
+    { tr_match($0); for (i = 1; i <= TRM; i++) if (TRMK[i] == "contract_change") print x "\t" TRMV[i] > cc }' "$s.log" \
+    || _lg_die "cannot read the branches' own commits"
+  # The pathspecs: every wanted path once; more than 500, none (the reader
+  # drops what nobody asked for).
+  set --
+  cut -f 2 "$want" | LC_ALL=C sort -u > "$s.specs" || _lg_die "cannot list the overlaps' paths"
+  if [ "$(wc -l < "$s.specs" | tr -d ' ')" -le 500 ]; then
+    while IFS= read -r p; do
+      p=${p//$'\001'/$'\n'}
+      p=${p//$'\002'/$'\t'}
+      set -- "$@" "$p"
+    done < "$s.specs"
+  fi
+  mkdir -p -- "$s.d" || _lg_die "cannot create $s.d"
+  : > "$s.net"; : > "$s.map"
+  if [ -s "$want" ]; then
+    GIT_LITERAL_PATHSPECS=1 GIT_DIFF_OPTS='' git -c core.quotePath=false -c diff.suppressBlankEmpty=false \
+      diff-tree --stdin --always --root -r -p --unified=3 --inter-hunk-context=0 --diff-algorithm=myers --indent-heuristic \
+      --text --no-ext-diff --no-textconv --no-renames --no-color --ignore-submodules=none --submodule=short \
+      --src-prefix=a/ --dst-prefix=b/ -- "$@" < "$s.rev" > "$s.diff" 2> "$s.err" \
+      || _lg_die "git diff-tree failed (the branches' own changes): $(head -n 1 "$s.err")"
+    tr '\000' '\001' < "$s.diff" | LC_ALL=C awk -v seq="$s.seq" -v want="$want" -v dir="$s.d" -v map="$s.map" "$_LG_AWK_IFL_OWN" > "$s.net" \
+      || _lg_die "cannot read the branches' own changes"
+  fi
+  # Each net diff sorted, one file per (branch, path): "<x>\t<path>\t" is
+  # no prefix of another, so its lines are together.
+  LC_ALL=C sort "$s.net" > "$s.nets" || _lg_die "cannot sort the branches' net changes"
+  LC_ALL=C awk -v dir="$s.d" -v map="$s.map" '
+    {
+      i = index($0, "\t"); j = index(substr($0, i + 1), "\t"); k = substr($0, 1, i + j - 1)
+      if (k != last) { if (f != "") close(f); f = dir "/n" (++n); last = k; print "n" n "\t" substr(k, 1, i) "N\t" substr(k, i + 1) >> map }
+      print substr($0, i + j + 1) > f
+    }' "$s.nets" || _lg_die "cannot split the branches' net changes"
+  _lg_ifl_sha_dir "$s.d" "$s.dg"
+  mkdir -p -- "$dir" 2>/dev/null || _lg_die "cannot create $dir"
+  tmp=$(mktemp -d "$dir/.new.XXXXXX") || _lg_die "cannot create a temp dir in $dir"
+  # A wanted path without a net change here still counts as read ("-").
+  # (<x> is unique over all batches: a <cut> line names one branch.)
+  if ! LC_ALL=C awk -F '\t' -v dir="$tmp" -v sig="$_LG_IFL_SIG" -v hdr="$hdr" -v dg="$s.dg" -v map="$s.map" -v want="$want" -v cc="$s.cc" -v cut="$cut" -v out="$out" '
+      BEGIN {
+        while ((getline l < cut) > 0) CUT[l] = 1
+        while ((getline l < dg) > 0) { split(l, a, "\t"); D[a[1]] = a[2] }
+        while ((getline l < map) > 0) {
+          split(l, a, "\t"); if (!(a[1] in D)) exit 3
+          B[a[2]] = B[a[2]] a[3] "\t" a[4] "\t" D[a[1]] "\n"
+          if (a[3] == "N") HN[a[2], a[4]] = 1
+        }
+        while ((getline l < want) > 0) { split(l, a, "\t"); if (!((a[1], a[2]) in HN)) B[a[1]] = B[a[1]] "N\t" a[2] "\t-\n" }
+        while ((getline l < cc) > 0) { i = index(l, "\t"); x = substr(l, 1, i - 1); B[x] = B[x] "C\t" substr(l, i + 1) "\n" }
+      }
+      {
+        m = split(B[$1], a, "\n"); for (i = 1; i < m; i++) print $2 "\t" $3 "\t" a[i] >> out
+        if ($1 in CUT) next
+        f = dir "/o-" $2 "-" $3 "-" sig ".tsv"; print hdr "\n" B[$1] "# end" > f; close(f)
+      }' "$cold" \
+      || { set -- "$tmp"/o-*; [ -e "$1" ] && ! mv -f -- "$@" "$dir"/; }; then
+    rm -rf -- "$tmp"
+    _lg_die "cannot write the branches' own changes"
+  fi
+  rm -rf -- "$tmp"
 }
 
 # _lg_ifl_rel <scan> <B host> <B name> <B tip> <out>: B's relatives among
@@ -2175,7 +2220,7 @@ _lg_ifl_notices() {
         while ((getline l < own) > 0) {
           split(l, a, "\t"); k = a[1] "\t" a[2]
           if (a[3] == "C") { v = a[4]; sub(/ .*/, "", v); C[k, v] = C[k, v] "\n" a[4] }
-          else P[k, a[4]] = P[k, a[4]] "\n" a[3] "\t" a[4] "\t" a[5]
+          else { P[k, a[4]] = P[k, a[4]] "\n" a[3] "\t" a[4] "\t" a[5]; if (a[3] == "N") R[k, a[4]] = 1 }
         }
       }
       function put(n, v,   i, m, b) { m = split(v, b, "\n"); for (i = 2; i <= m; i++) print n "\t" b[i] }
@@ -2183,7 +2228,7 @@ _lg_ifl_notices() {
       END {
         while ((getline l < w) > 0) {
           split(l, a, "\t"); k = X[a[1]]
-          if (a[2] == "D") put(a[1], P[k, a[3]])
+          if (a[2] == "D") { if (!((k, a[3]) in R)) exit 3; put(a[1], P[k, a[3]]) }
           else if (a[2] == "P") print a[1] "\tP\t" a[3]
           else { v = C[k, a[3]]; gsub(/\n/, "\nC\t", v); put(a[1], v) }
         }

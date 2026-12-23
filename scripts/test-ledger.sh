@@ -8149,6 +8149,131 @@ test_lg_notice_id_independent_of_host_setup() {
   teardown
 }
 
+test_lg_notice_id_never_read_from_a_raced_cache() {
+  echo "test: devex-219 — the own-change cache (branch/o-*): a path shared since it was written is read, and a file another worktree's run replaced meanwhile never reaches an id"
+  lg_ntc_fixture
+  local id bin
+  git checkout -q main
+  printf 'a\n' > one.txt
+  printf 'a\n' > two.txt
+  git add -A && git commit -qm "two files" && git push -q origin main
+  git checkout -q -B mine main
+  lg_ntc_append one.txt mine
+  git commit -qam "mine: one"
+  lg_ntc_branch x "x" one.txt x
+  lg_ntc_on x "x: two" lg_ntc_append two.txt x
+  lg notices --format json
+  assert_json_field "$LG_OUT" '.notices[0].id' "$(lg_ntc_id x@hosta files:one.txt "$(lg_ntc_own x heads-up D:one.txt)")" "one shared file, cached"
+  lg_ntc_append two.txt mine
+  git commit -qam "mine: two"
+  lg notices --format json
+  id=$(lg_ntc_id x@hosta files:one.txt,two.txt "$(lg_ntc_own x heads-up D:one.txt D:two.txt)")
+  assert_json_field "$LG_OUT" '.notices[0].id' "$id" "mine changes a second file x had already changed: x's cached state gains it"
+  # The race, made certain: an mv that, once the cache file is in place, puts
+  # a complete one without a path there (what a run elsewhere may leave).
+  bin="$(harness_mktemp_d lg-mv)"
+  cat > "$bin/mv" <<'SHIM'
+#!/bin/sh
+PATH=${PATH#*:}
+mv "$@" || exit
+for a; do
+  case "$a" in
+    */o-*) f="$LG_T_CACHE/${a##*/}"
+      { head -n 1 "$f"; echo "# end"; } > "$f.t" && cat "$f.t" > "$f" && rm -f "$f.t" && : > "$LG_T_CACHE/raced" ;;
+  esac
+done
+SHIM
+  chmod +x "$bin/mv"
+  LG_T_CACHE="$(git rev-parse --git-common-dir)/doc-superpowers/ledger/branch"
+  export LG_T_CACHE
+  rm -f "$LG_T_CACHE"/o-*
+  PATH="$bin:$PATH" lg notices --format json
+  assert_eq "raced" "$(if [ -f "$LG_T_CACHE/raced" ]; then echo raced; else echo "not raced"; fi)" "the cache file is replaced under the run"
+  assert_json_field "$LG_OUT" '.notices[0].id' "$id" "…and the run gives the id of what it read itself"
+  unset LG_T_CACHE
+  teardown
+}
+
+test_lg_notice_id_batches_and_merge_modes() {
+  echo "test: devex-219 — more branches than one batch reads get the ids one alone gets; a mode only a merge commit changes is a change"
+  lg_ntc_fixture
+  local i id bad="" n=23
+  git checkout -q main
+  printf 'a\n' > one.txt
+  git add -A && git commit -qm "a file" && git push -q origin main
+  git checkout -q -B mine main
+  lg_ntc_append one.txt mine
+  git commit -qam "mine"
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    lg_ntc_branch "x$i" "x$i" one.txt "x$i"
+    i=$((i + 1))
+  done
+  lg notices --format json
+  assert_json_field "$LG_OUT" '.notices | length' "$n" "$n branches share the file"
+  for i in 0 1 9 19 20 22; do
+    id=$(lg_ntc_id "x$i@hosta" files:one.txt "$(lg_ntc_own "x$i" heads-up D:one.txt)")
+    [ "$(jq -r --arg b "x$i" '.notices[] | select(.other.branch == $b) | .id' <<<"$LG_OUT")" = "$id" ] || bad="$bad x$i"
+  done
+  assert_eq "" "$bad" "each its own id, whatever the batch"
+  git checkout -q main
+  git commit -q --allow-empty -m "the base moves" && git push -q origin main
+  git checkout -q x0
+  git merge -q --no-ff --no-commit origin/main >/dev/null 2>&1
+  chmod +x one.txt
+  git update-index --chmod=+x one.txt
+  git commit -qm "merge the base, and make the file executable"
+  git checkout -q mine
+  id=$(jq -r '.notices[] | select(.other.branch == "x0") | .id' <<<"$LG_OUT")
+  lg notices --format json
+  assert_eq "different" "$(if [ "$(jq -r '.notices[] | select(.other.branch == "x0") | .id' <<<"$LG_OUT")" != "$id" ]; then echo different; else echo same; fi)" "x0's merge of the base also changes the mode: another id"
+  teardown
+}
+
+test_lg_notice_shallow_clone_says_so() {
+  echo "test: devex-219 — a shallow clone that cuts the other branch's own commits off: a note names --unshallow, nothing cut is cached, and the full history then gives the id every host has"
+  lg_ntc_fixture
+  local i id clone here cur
+  git checkout -q main
+  printf 'a\n' > src/order/total.js
+  git add -A && git commit -qm "a file" && git push -q origin main
+  git checkout -q -B mine main
+  git commit -q --allow-empty -m "mine" -m "Ledger-Claims: app-1"
+  git checkout -q -b x main
+  for i in 1 2 3 4 5 6; do
+    lg_ntc_append src/order/total.js "$i"
+    git commit -qam "x $i"
+  done
+  git checkout -q main
+  git commit -q --allow-empty -m "the base moves" && git push -q origin main
+  git checkout -q x
+  git merge -q --no-edit origin/main >/dev/null 2>&1
+  git push -q origin x
+  git checkout -q mine
+  git merge -q --no-edit origin/main >/dev/null 2>&1
+  lg notices --format json
+  id=$(jq -r '.notices[] | select(.other.branch == "x") | .id' <<<"$LG_OUT")
+  assert_not_contains "$LG_OUT$LG_ERR" "unshallow" "the full history: no note"
+  git commit -q --allow-empty -m "ack" -m "Ledger-Ack: $id"
+  git push -q origin mine
+  here=$PWD
+  cur=$(git remote get-url origin)
+  clone="$(harness_mktemp_d lg-sh)/clone"
+  git clone -q --depth 4 --no-single-branch -b mine "file://$cur" "$clone"
+  cd "$clone"
+  lg_enable '{"base":"origin/main","inflight":{"enabled":true,"host_id":"hostb"}}'
+  lg notices --gate
+  assert_eq "1" "$LG_RC" "the ack does not match what is left of x: the stop blocks"
+  assert_contains "$LG_OUT$LG_ERR" "git fetch --unshallow" "…and a note says why"
+  assert_eq "" "$(find .git/doc-superpowers/ledger/branch -name "o-*")" "the cut state is not cached"
+  git fetch -q --unshallow origin
+  lg notices --gate
+  assert_eq "0" "$LG_RC" "unshallowed: the ack counts"
+  assert_not_contains "$LG_OUT$LG_ERR" "unshallow" "…and the note is gone"
+  cd "$here"
+  teardown
+}
+
 test_lg_notice_id_shared_across_hosts() {
   echo "test: a notice's id hashes a canonical name (<name>@<host> unless the branch is on the remote) — the same notice on two hosts has one id, so one ack hides it on both (m3)"
   lg_ntc_fixture
@@ -15823,6 +15948,9 @@ run_tests() {
   test_lg_notice_key_accepted_gap_rework_in_own_files
   test_lg_notice_info_ack_never_hides_stop
   test_lg_notice_id_independent_of_host_setup
+  test_lg_notice_id_never_read_from_a_raced_cache
+  test_lg_notice_id_batches_and_merge_modes
+  test_lg_notice_shallow_clone_says_so
   test_lg_notice_id_shared_across_hosts
   test_lg_notice_branch_not_current_note
   test_lg_inflight_push_auth_failure
