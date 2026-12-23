@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2026-12-23T16:41:03Z",
+  "generated_at": "2026-12-23T17:35:35Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
@@ -140,7 +140,7 @@
       }
     },
     "docs/workflows/doc-superpowers.md": {
-      "content_hash": "sha256:3867cfb86a90115f52c24a488680772f63d0fa55a90fac348c0fde0f689f8771",
+      "content_hash": "sha256:150334708a23b1a1498ce500c881e1a048b1260fe7a979e788eeffdee428726d",
       "code_refs": [
         "skills/doc-superpowers/SKILL.md",
         "scripts/",
@@ -150,27 +150,12 @@
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-23T16:41:03Z",
+      "last_verified": "2026-12-23T17:35:35Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
         "scripts/": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
         "references/": "4058886c13d9876d4eeb693d2232047616045784"
-      },
-      "attested": {
-        "reason": "PR 127 changes how a ledger notice id for another branch is computed; the notices gate, ack and exit codes described here are the same. Owed: the state diagram's label 'other side moves' should read 'overlap changes' (with its PNG)",
-        "at": "2026-12-23T16:41:03Z",
-        "content_hash": "sha256:3867cfb86a90115f52c24a488680772f63d0fa55a90fac348c0fde0f689f8771",
-        "refs": {
-          "scripts/": {
-            "from": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
-            "to": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0"
-          },
-          "references/": {
-            "from": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
-            "to": "4058886c13d9876d4eeb693d2232047616045784"
-          }
-        }
       }
     },
     "docs/plans/2026-03-26-audit-report.md": {
