@@ -98,7 +98,7 @@
 # tip; the highest number.
 
 _LG_IFL_SCHEMA="ledger-inflight/1"
-_LG_IFL_FACTS="ledger-branch/2"
+_LG_IFL_FACTS="ledger-branch/3"
 _LG_IFL_LOADED=""
 _LG_IFL_ON=0
 
@@ -813,7 +813,8 @@ END {
 # reader — and frontmatter.awk run with mode=lib, as upkeep's
 # _LG_AWK_UP_PLAN_LINKS composes them): stdin `git cat-file --batch` (NUL
 # → \001) for "<tip>:<path>" lines (-v req: the same lines, in order).
-# Prints "L\t<tip>\t<value>" once per tip for each value its blobs LINK
+# Prints "L\t<tip>\t<value>" once per tip (with -v withplan=1: "L\t<tip>\t
+# <value>\t<path>", once per plan) for each value its blobs LINK
 # (design 2026-10-18 §4 D9, as upkeep's plan-link reads a plan): the first
 # cell of a Related work row whose mark is "include" (relations.sh
 # rw_linked, which upkeep's plans call too), and each string of
@@ -835,6 +836,7 @@ function ifl_desync() { DIE = 1; exit 3 }
 function ifl_val(v) {
   if (v == "") return
   gsub(/\t/, "\002", v); gsub(/\n/, "\001", v)
+  if (withplan) v = v "\t" plan
   if (!((tip, v) in SEENL)) { SEENL[tip, v] = 1; print "L\t" tip "\t" v }
 }
 function ifl_hex(h,   i, n) {
@@ -879,7 +881,7 @@ BEGIN { left = -1 }
     if ((getline r < req) <= 0) ifl_desync()
     if ($0 ~ / (missing|ambiguous)$/) next
     if ($0 !~ /^[0123456789abcdef]+ (blob|tree|commit|tag) [0123456789]+$/) ifl_desync()
-    t = index(r, ":"); tip = substr(r, 1, t - 1)
+    t = index(r, ":"); tip = substr(r, 1, t - 1); plan = substr(r, t + 1)
     blob = ($2 == "blob")
     left = $3 + 0
     if (blob) { doc_begin(); rw_begin() }
@@ -903,13 +905,14 @@ END {
   if (left != -1 || (getline r < req) > 0) exit 3
 }'
 
-# _lg_ifl_links <req>: the plan links (_LG_AWK_IFL_LINKS) of the
-# `git cat-file --batch` stream on stdin (NUL already mapped to \001), its
-# requests in <req>; the program is written beside it, as <req>.awk (a
-# pipeline's last stage runs in a subshell: no scratch name of its own).
+# _lg_ifl_links <req> [1]: the plan links (_LG_AWK_IFL_LINKS; 1: each with
+# its plan) of the `git cat-file --batch` stream on stdin (NUL already mapped
+# to \001), its requests in <req>; the program is written beside it, as
+# <req>.awk (a pipeline's last stage runs in a subshell: no scratch name of
+# its own).
 _lg_ifl_links() {
   printf '%s\n' "$_LG_AWK_RW$_LG_AWK_IFL_LINKS" > "$1.awk" || _lg_die "cannot write $1.awk"
-  LC_ALL=C awk -v mode=lib -v bom="$_LG_BOM" -v req="$1" -f "$_LG_LIB/frontmatter.awk" -f "$1.awk"
+  LC_ALL=C awk -v mode=lib -v bom="$_LG_BOM" -v req="$1" -v withplan="${2:-0}" -f "$_LG_LIB/frontmatter.awk" -f "$1.awk"
 }
 
 # _lg_ifl_plans <src> <out>: which files are plans, as lines "d\t<dir/>"
@@ -1054,7 +1057,7 @@ _lg_ifl_cold() {
   : > "$s.links"
   if [ -s "$s.preq" ]; then
     git cat-file --batch < "$s.preq" 2> "$s.err" | tr '\000' '\001' \
-      | _lg_ifl_links "$s.preq" > "$s.links" \
+      | _lg_ifl_links "$s.preq" 1 > "$s.links" \
       || _lg_die "cannot read the in-flight plans: $(head -n 1 "$s.err")"
   fi
   # One facts file per tip with a merge base: written in a private
@@ -1067,7 +1070,7 @@ _lg_ifl_cold() {
       $1 == "T" { T[$2] = T[$2] "T\t" substr($0, length($1) + length($2) + 3) "\n"; next }
       END {
         while ((getline l < diff) > 0) { split(l, a, "\t"); F[a[2]] = F[a[2]] "F\t" substr(l, length(a[1]) + length(a[2]) + 3) "\n" }
-        while ((getline l < links) > 0) { split(l, a, "\t"); K[a[2]] = K[a[2]] "L\t" a[3] "\n" }
+        while ((getline l < links) > 0) { split(l, a, "\t"); K[a[2]] = K[a[2]] "L\t" a[3] "\t" a[4] "\n" }
         for (i = 1; i <= n; i++) {
           o = ORD[i]; f = d "/f-" o "-" MB[o] "-" sx ".tsv"
           printf "%s\nmb\t%s\n%s%s%s# end\n", hdr, MB[o], F[o], T[o], K[o] > f
@@ -1335,8 +1338,9 @@ _lg_ifl_prepare_wait() {
 # "C\t<i>\t<path>\t<id>" (claims), "X\t<i>\t<contract>\t<line>",
 # "A\t<i>\t<ack>", "R\t<i>\t<#N>", "F\t<i>\t<file>" (files 1 or 2),
 # "Y\t<i>\t<contract>\t<file>" (files 2: each net-diff file a contract's
-# defined_in matches — the notices' diffstats). Names use \001 for a
-# newline and \002 for a tab.
+# defined_in matches — the notices' diffstats), "W\t<i>\t<item path>\t
+# <plan>" (files 2: a plan the branch modifies that links the item). Names
+# use \001 for a newline and \002 for a tab.
 # shellcheck disable=SC2016  # awk source
 _LG_AWK_IFL_JOIN='
 function claim(i, p) { if (!((i, p) in CL)) { CL[i, p] = 1; print "C\t" i "\t" p "\t" ID[p] } }
@@ -1393,9 +1397,11 @@ BEGIN {
       }
     } else if (k == "L\t") {
       # A value a plan links: a key or alias (any case), else an item path.
-      v = substr(l, 3); w = tolower(v)
-      if (w in KM) claim(i, KM[w])
-      else { if (substr(v, 1, 2) == "./") v = substr(v, 3); if (v in ID) claim(i, v) }
+      # "<value>\t<plan>".
+      v = substr(l, 3); t = index(v, "\t"); q = substr(v, t + 1); v = substr(v, 1, t - 1); w = tolower(v); p = ""
+      if (w in KM) p = KM[w]
+      else { if (substr(v, 1, 2) == "./") v = substr(v, 3); if (v in ID) p = v }
+      if (p != "") { claim(i, p); if (files == 2) print "W\t" i "\t" p "\t" q }
     }
   }
   close(f)
@@ -1408,8 +1414,9 @@ BEGIN {
 
 # The join's lines → the branches (jq, -R -n): [{host, own, name, branch,
 # oid, sources, merge_base, pr, files_n, claims, claim_paths,
-# contract_changes, acks, refs[, files][, contract_files]}] in scan order;
-# $me the host id; contract_files ($cf): {<contract>: [files]}.
+# contract_changes, acks, refs[, files][, contract_files, plan_links]}] in
+# scan order; $me the host id; contract_files ($cf): {<contract>: [files]},
+# plan_links ($cf): {<item path>: [plans]}.
 # shellcheck disable=SC2016  # jq source
 _LG_JQ_IFL_BRANCHES='
 def dec: if test("[\u0001\u0002]") then gsub("\u0001"; "\n") | gsub("\u0002"; "\t") else . end;
@@ -1428,7 +1435,8 @@ def dec: if test("[\u0001\u0002]") then gsub("\u0001"; "\n") | gsub("\u0002"; "\
        acks: ([($G["A\($i)"] // [])[] | .[0]] | unique),
        refs: ([($G["R\($i)"] // [])[] | .[0]] | unique)}
     + (if $files then {files: [($G["F\($i)"] // [])[] | .[0] | dec]} else {} end)
-    + (if $cf then {contract_files: (lg_lists(($G["Y\($i)"] // [])[] | {k: .[0], v: (.[1] | dec)}) | map_values(unique))} else {} end) ]
+    + (if $cf then {contract_files: (lg_lists(($G["Y\($i)"] // [])[] | {k: .[0], v: (.[1] | dec)}) | map_values(unique)),
+                    plan_links: lg_lists(($G["W\($i)"] // [])[] | {k: (.[0] | dec), v: .[1]})} else {} end) ]
 '
 
 # _lg_ifl_join <index> <scan> <files 0|1|2> <out>: the branches (see
@@ -1537,7 +1545,7 @@ _lg_ifl_overlay() {
   # shellcheck disable=SC2012  # cache names are overlay-<hex>.json
   ls -t "$dir"/overlay-*.json 2>/dev/null | tail -n +4 | while IFS= read -r tmp; do rm -f "$tmp"; done
   cut -f 6 "$s.scan" | tr '\n' '\000' | xargs -0 touch -c 2>/dev/null || true
-  find "$_LG_CACHE/branch" -maxdepth 1 \( -name 'f-*.tsv' -mtime +30 -o -name 'r-*.tsv' -mtime +30 -o -name '.new.*' -mmin +60 \
+  find "$_LG_CACHE/branch" -maxdepth 1 \( -name 'f-*.tsv' -mtime +30 -o -name 'r-*.tsv' -mtime +30 -o -name 'o-*.tsv' -mtime +30 -o -name '.new.*' -mmin +60 \
     -o -name '.mb.*' -mmin +60 -o -name '.rf.*' -mmin +60 \) \
     -exec rm -rf {} + 2>/dev/null || true
   _LG_IFL_OV=$f
@@ -1617,14 +1625,40 @@ _lg_branch_facts() {
 # keys.remote, else "<name>@<host>" (this host's too), or the base's ref
 # name; and copies of one branch (one name: the remote's, another host's
 # in-flight ref) collapse — a copy whose tip equals an earlier copy's or is
-# behind another copy's raises nothing, so the branch is one notice keyed to
-# its newer tip on every host (_lg_ifl_rel); <head> the other's tip, or for
-# the base the sha256 (64 hex) of its overlap's state, the sorted unique
-# lines "F\t<path>\t<post-image blob>" (each overlap contract file; \n and
-# \t in a path as \001 and \002) and "C\t<commit>" (each base commit whose
-# Contract-Change names an overlap contract), each newline-ended (ruling
-# C1) — so a notice fires again only when the other side moves, and the
-# base's only when its overlap does. The text and JSON keep the display
+# behind another copy's raises nothing, so the branch is one notice read from
+# its newer tip on every host (_lg_ifl_rel); <head> the sha256 (64 hex) of the
+# overlap's state, sorted newline-ended lines (\n and \t in a path as \001
+# and \002), so a notice fires again only when its overlap changes:
+#   the base (ruling C1), unique lines: "F\t<path>\t<post-image blob>" (each
+#     overlap contract file), "C\t<commit>" (each base commit whose
+#     Contract-Change names an overlap contract);
+#   another branch (devex-219): "U\t<urgency>" (an acked info never hides a
+#     stop on the same key), then
+#       contracts  its own change to each overlap contract file, and "C\t
+#                  <text>" per Contract-Change line naming one (the text, not
+#                  the commit: a rebase keeps it)
+#       files      its own change to each overlap file
+#       keys       its own change to each shared item's file, to each plan it
+#                  modifies that links one, and to each file both branches
+#                  change; and "P\t<path>" per file of its net diff — so new
+#                  work in a file already on that list, that B does not share,
+#                  is no change of the overlap
+#     A branch's own change to a file (_lg_ifl_own) is "N\t<path>\t<sha256>"
+#     (its net diff: the sorted -/+ and mode lines) and "E\t<path>\t
+#     <sha256>" per non-merge commit of its range that changes the file (that
+#     commit's diff, line numbers dropped). Neither moves when the base is
+#     merged into it (but for a hunk git aligns differently in repetitive
+#     code: one more ack); N alone would miss a change undone in one place and
+#     made in another, E alone a merge that drops one of its lines. An ack is a
+#     commit too: keyed to the tip, the acks of branches that share an overlap
+#     kept undoing each other. The doc-index is in no branch state, nor in the
+#     hashed <values> of a files overlap: every branch regenerates it.
+#   B's own branch ahead on another host: its tip — each commit is the news.
+# The net diff is read from the merge base with the base as it is HERE: a
+# host whose base lags what a branch merged reads the base's newer work as
+# that branch's, and gets another id until it fetches the base. So does a
+# shallow clone that lacks some of the branch's own commits; a note says so.
+# The text and JSON keep the display
 # name ("<name>" this host's, "<name>@<host>" another's). B's claimed
 # items (their consumes, their siblings) are this working tree's: with
 # --branch naming another branch the run's note says they are not read
@@ -1699,6 +1733,243 @@ _lg_ifl_range_facts() {
   fi
 }
 
+# A branch's own change to a file, for its notices' state (see the section
+# header): the diff reader (awk), stdin one `git diff-tree --stdin --always
+# -p` (NUL as \001) over -v seq's lines "<x>\t<n|e>" — per header git prints,
+# in order: branch <x>'s net diff (n) or one of its own commits (e); -v want:
+# "<x>\t<path>", the paths to read (\n and \t as \001 and \002). Prints the
+# net diffs' lines "<x>\t<path>\t<line>" (sorted and split into files by
+# the caller); writes each commit's diff of a wanted path into <dir>/e<n>
+# and "e<n>\t<x>\tE\t<path>" into <map>. The header line of a file is
+# `diff --git a/<p> b/<p>` (no renames: one path, twice), quoted as C when
+# git must; the commit line is the one line of hex alone.
+# shellcheck disable=SC2016  # awk source
+_LG_AWK_IFL_OWN='
+function unq(s,   i, n, c, o) {
+  if (substr(s, 1, 1) != "\"") return substr(s, 3)
+  n = length(s) - 1; o = ""
+  for (i = 4; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (c == "\\") {
+      c = substr(s, ++i, 1)
+      if (c == "n") c = "\001"
+      else if (c == "t") c = "\002"
+      else if (c == "a") c = "\007"
+      else if (c == "b") c = "\010"
+      else if (c == "v") c = "\013"
+      else if (c == "f") c = "\014"
+      else if (c == "r") c = "\015"
+      else if (c ~ /[0-3]/) { c = sprintf("%c", c * 64 + substr(s, i + 1, 1) * 8 + substr(s, i + 2, 1)); i += 2 }
+    }
+    o = o c
+  }
+  return o
+}
+function out(l) {
+  if (!on) return
+  if (kind == "n") { if (l !~ /^[ @]/) print x "\t" p "\t" l; return }
+  print l > f
+}
+BEGIN {
+  while ((getline l < want) > 0) W[l] = 1
+  printf "" > map
+}
+/^[0-9a-f]+$/ && length($0) >= 40 {
+  if (f != "") { close(f); f = "" }
+  if ((getline l < seq) <= 0) { bad = 1; exit 3 }
+  split(l, a, "\t"); x = a[1]; kind = a[2]; hunk = 0; on = 0
+  next
+}
+/^diff --git / {
+  if (f != "") { close(f); f = "" }
+  hunk = 0; l = substr($0, 12); p = unq(substr(l, 1, (length(l) - 1) / 2))
+  on = ((x "\t" p) in W)
+  if (on && kind == "e") { f = dir "/e" (++ne); printf "" > f; print "e" ne "\t" x "\tE\t" p > map }
+  next
+}
+!hunk && /^(index |--- |\+\+\+ )/ { next }
+/^@@/ { hunk = 1; out("@@"); next }
+{ out($0 == "" ? " " : $0) }
+END { if (bad || (getline l < seq) > 0) exit 3 }'
+
+# _lg_ifl_sha_dir <dir> <out>: "<file name>\t<sha256 hex>" per file in <dir>.
+_lg_ifl_sha_dir() {
+  local h=sha256sum
+  command -v sha256sum >/dev/null 2>&1 || h="shasum -a 256"
+  # shellcheck disable=SC2086  # the command and its options
+  ( cd "$1" && find . -type f -exec $h {} + ) > "$2.raw" || _lg_die "cannot hash the overlaps' state"
+  awk '{ n = $2; sub(/^\.\//, "", n); print n "\t" $1 }' "$2.raw" > "$2" || _lg_die "cannot read the overlaps' digests"
+}
+
+# _lg_ifl_own <want> <out>: <want>: lines "<tip>\t<merge base>\t<path>" (an
+# empty path: the Contract-Change lines alone). Writes per wanted (tip, merge
+# base) its lines "<tip>\t<mb>\t<N|E>\t<path>\t<sha256>" and "<tip>\t<mb>\tC\t
+# <Contract-Change value>" (one per commit line) into <out>, from the cache
+# branch/o-<tip>-<mb>-<sig>.tsv ("# ledger-own/1 <sig>", the lines without
+# the first two columns, "# end") — facts about two commits, kept like a
+# branch's, for the paths asked so far; a path it lacks reads that branch
+# again, its known paths with it. <out> takes a cached branch's lines from
+# the one read that found them complete and the others' from this run, never
+# from the cache again: another worktree's run may have replaced the file
+# meanwhile, with other paths. A shallow clone that cuts a branch's own
+# commits off gives a state no other host computes: a note says so, and it is
+# not cached (it would outlive `git fetch --unshallow`).
+_LG_IFL_OWN="ledger-own/1"
+_LG_IFL_OWN_BATCH=20
+_lg_ifl_own() {
+  local want="$1" out="$2" s dir hdr b nb n cut
+  _lg_scratch_name
+  s=$_LG_SCRATCH_NAME
+  _lg_ifl_sig
+  dir="$_LG_CACHE/branch"
+  hdr="# $_LG_IFL_OWN $_LG_IFL_SIG"
+  # The branches whose cache lacks a wanted path, <per> to a batch <b>:
+  # "<x>\t<tip>\t<mb>" in <s>.cold.<b> and "<x>\t<path>", the paths the cache
+  # knows included, in <s>.want.<b>. The other branches' lines: <out>.
+  LC_ALL=C awk -F '\t' -v dir="$dir" -v sig="$_LG_IFL_SIG" -v hdr="$hdr" -v s="$s" -v per="$_LG_IFL_OWN_BATCH" -v out="$out" '
+    BEGIN { printf "" > out }
+    {
+      k = $1 "\t" $2
+      if (!(k in F)) {
+        F[k] = 1; K[++n] = k; f = dir "/o-" $1 "-" $2 "-" sig ".tsv"; h = ""; e = 0
+        if ((getline h < f) > 0 && h == hdr) {
+          while ((getline l < f) > 0) {
+            if (l == "# end") { e = 1; break }
+            W[k] = W[k] k "\t" l "\n"
+            split(l, a, "\t"); if (a[1] == "N") { HAVE[k, a[2]] = 1; L[k] = L[k] "\n" a[2] }
+          }
+        }
+        close(f)
+        if (!e) MISS[k] = 1
+      }
+      if ($3 != "" && !((k, $3) in HAVE)) { HAVE[k, $3] = 1; MISS[k] = 1; L[k] = L[k] "\n" $3 }
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        k = K[i]; if (!(k in MISS)) { printf "%s", W[k] > out; continue }
+        if (x % per == 0) { if (b != "") { close(cold); close(paths) } cold = s ".cold." (b + 0); paths = s ".want." (b + 0); b++; printf "" > paths }
+        print (++x) "\t" k > cold
+        m = split(L[k], a, "\n"); for (j = 2; j <= m; j++) print x "\t" a[j] > paths
+      }
+      print (b + 0) "\t" (x + 0)
+    }' "$want" > "$s.n" || _lg_die "cannot read the branches' own changes"
+  IFS="$(printf '\t')" read -r nb n < "$s.n" || _lg_die "cannot read the branches' own changes"
+  [ "$n" -gt 0 ] || return 0
+  : > "$s.shallow"
+  if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+    cat -- "$(git rev-parse --git-path shallow)" > "$s.shallow" || _lg_die "cannot read the shallow clone's boundary"
+  fi
+  : > "$s.cut"
+  # Each batch is cached when it is done: a run its caller stops (the
+  # SessionStart hook's 2 s) leaves less for the next.
+  b=0
+  while [ "$b" -lt "$nb" ]; do
+    _lg_ifl_own_read "$s.cold.$b" "$s.want.$b" "$s.shallow" "$s.cut" "$out"
+    b=$((b + 1))
+  done
+  _lg_ix_trace "inflight-own $n cold"
+  if [ -s "$s.cut" ]; then
+    cut=$(wc -l < "$s.cut" | tr -d ' ')
+    # (Not _lg_ifl_note: the run's one note is out since the index was built.)
+    printf 'ledger: shallow clone: the own commits of %s other branch(es) are cut off here, so the ids of their notices are not the ones other hosts compute and an acked one may show again — run git fetch --unshallow before you ack\n' "$cut" >&2
+  fi
+}
+
+# _lg_ifl_own_read <cold> <want> <shallow> <cut> <out>: one batch of
+# _lg_ifl_own's branches (<cold>: "<x>\t<tip>\t<mb>"; <want>: "<x>\t<path>")
+# read from git, their lines added to <out> and cached — but for a branch
+# with a commit of its own in <shallow> (the boundary commits): its <x> is
+# added to <cut> instead. One `git log` per branch, one diff-tree and one
+# hash run for all of them. Every diff option that a git config, an attribute
+# or the environment could change is given: the digests must be equal on
+# every host.
+_lg_ifl_own_read() {
+  local cold="$1" want="$2" shallow="$3" cut="$4" out="$5" s dir hdr o mb x tmp p
+  _lg_scratch_name
+  s=$_LG_SCRATCH_NAME
+  dir="$_LG_CACHE/branch"
+  hdr="# $_LG_IFL_OWN $_LG_IFL_SIG"
+  # The diffs to read, as "<commit> <parent>" lines: each branch's net diff
+  # ("<tip> <mb>"), then its own commits — each with its parent, because git
+  # keeps the parents a line gave a commit for the rest of its run.
+  # The log's record lines: "\001<x>\tn\t<tip> <mb>", "\001<x>\te\t<commit>
+  # <parents>"; a merge is no commit of the branch's own.
+  while IFS="$(printf '\t')" read -r x o mb; do
+    printf '\001%s\tn\t%s %s\n' "$x" "$o" "$mb"
+    git -c log.showSignature=false log --no-color --encoding=UTF-8 --format="%x01$x%x09e%x09%H %P%n%B" "$mb..$o" -- 2> "$s.err" \
+      || _lg_die "git log failed (the branch at $o): $(head -n 1 "$s.err")"
+  done < "$cold" > "$s.log"
+  LC_ALL=C awk -v tr="$_SCRATCH/lg-ifl-tr" -v rev="$s.rev" -v sq="$s.seq" -v cc="$s.cc" -v shallow="$shallow" -v cut="$cut" "$_LG_AWK_TRAILER"'
+    BEGIN { while ((getline l < shallow) > 0) SH[l] = 1; tr_load(tr); printf "" > rev; printf "" > sq; printf "" > cc }
+    substr($0, 1, 1) == "\001" {
+      split(substr($0, 2), a, "\t"); x = a[1]
+      m = split(a[3], b, " ")
+      if (a[2] == "e" && (b[1] in SH) && !(x in CUT)) { CUT[x] = 1; print x >> cut }
+      if (m <= 2) { print b[1] (b[2] == "" ? "" : " " b[2]) > rev; print x "\t" a[2] > sq }
+      next
+    }
+    { tr_match($0); for (i = 1; i <= TRM; i++) if (TRMK[i] == "contract_change") print x "\t" TRMV[i] > cc }' "$s.log" \
+    || _lg_die "cannot read the branches' own commits"
+  # The pathspecs: every wanted path once; more than 500, none (the reader
+  # drops what nobody asked for).
+  set --
+  cut -f 2 "$want" | LC_ALL=C sort -u > "$s.specs" || _lg_die "cannot list the overlaps' paths"
+  if [ "$(wc -l < "$s.specs" | tr -d ' ')" -le 500 ]; then
+    while IFS= read -r p; do
+      p=${p//$'\001'/$'\n'}
+      p=${p//$'\002'/$'\t'}
+      set -- "$@" "$p"
+    done < "$s.specs"
+  fi
+  mkdir -p -- "$s.d" || _lg_die "cannot create $s.d"
+  : > "$s.net"; : > "$s.map"
+  if [ -s "$want" ]; then
+    GIT_LITERAL_PATHSPECS=1 GIT_DIFF_OPTS='' git -c core.quotePath=false -c diff.suppressBlankEmpty=false \
+      diff-tree --stdin --always --root -r -p --unified=3 --inter-hunk-context=0 --diff-algorithm=myers --indent-heuristic \
+      --text --no-ext-diff --no-textconv --no-renames --no-color --ignore-submodules=none --submodule=short \
+      --src-prefix=a/ --dst-prefix=b/ -- "$@" < "$s.rev" > "$s.diff" 2> "$s.err" \
+      || _lg_die "git diff-tree failed (the branches' own changes): $(head -n 1 "$s.err")"
+    tr '\000' '\001' < "$s.diff" | LC_ALL=C awk -v seq="$s.seq" -v want="$want" -v dir="$s.d" -v map="$s.map" "$_LG_AWK_IFL_OWN" > "$s.net" \
+      || _lg_die "cannot read the branches' own changes"
+  fi
+  # Each net diff sorted, one file per (branch, path): "<x>\t<path>\t" is
+  # no prefix of another, so its lines are together.
+  LC_ALL=C sort "$s.net" > "$s.nets" || _lg_die "cannot sort the branches' net changes"
+  LC_ALL=C awk -v dir="$s.d" -v map="$s.map" '
+    {
+      i = index($0, "\t"); j = index(substr($0, i + 1), "\t"); k = substr($0, 1, i + j - 1)
+      if (k != last) { if (f != "") close(f); f = dir "/n" (++n); last = k; print "n" n "\t" substr(k, 1, i) "N\t" substr(k, i + 1) >> map }
+      print substr($0, i + j + 1) > f
+    }' "$s.nets" || _lg_die "cannot split the branches' net changes"
+  _lg_ifl_sha_dir "$s.d" "$s.dg"
+  mkdir -p -- "$dir" 2>/dev/null || _lg_die "cannot create $dir"
+  tmp=$(mktemp -d "$dir/.new.XXXXXX") || _lg_die "cannot create a temp dir in $dir"
+  # A wanted path without a net change here still counts as read ("-").
+  # (<x> is unique over all batches: a <cut> line names one branch.)
+  if ! LC_ALL=C awk -F '\t' -v dir="$tmp" -v sig="$_LG_IFL_SIG" -v hdr="$hdr" -v dg="$s.dg" -v map="$s.map" -v want="$want" -v cc="$s.cc" -v cut="$cut" -v out="$out" '
+      BEGIN {
+        while ((getline l < cut) > 0) CUT[l] = 1
+        while ((getline l < dg) > 0) { split(l, a, "\t"); D[a[1]] = a[2] }
+        while ((getline l < map) > 0) {
+          split(l, a, "\t"); if (!(a[1] in D)) exit 3
+          B[a[2]] = B[a[2]] a[3] "\t" a[4] "\t" D[a[1]] "\n"
+          if (a[3] == "N") HN[a[2], a[4]] = 1
+        }
+        while ((getline l < want) > 0) { split(l, a, "\t"); if (!((a[1], a[2]) in HN)) B[a[1]] = B[a[1]] "N\t" a[2] "\t-\n" }
+        while ((getline l < cc) > 0) { i = index(l, "\t"); x = substr(l, 1, i - 1); B[x] = B[x] "C\t" substr(l, i + 1) "\n" }
+      }
+      {
+        m = split(B[$1], a, "\n"); for (i = 1; i < m; i++) print $2 "\t" $3 "\t" a[i] >> out
+        if ($1 in CUT) next
+        f = dir "/o-" $2 "-" $3 "-" sig ".tsv"; print hdr "\n" B[$1] "# end" > f; close(f)
+      }' "$cold" \
+      || { set -- "$tmp"/o-*; [ -e "$1" ] && ! mv -f -- "$@" "$dir"/; }; then
+    rm -rf -- "$tmp"
+    _lg_die "cannot write the branches' own changes"
+  fi
+  rm -rf -- "$tmp"
+}
+
 # _lg_ifl_rel <scan> <B host> <B name> <B tip> <out>: B's relatives among
 # the scanned branches, and copies of one branch, as lines into <out>:
 #   "b\t<tip>"           behind B: a tip B's history holds — B already has
@@ -1768,10 +2039,14 @@ _lg_ifl_rel() {
 # notice "J\t<json>" ({n, urgency, other, disp, cn, oid, mb, kind, vals,
 # stat ("all" | [files] | null), parts (contracts: [{id, line, files}]),
 # what (a fixed what_changed), base}), "H\t<n>\t<cn>\t<kind>:<vals>\t<oid
-# | ^state>" (the id's input; \n and \t as \001 and \002; ^state: the
-# base's overlap state stands in for its tip), "P\t<oid> <mb>" (a diffstat
-# to compute), "G\t<n>\t<F|C>\t<path | contract>" (a base notice's overlap:
-# its contract files and contracts).
+# | ^state | ^own>" (the id's input; \n and \t as \001 and \002; ^state,
+# ^own: the digest of the base's, or the branch's, overlap state stands in for
+# the tip), "P\t<oid> <mb>" (a diffstat to compute), "G\t<n>\t<F|C>\t<path |
+# contract>" (a base notice's overlap: its contract files and contracts),
+# "O\t<n>\t<oid>\t<mb>\t<urgency>" (a branch notice) and "W\t<n>\t<D|P|C>\t
+# <path | contract>" (its overlap: the files its own change counts of, the
+# paths of its net diff, the contracts). $ixf: the doc-index, in no branch
+# state.
 # shellcheck disable=SC2016  # jq source
 _LG_JQ_NTC_FIND='
 def enc: if test("[\n\t]") then gsub("\n"; "\u0001") | gsub("\t"; "\u0002") else . end;
@@ -1790,7 +2065,13 @@ $br[0] as $BR
   | lg_obj($B.claims[] | {(.): true}) as $BC
   | lg_obj($BI[] | (.neighbours.siblings // [])[] | .key | strings | select($BC[.] != true) | {(.): true}) as $SIB
   | lg_obj(($B.files // [])[] | {(.): true}) as $BF
-  | def parts($X; $cc): [$cc[] | {id, line, files: (($X.contract_files // {})[.id] // [])}];
+  # The paths of the items a keys overlap can name.
+  | lg_lists(.items[] | (.key // .path) as $k | select($BC[$k] == true or $SIB[$k] == true) | {k: $k, v: .path}) as $KP
+  # A keys overlap ($ks) of $X: the files whose own change counts.
+  | def kfiles($X; $ks): [$ks[] | ($KP[.] // [])[]] as $ps
+      | (lg_obj($ps[] | {(.): true})) as $PS
+      | [(($X.files // [])[] | select($PS[.] == true or $BF[.] == true)), ($ps[] | ($X.plan_links[.] // [])[])] | unique;
+  def parts($X; $cc): [$cc[] | {id, line, files: (($X.contract_files // {})[.id] // [])}];
   ($B.acks[] | "A\t\(.)"),
   ([ ( $BR[] | select((.name == "^base" or .oid == $B.oid or $BEHIND[.oid] == true or $DROP["\(.host)\t\(.name)"] == true) | not) as $X
        | {other: {branch: $X.name, host: $X.host, pr: $X.pr},
@@ -1802,10 +2083,11 @@ $br[0] as $BR
        | lg_obj($X.claim_paths[] | select($BP[.] == true) | {(.): true}) as $DP
        | ([($X.files // [])[] | select($BF[.] == true and $DP[.] != true)] | unique) as $df
        | ([$X.claims[] | select($SIB[.] == true)] | unique) as $ik
-       | [ (if $cc != [] then $o + {urgency: "stop", kind: "contracts", vals: [$cc[] | .id], stat: null, parts: parts($X; $cc)} else empty end),
-           (if $dk != [] then $o + {urgency: "stop", kind: "keys", vals: $dk, stat: "all"} else empty end),
-           (if $df != [] then $o + {urgency: "heads-up", kind: "files", vals: $df, stat: $df} else empty end),
-           (if $ik != [] then $o + {urgency: "info", kind: "keys", vals: $ik, stat: "all"} else empty end) ] as $ns
+       | [ (if $cc != [] then $o + {urgency: "stop", kind: "contracts", vals: [$cc[] | .id], stat: null, parts: parts($X; $cc)}
+              | . + {own: ([.parts[] | .files[]] | unique)} else empty end),
+           (if $dk != [] then $o + {urgency: "stop", kind: "keys", vals: $dk, stat: "all", own: kfiles($X; $dk), paths: ($X.files // [])} else empty end),
+           (if $df != [] then $o + {urgency: "heads-up", kind: "files", vals: $df, stat: $df, own: $df} else empty end),
+           (if $ik != [] then $o + {urgency: "info", kind: "keys", vals: $ik, stat: "all", own: kfiles($X; $ik), paths: ($X.files // [])} else empty end) ] as $ns
        # B itself, ahead on another host: one info (its first overlap).
        | if $X.name == $B.name and $X.host != $B.host and $AHEAD[$X.oid] == true
          then $ns[0:1][] | . + {urgency: "info", stat: null, parts: [], what: "\($o.disp) is ahead of this branch"}
@@ -1816,8 +2098,14 @@ $br[0] as $BR
          else {other: {branch: $base, host: null, pr: null}, disp: $base, cn: $base, base: true, oid: $X.oid, mb: $X.merge_base,
                urgency: "stop", kind: "contracts", vals: [$cc[] | .id], stat: null, parts: parts($X; $cc)} end ) ]
    | to_entries[] | .value + {n: .key}
-   | "J\t\(tojson)",
-     "H\t\(.n)\t\(.cn | enc)\t\(.kind):\(.vals | join(",") | enc)\t\(if .base == true then "^state" else .oid end)",
+   | (if .base == true then "^state" elif .what != null then .oid else "^own" end) as $head
+   | "J\t\(del(.own, .paths) | tojson)",
+     "H\t\(.n)\t\(.cn | enc)\t\(.kind):\((if .kind == "files" and $head == "^own" then [.vals[] | select(. != $ixf)] else .vals end) | join(",") | enc)\t\($head)",
+     (if $head == "^own" then
+        "O\t\(.n)\t\(.oid)\t\(.mb)\t\(.urgency)",
+        (.n as $n | (.own[] | select(. != $ixf) | "W\t\($n)\tD\t\(enc)"), ((.paths // [])[] | select(. != $ixf) | "W\t\($n)\tP\t\(enc)"),
+         (if .kind == "contracts" then .vals[] | "W\t\($n)\tC\t\(.)" else empty end))
+      else empty end),
      (if .stat != null or any(.parts[]?; .line == null and (.files | length) > 0) then "P\t\(.oid) \(.mb)" else empty end),
      (if .base == true then (.n as $n | (.parts[] | .files[] | "G\t\($n)\tF\t\(enc)"), (.vals[] | "G\t\($n)\tC\t\(.)")) else empty end))
   end
@@ -1868,9 +2156,11 @@ _lg_ifl_notices() {
   s=$_LG_SCRATCH_NAME
   # shellcheck disable=SC2016  # jq source
   jq -L "$_LG_LIB" -r --slurpfile br "$br" --rawfile rel "$rel" --arg bh "$bh" --arg bn "$bn" --arg base "$_LG_IFL_BASEREF" \
-    --arg me "$_LG_IFL_ME" "$_LG_JQ_INCLUDE$_LG_JQ_NTC_FIND" "$ix" > "$s.find" || _lg_die "jq failed (the notices)"
-  LC_ALL=C awk -v j="$s.nj" -v a="$s.sx" -v p="$s.pairs" -v h="$s.pre" -v g="$s.gx" '
-    BEGIN { printf "" > j; printf "" > a; printf "" > p; printf "" > h; printf "" > g }
+    --arg me "$_LG_IFL_ME" --arg ixf "$INDEX_FILE" "$_LG_JQ_INCLUDE$_LG_JQ_NTC_FIND" "$ix" > "$s.find" || _lg_die "jq failed (the notices)"
+  LC_ALL=C awk -v j="$s.nj" -v a="$s.sx" -v p="$s.pairs" -v h="$s.pre" -v g="$s.gx" -v o="$s.ox" -v w="$s.wx" '
+    BEGIN { printf "" > j; printf "" > a; printf "" > p; printf "" > h; printf "" > g; printf "" > o; printf "" > w }
+    substr($0, 1, 2) == "O\t" { print substr($0, 3) > o; next }
+    substr($0, 1, 2) == "W\t" { print substr($0, 3) > w; next }
     substr($0, 1, 2) == "J\t" { print substr($0, 3) > j; next }
     substr($0, 1, 2) == "A\t" { print > a; next }
     substr($0, 1, 2) == "P\t" { k = substr($0, 3); if (!(k in S)) { S[k] = 1; print k > p }; next }
@@ -1917,8 +2207,42 @@ _lg_ifl_notices() {
       dg[n]=${_HASH#sha256:}
     done < "$s.gn"
   fi
+  if [ -s "$s.ox" ]; then
+    # Another branch's head (devex-219): the digest of its overlap's state
+    # (the section header), one file per notice, one hash run for all.
+    LC_ALL=C awk -F '\t' -v w="$s.wx" '
+      { X[$1] = $2 "\t" $3; print $2 "\t" $3 "\t" }
+      END { while ((getline l < w) > 0) { split(l, a, "\t"); if (a[2] == "D") print X[a[1]] "\t" a[3] } }' "$s.ox" > "$s.want" \
+      || _lg_die "cannot list the branches' overlaps"
+    _lg_ifl_own "$s.want" "$s.own"
+    LC_ALL=C awk -F '\t' -v w="$s.wx" -v own="$s.own" '
+      BEGIN {
+        while ((getline l < own) > 0) {
+          split(l, a, "\t"); k = a[1] "\t" a[2]
+          if (a[3] == "C") { v = a[4]; sub(/ .*/, "", v); C[k, v] = C[k, v] "\n" a[4] }
+          else { P[k, a[4]] = P[k, a[4]] "\n" a[3] "\t" a[4] "\t" a[5]; if (a[3] == "N") R[k, a[4]] = 1 }
+        }
+      }
+      function put(n, v,   i, m, b) { m = split(v, b, "\n"); for (i = 2; i <= m; i++) print n "\t" b[i] }
+      { X[$1] = $2 "\t" $3; print $1 "\tU\t" $4 }
+      END {
+        while ((getline l < w) > 0) {
+          split(l, a, "\t"); k = X[a[1]]
+          if (a[2] == "D") { if (!((k, a[3]) in R)) exit 3; put(a[1], P[k, a[3]]) }
+          else if (a[2] == "P") print a[1] "\tP\t" a[3]
+          else { v = C[k, a[3]]; gsub(/\n/, "\nC\t", v); put(a[1], v) }
+        }
+      }' "$s.ox" > "$s.ost" || _lg_die "cannot read the branches' overlap states"
+    LC_ALL=C sort "$s.ost" > "$s.osts" || _lg_die "cannot sort the branches' overlap states"
+    mkdir -p -- "$s.od" || _lg_die "cannot create $s.od"
+    LC_ALL=C awk -v d="$s.od" '
+      { i = index($0, "\t"); n = substr($0, 1, i - 1); if (n != last) { if (f != "") close(f); f = d "/" n; last = n } print substr($0, i + 1) > f }' "$s.osts" \
+      || _lg_die "cannot split the branches' overlap states"
+    _lg_ifl_sha_dir "$s.od" "$s.odg"
+    while IFS="$(printf '\t')" read -r n o; do dg[n]=$o; done < "$s.odg"
+  fi
   if [ -s "$s.pre" ]; then
-    # The ids: one file per notice holding <other> NUL <overlap> NUL <oid>,
+    # The ids: one file per notice holding <other> NUL <overlap> NUL <head>,
     # one sha256 call for all.
     d="$s.ids"
     mkdir -p -- "$d" || _lg_die "cannot create $d"
@@ -1927,9 +2251,9 @@ _lg_ifl_notices() {
       o=${o//$'\002'/$'\t'}
       ov=${ov//$'\001'/$'\n'}
       ov=${ov//$'\002'/$'\t'}
-      if [ "$oid" = "^state" ]; then
+      if [ "$oid" = "^state" ] || [ "$oid" = "^own" ]; then
         oid=${dg[n]:-}
-        [ -n "$oid" ] || _lg_die "internal: no overlap state for base notice $n"
+        [ -n "$oid" ] || _lg_die "internal: no overlap state for notice $n"
       fi
       printf '%s\0%s\0%s' "$o" "$ov" "$oid" > "$d/$n" || _lg_die "cannot write $d/$n"
     done < "$s.pre"

@@ -7360,8 +7360,10 @@ lg_ntc_branch() {
   git checkout -q mine
 }
 
-# lg_ntc_id <other> <overlap> <oid>: the notice id — the first 12 hex of
-# sha256(<other> NUL <overlap> NUL <oid>).
+# lg_ntc_id <other> <overlap> <head>: the notice id — the first 12 hex of
+# sha256(<other> NUL <overlap> NUL <head>); <head> is lg_ntc_own's digest for
+# another branch, lg_ntc_state's for the base, and the tip for this branch's
+# own copy ahead on another host.
 lg_ntc_id() {
   local h
   if command -v sha256sum >/dev/null 2>&1; then h=$(printf '%s\0%s\0%s' "$1" "$2" "$3" | sha256sum)
@@ -7385,6 +7387,48 @@ lg_ntc_state() {
   printf '%s' "${h%% *}"
 }
 
+# lg_ntc_sha: sha256 (64 hex) of stdin.
+lg_ntc_sha() {
+  local h
+  if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum); else h=$(shasum -a 256); fi
+  printf '%s' "${h%% *}"
+}
+
+# lg_ntc_diff <old> <new> <path>: <path>'s diff without its header lines (the
+# mode lines stay) and with every hunk header cut to "@@".
+lg_ntc_diff() {
+  git diff-tree -r --root -p -U3 --no-renames --text "$1" "$2" -- "$3" \
+    | LC_ALL=C sed -e '/^diff --git /d' -e '/^index /d' -e '/^--- /d' -e '/^+++ /d' -e 's/^@@.*/@@/'
+}
+
+# lg_ntc_own <branch|commit> <urgency> [D:<path> | P:<path> | C:<text>]…:
+# another branch's head component — sha256 of its overlap's state, the sorted
+# lines "U\t<urgency>", per D:<path> "N\t<path>\t<sha256 of its net diff's
+# sorted -/+ and mode lines>" and, for each of its own non-merge commits that
+# changes the path, "E\t<path>\t<sha256 of that commit's diff of it>", per
+# P:<path> "P\t<path>", per C:<text> "C\t<text>". (<path>: no tab or newline.)
+lg_ntc_own() {
+  local tip="$1" mb a c
+  mb=$(git merge-base origin/main "$tip")
+  {
+    printf 'U\t%s\n' "$2"
+    shift 2
+    for a in "$@"; do
+      case "$a" in
+        D:*)
+          a=${a#D:}
+          printf 'N\t%s\t%s\n' "$a" "$(lg_ntc_diff "$mb" "$tip" "$a" | LC_ALL=C sed -e '/^@@$/d' -e '/^ /d' | LC_ALL=C sort | lg_ntc_sha)"
+          for c in $(git rev-list --no-merges "$mb..$tip"); do
+            [ -n "$(git diff-tree -r --root --no-commit-id --name-only "$c" -- "$a")" ] || continue
+            printf 'E\t%s\t%s\n' "$a" "$(lg_ntc_diff "$c^" "$c" "$a" | lg_ntc_sha)"
+          done ;;
+        P:*) printf 'P\t%s\n' "${a#P:}" ;;
+        C:*) printf 'C\t%s\n' "${a#C:}" ;;
+      esac
+    done
+  } | LC_ALL=C sort | lg_ntc_sha
+}
+
 test_lg_notice_contract_change_stop() {
   echo "test: ledger notices — stop when another branch changes a contract B's claimed items consume (defined_in) or that B also changes (Contract-Change); text, JSON and the id formula"
   lg_ntc_fixture
@@ -7395,8 +7439,8 @@ test_lg_notice_contract_change_stop() {
   x2=$(git commit-tree -p main -m "cc" -m "Contract-Change: endpoint:create — adds a field" "main^{tree}")
   git push -q origin "$x2:refs/doc-superpowers/inflight/hostb/x-cc"
   lg_ntc_branch x-sheet "sheet work" src/sheet/s.js more
-  id1=$(lg_ntc_id "x-cc@hostb" "contracts:endpoint:create" "$x2")
-  id2=$(lg_ntc_id "x-total@hosta" "contracts:field:order.total" "$x1")
+  id1=$(lg_ntc_id "x-cc@hostb" "contracts:endpoint:create" "$(lg_ntc_own "$x2" stop "C:endpoint:create — adds a field")")
+  id2=$(lg_ntc_id "x-total@hosta" "contracts:field:order.total" "$(lg_ntc_own "$x1" stop D:src/order/total.js)")
   lg notices
   assert_eq "0" "$LG_RC" "exit 0"
   assert_eq "stop $id1 x-cc@hostb no PR contracts:endpoint:create — endpoint:create: adds a field → reconcile-before-next-chunk
@@ -7434,8 +7478,8 @@ test_lg_notice_double_claim_stop() {
   z=$(git rev-parse z-edit)
   lg notices
   assert_eq "0" "$LG_RC" "exit 0"
-  assert_eq "stop $(lg_ntc_id y-claim@hosta keys:app-2 "$y") y-claim no PR keys:app-2 — 0 files → reconcile-before-next-chunk
-stop $(lg_ntc_id z-edit@hosta keys:app-2 "$z") z-edit no PR keys:app-2 — 1 file, +2 -0 → reconcile-before-next-chunk" "$LG_OUT" \
+  assert_eq "stop $(lg_ntc_id y-claim@hosta keys:app-2 "$(lg_ntc_own "$y" stop)") y-claim no PR keys:app-2 — 0 files → reconcile-before-next-chunk
+stop $(lg_ntc_id z-edit@hosta keys:app-2 "$(lg_ntc_own "$z" stop D:docs/issues/b.md P:docs/issues/b.md)") z-edit no PR keys:app-2 — 1 file, +2 -0 → reconcile-before-next-chunk" "$LG_OUT" \
     "app-2 claimed by a trailer and by an item-file edit: two stops; q-other claims another item"
   assert_not_contains "$LG_OUT" "heads-up" "the doubly-claimed item file is not a heads-up too"
   lg notices --format json
@@ -7456,7 +7500,7 @@ test_lg_notice_file_overlap_headsup() {
   w=$(git rev-parse w-shared)
   lg notices
   assert_eq "0" "$LG_RC" "exit 0"
-  assert_eq "heads-up $(lg_ntc_id w-shared@hosta "files:shared.txt,sp ace/ü.txt" "$w") w-shared no PR files:shared.txt,sp ace/ü.txt — 2 files, +3 -0 → rebase-after-merge" "$LG_OUT" \
+  assert_eq "heads-up $(lg_ntc_id w-shared@hosta "files:shared.txt,sp ace/ü.txt" "$(lg_ntc_own "$w" heads-up D:shared.txt "D:sp ace/ü.txt")") w-shared no PR files:shared.txt,sp ace/ü.txt — 2 files, +3 -0 → rebase-after-merge" "$LG_OUT" \
     "one heads-up: the shared files and their diffstat; w-other shares none"
   lg notices --format json
   assert_json_field "$LG_OUT" '.notices[0] | [.urgency, (.overlap.files | join(",")), .what_changed, .action] | join("|")' \
@@ -7505,22 +7549,22 @@ test_lg_notice_sibling_info() {
   t=$(git rev-parse t-rel)
   lg notices
   assert_eq "0" "$LG_RC" "exit 0"
-  assert_eq "info $(lg_ntc_id s-sib@hosta keys:app-4 "$s") s-sib no PR keys:app-4 — 0 files → heads-up
-info $(lg_ntc_id t-rel@hosta keys:core-3 "$t") t-rel no PR keys:core-3 — 0 files → heads-up" "$LG_OUT" \
+  assert_eq "info $(lg_ntc_id s-sib@hosta keys:app-4 "$(lg_ntc_own "$s" info)") s-sib no PR keys:app-4 — 0 files → heads-up
+info $(lg_ntc_id t-rel@hosta keys:core-3 "$(lg_ntc_own "$t" info)") t-rel no PR keys:core-3 — 0 files → heads-up" "$LG_OUT" \
     "app-4 (component:Sheet, both change it) and core-3 (relates sibling:app-3) claimed elsewhere; core-2 is no sibling"
   lg notices --gate
   assert_eq "0" "$LG_RC" "--gate: info alone passes"
   teardown
 }
 
-test_lg_notice_ack_hides_and_moved_head_refires() {
-  echo "test: a Ledger-Ack: <id> trailer on B hides that notice (case-sensitive name, optional clause); an ack of an id that does not fire is silent; a moved other head re-fires with a new id (R3)"
+test_lg_notice_ack_hides_until_overlap_changes() {
+  echo "test: a Ledger-Ack: <id> trailer on B hides that notice (case-sensitive name, optional clause); an ack of an id that does not fire is silent; a new commit elsewhere on the other branch keeps it hidden, one in the overlap re-fires with a new id (R3, devex-219)"
   lg_ntc_fixture
   local id1 id2 x1 x2
   git commit -q --allow-empty -m "mine" -m "Ledger-Claims: app-1"
   lg_ntc_branch x-total "touch the total" src/order/total.js more
   x1=$(git rev-parse x-total)
-  id1=$(lg_ntc_id x-total@hosta contracts:field:order.total "$x1")
+  id1=$(lg_ntc_id x-total@hosta contracts:field:order.total "$(lg_ntc_own "$x1" stop D:src/order/total.js)")
   lg notices
   assert_contains "$LG_OUT" "stop $id1 x-total" "the stop fires"
   git commit -q --allow-empty -m "lowercase" -m "ledger-ack: $id1"
@@ -7538,11 +7582,17 @@ test_lg_notice_ack_hides_and_moved_head_refires() {
   printf 'again\n' >> other.txt
   git add -A && git commit -qm "x-total moves"
   git checkout -q mine
-  x2=$(git rev-parse x-total)
-  id2=$(lg_ntc_id x-total@hosta contracts:field:order.total "$x2")
   lg notices
-  assert_eq "stop $id2 x-total no PR contracts:field:order.total — field:order.total: 1 file, +1 -0 → reconcile-before-next-chunk" "$LG_OUT" \
-    "the other head moved: a new id, the notice fires again"
+  assert_eq "0|" "$LG_RC|$LG_OUT" "the other branch commits outside the overlap: its tip moved, the id did not — still acked"
+  git checkout -q x-total
+  printf 'again\n' >> src/order/total.js
+  git add -A && git commit -qm "x-total changes the contract again"
+  git checkout -q mine
+  x2=$(git rev-parse x-total)
+  id2=$(lg_ntc_id x-total@hosta contracts:field:order.total "$(lg_ntc_own "$x2" stop D:src/order/total.js)")
+  lg notices
+  assert_eq "stop $id2 x-total no PR contracts:field:order.total — field:order.total: 1 file, +2 -0 → reconcile-before-next-chunk" "$LG_OUT" \
+    "the overlap changed: a new id, the notice fires again"
   assert_eq "1" "$(if [ "$id1" != "$id2" ]; then echo 1; else echo 0; fi)" "…the id changed"
   teardown
 }
@@ -7554,7 +7604,7 @@ test_lg_notices_gate_rc() {
   git commit -q --allow-empty -m "mine" -m "Ledger-Claims: app-1"
   lg_ntc_branch x-total "touch the total" src/order/total.js more
   x=$(git rev-parse x-total)
-  id=$(lg_ntc_id x-total@hosta contracts:field:order.total "$x")
+  id=$(lg_ntc_id x-total@hosta contracts:field:order.total "$(lg_ntc_own "$x" stop D:src/order/total.js)")
   lg notices --gate
   assert_eq "1" "$LG_RC" "an unacked stop: exit 1"
   assert_contains "$LG_OUT" "stop $id x-total" "…listing it"
@@ -7744,7 +7794,7 @@ test_lg_notice_same_branch_other_host() {
   div=$(git commit-tree -p "$b~1" -m "diverged on hostd" "$b~1^{tree}")
   git push -q origin "$div:refs/doc-superpowers/inflight/hostd/mine"
   lg notices --fetch
-  assert_eq "stop $(lg_ntc_id mine@hostd keys:app-1 "$div") mine@hostd no PR keys:app-1 — 0 files → reconcile-before-next-chunk
+  assert_eq "stop $(lg_ntc_id mine@hostd keys:app-1 "$(lg_ntc_own "$div" stop)") mine@hostd no PR keys:app-1 — 0 files → reconcile-before-next-chunk
 info $(lg_ntc_id mine@hostc keys:app-1 "$ahead") mine@hostc no PR keys:app-1 — mine@hostc is ahead of this branch → heads-up" "$LG_OUT" \
     "a diverged copy on another host: still a stop"
   teardown
@@ -7794,6 +7844,436 @@ test_lg_notice_base_id_overlap_state() {
   teardown
 }
 
+# --- devex-219: another branch's notice follows its overlap, not its tip ----------
+
+# lg_ntc_ack_all <branch>: on <branch>, ack every stop it is shown, in one
+# commit that also repeats a claim (a host may put its claim on every commit),
+# and push it.
+lg_ntc_ack_all() {
+  local ids
+  git checkout -q "$1"
+  lg notices --format json
+  ids=$(jq -r '.notices[] | select(.urgency == "stop") | "Ledger-Ack: \(.id) — reconciled"' <<<"$LG_OUT")
+  [ -z "$ids" ] || git commit -q --allow-empty -m "ack" -m "Ledger-Claims: app-2
+$ids"
+  git push -q origin "$1"
+}
+
+# lg_ntc_gates <branch>…: each branch's gate, as "<branch>:<rc>:<stops>" words.
+lg_ntc_gates() {
+  local b r=""
+  for b in "$@"; do
+    git checkout -q "$b"
+    lg notices --gate --format json
+    r="$r$b:$LG_RC:$(jq -r '[.notices[] | select(.urgency == "stop")] | length' <<<"$LG_OUT") "
+  done
+  printf '%s' "${r% }"
+}
+
+# lg_ntc_ack <why>: on "mine", ack every notice shown; asserts that there was
+# at least one and that none is left.
+lg_ntc_ack() {
+  local ids
+  lg notices --format json
+  ids=$(jq -r '.notices[] | "Ledger-Ack: \(.id)"' <<<"$LG_OUT")
+  assert_contains "$ids" "Ledger-Ack: " "$1: fires"
+  git commit -q --allow-empty -m "ack" -m "$ids"
+  lg notices
+  assert_eq "0|" "$LG_RC|$LG_OUT" "…and is acked"
+}
+
+# lg_ntc_on <branch> <message> <command…>: run <command…> on <branch>, commit
+# everything, back on "mine".
+lg_ntc_on() {
+  local b="$1" m="$2"
+  shift 2
+  git checkout -q "$b"
+  "$@"
+  git add -A
+  git commit -q --allow-empty -m "$m"
+  git checkout -q mine
+}
+
+# lg_ntc_append <file> <text>
+lg_ntc_append() {
+  mkdir -p "$(dirname "$1")"
+  printf '%s\n' "$2" >> "$1"
+}
+
+test_lg_notice_acks_do_not_circle() {
+  echo "test: devex-219 — three branches that share a key and a contract ack each other once and stay acked: ack commits, a merge of the base (the same file changed on both sides) and a regenerated doc-index raise nothing; a real change does"
+  lg_ntc_fixture
+  local b
+  git checkout -q main
+  awk 'BEGIN { for (i = 1; i <= 40; i++) print "line " i }' > src/order/total.js
+  printf '{"docs":{}}\n' > docs/.doc-index.json
+  git add -A && git commit -qm "a longer contract file" && git push -q origin main
+  for b in one two three; do
+    git checkout -q -b "$b" main
+    awk -v b="$b" '{ print } $0 == "line 20" { print "from " b }' src/order/total.js > src/order/t.new && mv src/order/t.new src/order/total.js
+    printf '\n%s\n' "$b" >> docs/issues/b.md
+    git add -A && git commit -qm "$b" -m "Ledger-Claims: app-2"
+    git push -q origin "$b"
+  done
+  assert_eq "one:1:4 two:1:4 three:1:4" "$(lg_ntc_gates one two three)" "each is stopped by the two others: one shared key, one shared contract"
+  for b in one two three; do lg_ntc_ack_all "$b"; done
+  assert_eq "one:0:0 two:0:0 three:0:0" "$(lg_ntc_gates one two three)" "one round of acks: every gate passes, whatever the later ack commits did to the tips"
+  for b in one two three; do
+    git checkout -q "$b"
+    git commit -q --allow-empty -m "ack again" -m "Ledger-Claims: app-2
+Ledger-Ack: 0123456789ab"
+    lg_ntc_ack_all "$b"
+  done
+  assert_eq "one:0:0 two:0:0 three:0:0" "$(lg_ntc_gates one two three)" "a second round, every tip moved again: still quiet"
+  # The base changes the same contract file two lines above their hunks, and
+  # the item file's frontmatter; each branch takes it in.
+  git checkout -q main
+  awk '$0 == "line 18" { print "base 18"; next } { print }' src/order/total.js > src/order/t.new && mv src/order/t.new src/order/total.js
+  awk '$0 == "severity: P2" { print "severity: P1"; next } { print }' docs/issues/b.md > docs/issues/b.new && mv docs/issues/b.new docs/issues/b.md
+  git add -A && git commit -qm "the base moves" && git push -q origin main
+  for b in one two; do git checkout -q "$b"; git merge -q --no-edit origin/main; done
+  assert_eq "one:0:0 two:0:0" "$(lg_ntc_gates one two)" "the base merged into two of them: still quiet"
+  git checkout -q three
+  lg notices --format json
+  assert_json_field "$LG_OUT" '[.notices[] | select(.urgency == "stop") | .other.branch] | join(",")' "origin/main" \
+    "the third is stopped by the base alone (its own rule), not by the branches that merged it"
+  git merge -q --no-edit origin/main
+  for b in one two three; do
+    git checkout -q "$b"
+    printf '{"docs":{},"x":"%s"}\n' "$b" > docs/.doc-index.json
+    git add -A && git commit -qm "regenerate the index"
+  done
+  assert_eq "one:0:0 two:0:0 three:0:0" "$(lg_ntc_gates one two three)" "the doc-index regenerated on each: still quiet"
+  git checkout -q one
+  lg_ntc_append src/order/total.js "really new"
+  git add -A && git commit -qm "one changes the contract again"
+  assert_eq "one:0:0 two:1:2 three:1:2" "$(lg_ntc_gates one two three)" \
+    "a real change on one: the two others are stopped (the contract, and the file they share under the key), one is not"
+  teardown
+}
+
+test_lg_notice_id_ignores_index_and_rebase() {
+  echo "test: devex-219 — a heads-up's id: the doc-index counts neither in its values nor in its state; a rebase that changes nothing keeps the id"
+  lg_ntc_fixture
+  local id id2
+  git checkout -q main
+  printf '{"docs":{}}\n' > docs/.doc-index.json
+  awk 'BEGIN { for (i = 1; i <= 40; i++) print "line " i }' > shared.txt
+  git add -A && git commit -qm "an index" && git push -q origin main
+  git checkout -q -B mine main
+  lg_ntc_append shared.txt b
+  printf '{"docs":{},"x":"mine"}\n' > docs/.doc-index.json
+  git add -A && git commit -qm mine
+  lg_ntc_branch x "x" shared.txt x
+  lg notices --format json
+  id=$(jq -r '.notices[0].id' <<<"$LG_OUT")
+  assert_json_field "$LG_OUT" '.notices[0].overlap.files | join(",")' "shared.txt" "the shared file"
+  lg_ntc_on x "index" cp docs/issues/a.md docs/.doc-index.json
+  lg notices --format json
+  assert_json_field "$LG_OUT" '.notices[0].overlap.files | join(",")' "docs/.doc-index.json,shared.txt" "x regenerates its index: shown as shared"
+  assert_json_field "$LG_OUT" '.notices[0].id' "$id" "…under the same id"
+  git checkout -q main
+  awk '$0 == "line 5" { print "base 5"; next } { print }' shared.txt > s.new && mv s.new shared.txt
+  git add -A && git commit -qm "the base moves" && git push -q origin main
+  git checkout -q x
+  git rebase -q origin/main
+  git checkout -q mine
+  lg notices --format json
+  id2=$(jq -r '.notices[] | select(.other.branch == "x") | .id' <<<"$LG_OUT")
+  assert_eq "$id" "$id2" "x rebased onto the moved base, its own change untouched: the same id"
+  teardown
+}
+
+test_lg_notice_contract_refires_on_real_change() {
+  echo "test: devex-219 — a contract stop acked on B fires again when the other branch's own change to the contract does: the same line moved to another field, a merge of the base resolved to the base's side, a mode, a deletion, a repeated Contract-Change"
+  lg_ntc_fixture
+  local ids
+  git checkout -q main
+  printf 'a:\n  nullable: false\n  kind: x\nb:\n  nullable: false\n  kind: x\n' > src/order/total.js
+  printf 'k: 1\nl: 1\nm: 1\nn: 1\no: 1\np: 1\n' > src/order/more.js
+  git add -A && git commit -qm "a schema" && git push -q origin main
+  git checkout -q -B mine main
+  git commit -q --allow-empty -m "mine" -m "Ledger-Claims: app-1"
+  git checkout -q -b x main
+  printf 'a:\n  nullable: true\n  kind: x\nb:\n  nullable: false\n  kind: x\n' > src/order/total.js
+  printf 'k: 1\nl: 2\nm: 1\nn: 1\no: 1\np: 2\n' > src/order/more.js
+  git commit -qam "a is nullable"
+  git checkout -q mine
+  lg_ntc_ack "x's first change"
+  git checkout -q x
+  printf 'a:\n  nullable: false\n  kind: x\nb:\n  nullable: true\n  kind: x\n' > src/order/total.js
+  git commit -qam "b is nullable, a is not"
+  git checkout -q mine
+  lg_ntc_ack "the same line changed under another field (the net -/+ lines are equal)"
+  lg_ntc_on x "mode" chmod +x src/order/total.js
+  lg_ntc_ack "a mode change alone"
+  git checkout -q main
+  printf 'k: 1\nl: 3\nm: 1\nn: 1\no: 1\np: 1\n' > src/order/more.js
+  git commit -qam "the base changes l too" && git push -q origin main
+  git checkout -q mine
+  git merge -q --no-edit origin/main
+  git checkout -q x
+  git merge -q origin/main > /dev/null 2>&1 || true
+  printf 'k: 1\nl: 3\nm: 1\nn: 1\no: 1\np: 2\n' > src/order/more.js
+  git add -A && git commit -qm "merge the base, its l"
+  git checkout -q mine
+  lg_ntc_ack "a merge that drops x's own line for the base's (no commit of x's own changed)"
+  lg_ntc_on x "cc" true
+  git checkout -q x
+  git commit -q --allow-empty -m "cc 1" -m "Contract-Change: field:order.total — renames total"
+  git checkout -q mine
+  lg_ntc_ack "a Contract-Change line"
+  git checkout -q x
+  git commit -q --allow-empty -m "cc 2" -m "Contract-Change: field:order.total — renames total"
+  git checkout -q mine
+  lg_ntc_ack "the same Contract-Change line on a second commit"
+  lg_ntc_on x "delete" rm src/order/more.js
+  lg_ntc_ack "a contract file deleted"
+  ids=$(git log --format=%B main..mine | grep -c '^Ledger-Ack: ')
+  assert_eq "7|7" "$ids|$(git log --format=%B main..mine | grep '^Ledger-Ack: ' | sort -u | wc -l | tr -d ' ')" "seven changes, seven ids"
+  teardown
+}
+
+test_lg_notice_key_refires_on_real_change() {
+  echo "test: devex-219 — a shared key's stop acked on B fires again when the other branch edits the item, the plan that links it, a file both change or a file it had not touched; not for another item's plan"
+  lg_ntc_fixture
+  local rw
+  rw=$'## Related work\n\n| Item | Mark |\n|---|---|'
+  git checkout -q main
+  mkdir -p docs/plans
+  printf '# Plan\n' > docs/plans/p.md
+  lg_doc_index '{"docs":{"docs/plans/p.md":{"doc_type":"plan"}}}'
+  git add -A && git commit -qm "the plan directory" && git push -q origin main
+  git checkout -q -B mine main
+  lg_ntc_append mine.txt more
+  git add -A && git commit -qm "mine" -m "Ledger-Claims: app-2"
+  lg_ntc_branch x "x's plan" docs/plans/x.md "$(printf '# X\n\n%s\n| app-2 | include |' "$rw")" docs/plans/other.md "$(printf '# O\n\n%s\n| core-2 | include |' "$rw")" own.txt x
+  lg_ntc_ack "the key both claim"
+  lg_ntc_on x "other plan" lg_ntc_append docs/plans/other.md "a note"
+  lg notices
+  assert_eq "0|" "$LG_RC|$LG_OUT" "a plan that links another item: quiet"
+  lg_ntc_on x "plan" lg_ntc_append docs/plans/x.md "a new step"
+  lg_ntc_ack "the plan that links the item"
+  lg_ntc_on x "new file" lg_ntc_append src/fresh.js "x"
+  lg_ntc_ack "a file x had not touched"
+  lg_ntc_on x "item" lg_ntc_append docs/issues/b.md "x"
+  lg_ntc_ack "the item file"
+  lg_ntc_on x "shared" lg_ntc_append mine.txt "x"
+  lg_ntc_ack "a file B changes too, new to x"
+  lg_ntc_on x "shared again" lg_ntc_append mine.txt "y"
+  lg notices --format json
+  assert_json_field "$LG_OUT" '[.notices[] | "\(.urgency) \(.overlap | keys[0])"] | join(",")' "stop keys,heads-up files" "…changed again: the stop and the heads-up"
+  teardown
+}
+
+test_lg_notice_key_accepted_gap_rework_in_own_files() {
+  echo "test: devex-219 — the accepted gap (consult-ruled): under an acked shared key, the other branch rewriting files it had already changed — no file B changes, no contract, not the item or its plan — raises nothing new"
+  lg_ntc_fixture
+  lg_ntc_append mine.txt more
+  git add -A && git commit -qm "mine" -m "Ledger-Claims: app-2"
+  lg_ntc_branch x $'x\n\nLedger-Claims: app-2' own.txt x
+  lg_ntc_ack "the key both claim"
+  lg_ntc_on x "own work" lg_ntc_append own.txt "a rewrite"
+  lg notices
+  assert_eq "0|" "$LG_RC|$LG_OUT" "x rewrites own.txt: quiet (a decision, not an oversight)"
+  teardown
+}
+
+test_lg_notice_info_ack_never_hides_stop() {
+  echo "test: devex-219 — the urgency is part of a branch notice's id: an acked info (a sibling claimed elsewhere) does not hide the stop raised once B claims that item too"
+  lg_ntc_fixture
+  local id
+  git commit -q --allow-empty -m "mine" -m "Ledger-Claims: app-3"
+  lg_ntc_branch s-sib $'sheet too\n\nLedger-Claims: app-4'
+  lg notices --format json
+  assert_json_field "$LG_OUT" '[.notices[] | "\(.urgency) \(.overlap.keys[0])"] | join(",")' "info app-4" "the info"
+  id=$(jq -r '.notices[0].id' <<<"$LG_OUT")
+  git commit -q --allow-empty -m "ack, and claim it" -m "Ledger-Ack: $id
+Ledger-Claims: app-4"
+  lg notices --gate --format json
+  assert_eq "1" "$LG_RC" "--gate: exit 1"
+  assert_json_field "$LG_OUT" '[.notices[] | "\(.urgency) \(.overlap.keys[0])"] | join(",")' "stop app-4" "the stop on the same key fires"
+  teardown
+}
+
+test_lg_notice_id_independent_of_host_setup() {
+  echo "test: devex-219 — the id does not depend on the reader's git config, environment, attributes or cache; a binary file, a '-diff' file and a path git quotes are read by content"
+  lg_ntc_fixture
+  local tb want got f q
+  tb=$'src/order/t\tb "q" \\ ü.js'
+  git checkout -q main
+  awk 'BEGIN { for (i = 1; i <= 30; i++) print "line " i }' > src/order/total.js
+  printf 'a\0b\nc\n' > src/order/bin.js
+  printf 'q\n' > "$tb"
+  git add -A && git commit -qm "more contract files" && git push -q origin main
+  git checkout -q -B mine main
+  git commit -q --allow-empty -m "mine" -m "Ledger-Claims: app-1"
+  git checkout -q -b x main
+  awk '$0 == "line 3" || $0 == "line 9" { print "x " $0; next } { print }' src/order/total.js > t.new && mv t.new src/order/total.js
+  printf 'a\0x\nc\n' > src/order/bin.js
+  printf 'x\n' >> "$tb"
+  git add -A && git commit -qm x
+  git checkout -q mine
+  lg notices --format json
+  want=$(jq -r '.notices[0].id' <<<"$LG_OUT")
+  assert_eq "1|12" "$(jq -r '.notices | length' <<<"$LG_OUT")|${#want}" "one stop"
+  lg notices --format json
+  assert_json_field "$LG_OUT" '.notices[0].id' "$want" "the cached state: the same id"
+  rm -rf "$(git rev-parse --git-common-dir)/doc-superpowers/ledger"
+  git config diff.context 0
+  git config diff.interHunkContext 9
+  git config diff.algorithm patience
+  git config diff.indentHeuristic false
+  git config diff.noprefix true
+  git config diff.mnemonicPrefix true
+  git config diff.suppressBlankEmpty true
+  git config diff.renames copies
+  git config diff.external false
+  git config diff.odd.textconv "echo same"
+  git config core.quotePath true
+  git config color.ui always
+  printf '*.js -diff\nsrc/order/total.js diff=odd\n' > "$(git rev-parse --git-common-dir)/info/attributes"
+  GIT_DIFF_OPTS=-u0 GIT_EXTERNAL_DIFF=false lg notices --format json
+  assert_json_field "$LG_OUT" '.notices[0].id' "$want" "another git config, attributes and environment, an empty cache: the same id"
+  got="$want"
+  for f in src/order/bin.js "$tb"; do
+    q=$got
+    git checkout -q x
+    printf 'z\0\n' >> "$f"
+    git add -A && git commit -qm "x: $f"
+    git checkout -q mine
+    lg notices --format json
+    got=$(jq -r '.notices[0].id' <<<"$LG_OUT")
+    assert_eq "different" "$(if [ -n "$got" ] && [ "$got" != "$q" ]; then echo different; else echo same; fi)" "x changes $f: another id"
+  done
+  teardown
+}
+
+test_lg_notice_id_never_read_from_a_raced_cache() {
+  echo "test: devex-219 — the own-change cache (branch/o-*): a path shared since it was written is read, and a file another worktree's run replaced meanwhile never reaches an id"
+  lg_ntc_fixture
+  local id bin
+  git checkout -q main
+  printf 'a\n' > one.txt
+  printf 'a\n' > two.txt
+  git add -A && git commit -qm "two files" && git push -q origin main
+  git checkout -q -B mine main
+  lg_ntc_append one.txt mine
+  git commit -qam "mine: one"
+  lg_ntc_branch x "x" one.txt x
+  lg_ntc_on x "x: two" lg_ntc_append two.txt x
+  lg notices --format json
+  assert_json_field "$LG_OUT" '.notices[0].id' "$(lg_ntc_id x@hosta files:one.txt "$(lg_ntc_own x heads-up D:one.txt)")" "one shared file, cached"
+  lg_ntc_append two.txt mine
+  git commit -qam "mine: two"
+  lg notices --format json
+  id=$(lg_ntc_id x@hosta files:one.txt,two.txt "$(lg_ntc_own x heads-up D:one.txt D:two.txt)")
+  assert_json_field "$LG_OUT" '.notices[0].id' "$id" "mine changes a second file x had already changed: x's cached state gains it"
+  # The race, made certain: an mv that, once the cache file is in place, puts
+  # a complete one without a path there (what a run elsewhere may leave).
+  bin="$(harness_mktemp_d lg-mv)"
+  cat > "$bin/mv" <<'SHIM'
+#!/bin/sh
+PATH=${PATH#*:}
+mv "$@" || exit
+for a; do
+  case "$a" in
+    */o-*) f="$LG_T_CACHE/${a##*/}"
+      { head -n 1 "$f"; echo "# end"; } > "$f.t" && cat "$f.t" > "$f" && rm -f "$f.t" && : > "$LG_T_CACHE/raced" ;;
+  esac
+done
+SHIM
+  chmod +x "$bin/mv"
+  LG_T_CACHE="$(git rev-parse --git-common-dir)/doc-superpowers/ledger/branch"
+  export LG_T_CACHE
+  rm -f "$LG_T_CACHE"/o-*
+  PATH="$bin:$PATH" lg notices --format json
+  assert_eq "raced" "$(if [ -f "$LG_T_CACHE/raced" ]; then echo raced; else echo "not raced"; fi)" "the cache file is replaced under the run"
+  assert_json_field "$LG_OUT" '.notices[0].id' "$id" "…and the run gives the id of what it read itself"
+  unset LG_T_CACHE
+  teardown
+}
+
+test_lg_notice_id_batches_and_merge_modes() {
+  echo "test: devex-219 — more branches than one batch reads get the ids one alone gets; a mode only a merge commit changes is a change"
+  lg_ntc_fixture
+  local i id bad="" n=23
+  git checkout -q main
+  printf 'a\n' > one.txt
+  git add -A && git commit -qm "a file" && git push -q origin main
+  git checkout -q -B mine main
+  lg_ntc_append one.txt mine
+  git commit -qam "mine"
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    lg_ntc_branch "x$i" "x$i" one.txt "x$i"
+    i=$((i + 1))
+  done
+  lg notices --format json
+  assert_json_field "$LG_OUT" '.notices | length' "$n" "$n branches share the file"
+  for i in 0 1 9 19 20 22; do
+    id=$(lg_ntc_id "x$i@hosta" files:one.txt "$(lg_ntc_own "x$i" heads-up D:one.txt)")
+    [ "$(jq -r --arg b "x$i" '.notices[] | select(.other.branch == $b) | .id' <<<"$LG_OUT")" = "$id" ] || bad="$bad x$i"
+  done
+  assert_eq "" "$bad" "each its own id, whatever the batch"
+  git checkout -q main
+  git commit -q --allow-empty -m "the base moves" && git push -q origin main
+  git checkout -q x0
+  git merge -q --no-ff --no-commit origin/main >/dev/null 2>&1
+  chmod +x one.txt
+  git update-index --chmod=+x one.txt
+  git commit -qm "merge the base, and make the file executable"
+  git checkout -q mine
+  id=$(jq -r '.notices[] | select(.other.branch == "x0") | .id' <<<"$LG_OUT")
+  lg notices --format json
+  assert_eq "different" "$(if [ "$(jq -r '.notices[] | select(.other.branch == "x0") | .id' <<<"$LG_OUT")" != "$id" ]; then echo different; else echo same; fi)" "x0's merge of the base also changes the mode: another id"
+  teardown
+}
+
+test_lg_notice_shallow_clone_says_so() {
+  echo "test: devex-219 — a shallow clone that cuts the other branch's own commits off: a note names --unshallow, nothing cut is cached, and the full history then gives the id every host has"
+  lg_ntc_fixture
+  local i id clone here cur
+  git checkout -q main
+  printf 'a\n' > src/order/total.js
+  git add -A && git commit -qm "a file" && git push -q origin main
+  git checkout -q -B mine main
+  git commit -q --allow-empty -m "mine" -m "Ledger-Claims: app-1"
+  git checkout -q -b x main
+  for i in 1 2 3 4 5 6; do
+    lg_ntc_append src/order/total.js "$i"
+    git commit -qam "x $i"
+  done
+  git checkout -q main
+  git commit -q --allow-empty -m "the base moves" && git push -q origin main
+  git checkout -q x
+  git merge -q --no-edit origin/main >/dev/null 2>&1
+  git push -q origin x
+  git checkout -q mine
+  git merge -q --no-edit origin/main >/dev/null 2>&1
+  lg notices --format json
+  id=$(jq -r '.notices[] | select(.other.branch == "x") | .id' <<<"$LG_OUT")
+  assert_not_contains "$LG_OUT$LG_ERR" "unshallow" "the full history: no note"
+  git commit -q --allow-empty -m "ack" -m "Ledger-Ack: $id"
+  git push -q origin mine
+  here=$PWD
+  cur=$(git remote get-url origin)
+  clone="$(harness_mktemp_d lg-sh)/clone"
+  git clone -q --depth 4 --no-single-branch -b mine "file://$cur" "$clone"
+  cd "$clone"
+  lg_enable '{"base":"origin/main","inflight":{"enabled":true,"host_id":"hostb"}}'
+  lg notices --gate
+  assert_eq "1" "$LG_RC" "the ack does not match what is left of x: the stop blocks"
+  assert_contains "$LG_OUT$LG_ERR" "git fetch --unshallow" "…and a note says why"
+  assert_eq "" "$(find .git/doc-superpowers/ledger/branch -name "o-*")" "the cut state is not cached"
+  git fetch -q --unshallow origin
+  lg notices --gate
+  assert_eq "0" "$LG_RC" "unshallowed: the ack counts"
+  assert_not_contains "$LG_OUT$LG_ERR" "unshallow" "…and the note is gone"
+  cd "$here"
+  teardown
+}
+
 test_lg_notice_id_shared_across_hosts() {
   echo "test: a notice's id hashes a canonical name (<name>@<host> unless the branch is on the remote) — the same notice on two hosts has one id, so one ack hides it on both (m3)"
   lg_ntc_fixture
@@ -7807,7 +8287,7 @@ test_lg_notice_id_shared_across_hosts() {
   git fetch -q origin
   lg notices --format json
   id_a=$(jq -r '.notices[] | select(.other.branch == "x-total") | .id' <<<"$LG_OUT")
-  assert_eq "$(lg_ntc_id x-total@hosta contracts:field:order.total "$(git rev-parse x-total)")" "$id_a" "host A: hashed as x-total@hosta"
+  assert_eq "$(lg_ntc_id x-total@hosta contracts:field:order.total "$(lg_ntc_own x-total stop D:src/order/total.js)")" "$id_a" "host A: hashed as x-total@hosta"
   clone="$(harness_mktemp_d lg-b)/clone"
   lg_clone "$clone"
   ( cd "$clone" && lg_enable '{"base":"origin/main","inflight":{"enabled":true,"host_id":"hostb"}}' )
@@ -7938,7 +8418,7 @@ test_lg_notice_id_remote_and_inflight_across_hosts() {
   lg inflight --push
   git checkout -q mine
   x=$(git rev-parse x-total)
-  id=$(lg_ntc_id x-total contracts:field:order.total "$x")
+  id=$(lg_ntc_id x-total contracts:field:order.total "$(lg_ntc_own "$x" stop D:src/order/total.js)")
   lg notices --fetch
   assert_eq "stop $id x-total no PR contracts:field:order.total — field:order.total: 1 file, +1 -0 → reconcile-before-next-chunk" "$LG_OUT" \
     "host A: one notice, hashed x-total (the branch is on the remote)"
@@ -7962,7 +8442,7 @@ test_lg_notice_id_remote_and_inflight_across_hosts() {
   lg inflight --push
   git checkout -q mine
   x=$(git rev-parse x-total)
-  id=$(lg_ntc_id x-total contracts:field:order.total "$x")
+  id=$(lg_ntc_id x-total contracts:field:order.total "$(lg_ntc_own "$x" stop D:src/order/total.js)")
   lg notices --fetch
   assert_eq "stop $id x-total no PR contracts:field:order.total — field:order.total: 1 file, +2 -0 → reconcile-before-next-chunk" "$LG_OUT" \
     "host A: the new tip"
@@ -7980,7 +8460,7 @@ test_lg_notice_id_remote_and_inflight_across_hosts() {
   git push -q origin x-total
   git checkout -q mine
   x=$(git rev-parse x-total)
-  id=$(lg_ntc_id x-total contracts:field:order.total "$x")
+  id=$(lg_ntc_id x-total contracts:field:order.total "$(lg_ntc_own "$x" stop D:src/order/total.js)")
   lg notices --fetch
   assert_eq "stop $id x-total no PR contracts:field:order.total — field:order.total: 1 file, +3 -0 → reconcile-before-next-chunk" "$LG_OUT" \
     "host A: the pushed tip"
@@ -11310,7 +11790,7 @@ test_lg_notices_hook() {
   git commit -q --allow-empty -m "mine" -m "Ledger-Claims: app-1"
   lg_ntc_branch x-total "touch the total" src/order/total.js more
   x=$(git rev-parse x-total)
-  id=$(lg_ntc_id x-total@hosta contracts:field:order.total "$x")
+  id=$(lg_ntc_id x-total@hosta contracts:field:order.total "$(lg_ntc_own "$x" stop D:src/order/total.js)")
   tr=$(harness_mktemp lg-htrace)
   GIT_TRACE="$tr" lg_hook "$LG_HOOK_SS" notices --hook
   assert_eq "0|1" "$LG_RC|$(json_count "$LG_OUT")" "an unacked stop: exit 0, one JSON object"
@@ -11882,7 +12362,7 @@ test_lg_notices_gate_fetch_failure_fails_closed() {
   git commit -q --allow-empty -m "mine" -m "Ledger-Claims: app-1"
   lg_ntc_branch x-total "touch the total" src/order/total.js more
   x=$(git rev-parse x-total)
-  id=$(lg_ntc_id x-total@hosta contracts:field:order.total "$x")
+  id=$(lg_ntc_id x-total@hosta contracts:field:order.total "$(lg_ntc_own "$x" stop D:src/order/total.js)")
   lg notices --gate
   assert_eq "1" "$LG_RC" "an unacked stop with the fetch failing: exit 1"
   assert_contains "$LG_OUT" "stop $id x-total" "…listing it"
@@ -15452,7 +15932,7 @@ run_tests() {
   test_lg_notice_file_overlap_headsup
   test_lg_notice_base_changed_contract
   test_lg_notice_sibling_info
-  test_lg_notice_ack_hides_and_moved_head_refires
+  test_lg_notice_ack_hides_until_overlap_changes
   test_lg_notices_gate_rc
   test_lg_inflight_push_and_pre_push_check
   test_lg_inflight_push_offline_warns
@@ -15461,6 +15941,16 @@ run_tests() {
   # --- Task 12 fix round 1 ---
   test_lg_notice_same_branch_other_host
   test_lg_notice_base_id_overlap_state
+  test_lg_notice_acks_do_not_circle
+  test_lg_notice_id_ignores_index_and_rebase
+  test_lg_notice_contract_refires_on_real_change
+  test_lg_notice_key_refires_on_real_change
+  test_lg_notice_key_accepted_gap_rework_in_own_files
+  test_lg_notice_info_ack_never_hides_stop
+  test_lg_notice_id_independent_of_host_setup
+  test_lg_notice_id_never_read_from_a_raced_cache
+  test_lg_notice_id_batches_and_merge_modes
+  test_lg_notice_shallow_clone_says_so
   test_lg_notice_id_shared_across_hosts
   test_lg_notice_branch_not_current_note
   test_lg_inflight_push_auth_failure
