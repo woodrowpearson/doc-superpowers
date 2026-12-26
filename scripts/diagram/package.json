@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@mermaid-js/layout-elk": "1.0.2",
-    "mermaid": "12.3.0",
+    "mermaid": "12.4.1",
     "puppeteer-core": "25.17.0"
   },
   "overrides": {
