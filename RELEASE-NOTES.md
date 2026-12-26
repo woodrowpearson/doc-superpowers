@@ -1,5 +1,18 @@
 # Release Notes
 
+## v3.22.1 (2026-12-22)
+
+This release makes the index merge driver work again on a `jq` older than 1.8.0. Since v3.5.0, its `jq` program did not compile there, so every merge, rebase, cherry-pick or revert that changed `docs/.doc-index.json` on both sides stopped with conflict markers. The documented floor is `jq` 1.6, and Ubuntu 24.04 ships 1.7.
+
+3.22.1 is not a security release: it raises no project's floor. A clone that runs the git tier needs only the plugin update, because git finds the newest installed driver when it merges. A project with the `doc-index-resolve` workflow re-runs `install.sh install --ci` and commits the refreshed `.github/scripts/`.
+
+### Fixes
+- **The merge driver compiles on `jq` older than 1.8.0** (`scripts/merge-doc-index.sh`, #124). One object value held an operator without parentheses, `{c: DELCHANGED + "…"}`, which `jq` accepts only from 1.8.0. How the driver merges is unchanged.
+
+### Other
+- The static `jq` guard in `test-doc-tools.sh` also fails on an operator in an unparenthesised object value. It is a pattern, not a parser: it finds an operator after a simple value, not in every possible expression.
+- Verified locally on Ubuntu with `jq` 1.7 and bash 5.2, since GitHub Actions does not run on this account. `test-merge-driver.sh` (1083), `test-doc-pr-release.sh` (1202) and `test-spec-status-model.sh` (1156) passed. `test-doc-tools.sh` (2988 passed, 3 failed) and `test-hooks.sh` (4945 passed, 13 failed) have failures that also occur without the change in that sandbox. `test-spec-claims.sh` aborts there with and without it, and `test-ledger.sh` was not run on it. `jq` 1.6 and 1.8 or newer, macOS and bash 3.2 were not tested. On the release itself, `test-merge-driver.sh`, `test-doc-pr-release.sh`, `test-spec-status-model.sh`, the writing suite (329), doc-search's pytest suite (1169, 5 skipped), the self-install drift check, `zizmor`, `dep-audit`, `check-version` and the plugin manifest check passed. `gitleaks` did not run.
+
 ## v3.22.0 (2026-12-10)
 
 This release makes the index say what is known about a doc, not only that someone re-stamped it. A doc whose code moved while its text did not now needs a stated reason to count as current. Docs can be sources of other docs, a pull request shows the code it changes that no doc covers, finished docs are found and archived, and approved specs and ADRs can be corrected on the record. The freshness hooks no longer take seconds to minutes on a large index.
