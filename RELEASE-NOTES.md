@@ -1,5 +1,28 @@
 # Release Notes
 
+## v3.22.2 (2027-01-01)
+
+This release stops open branches from making each other's acknowledgements stale. A notice about another branch used to be keyed to that branch's newest commit, and an acknowledgement is itself a commit, so branches that shared a key or a contract could keep blocking each other. The id now follows the overlap itself.
+
+3.22.2 is not a security release: it raises no project's floor. It does need action on every machine, see Upgrading.
+
+### Fixes
+- **Work ledger: branches that acknowledged each other stay acknowledged until their overlap changes** (`references/ledger.md` → *What makes a notice fire again*, #127). Acknowledgement commits, merges of the base and a regenerated doc-index raise nothing. A real change to the contract, the shared files, the item or a plan that links it does.
+  - An acknowledged `info` no longer hides a later `stop` on the same key.
+  - Your own edit can void an acknowledgement too: start to change a file the other branch had already changed, and the overlap is a new one.
+  - Accepted gap: once a shared key is acknowledged, the other branch can rewrite files it had already changed without a new notice, as long as no shared file, no contract, the item and its plans are untouched.
+  - In a shallow clone that lacks some of another branch's own commits, the ids differ from other hosts'. A note names `git fetch --unshallow`.
+
+### Upgrading
+- **Every old acknowledgement of another branch goes stale once.** Run `ledger notices` on each open branch and acknowledge again.
+- **Update all machines at the same time.** Mixed versions compute different notice ids and do not accept each other's acknowledgements.
+- **Restart sessions that were open during the update.** They keep the old version.
+- **Raise the version a project pins for its cloud sessions.** Otherwise they compute other ids.
+- **A project that copied the ledger scripts** with `tools install --helper ledger` runs that command again and commits the result.
+
+### Other
+- Verified locally, since GitHub Actions does not run on this account. On macOS, `test-ledger.sh` (3934) and `test-hooks.sh` (4973) passed with bash 5.3 and with bash 3.2. On Linux, `test-ledger.sh` (3931) and `test-hooks.sh` (4973) passed. With bash 3.2, `test-doc-tools.sh` is over two of its own time limits, as 3.22.1 is (#131). Listing notices is 13 to 25 % slower in one step.
+
 ## v3.22.1 (2026-12-22)
 
 This release makes the index merge driver work again on a `jq` older than 1.8.0. Since v3.5.0, its `jq` program did not compile there, so every merge, rebase, cherry-pick or revert that changed `docs/.doc-index.json` on both sides stopped with conflict markers. The documented floor is `jq` 1.6, and Ubuntu 24.04 ships 1.7.

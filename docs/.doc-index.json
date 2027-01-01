@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2027-01-01T03:19:04Z",
+  "generated_at": "2027-01-01T17:15:53Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
@@ -14,28 +14,32 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "fc12bc8b4dd8d9720f20cb5be286573ae3816ee1",
+      "code_commit": "cb70f9de57320691cd08d6295ee3198943bda4c3",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2027-01-01T03:19:04Z",
+      "last_verified": "2027-01-01T17:15:52Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "73ea7274e76d719305b4f8223ec1531fe3579ea0",
-        "references/": "45fb0b56a892b37f940daa539eb178f1e58d4af5",
+        "scripts/": "753580126799f81216266e37f3e2cbc69026273f",
+        "references/": "c84be4c10e13dd1f80452cdcd25141817b100248",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
       },
       "attested": {
-        "reason": "PR 127: a commit message line that looks like a log record is read as text in scripts/ledger/inflight.sh, with its test; beside it only the notice id change and the v3.22.1 stamps recorded before; none of these docs says how the id is computed",
-        "at": "2027-01-01T03:19:04Z",
+        "reason": "only the version stamp moved",
+        "at": "2027-01-01T17:15:52Z",
         "content_hash": "sha256:b8bf616e7dcf3f14a1a0df4489f11e118af7c9387e6824c782aa4aa1d20d5d14",
         "refs": {
           "scripts/": {
-            "from": "8027ff610fece1a9c81a6419afdc3d469655b539",
-            "to": "73ea7274e76d719305b4f8223ec1531fe3579ea0"
+            "from": "73ea7274e76d719305b4f8223ec1531fe3579ea0",
+            "to": "753580126799f81216266e37f3e2cbc69026273f"
+          },
+          "references/": {
+            "from": "45fb0b56a892b37f940daa539eb178f1e58d4af5",
+            "to": "c84be4c10e13dd1f80452cdcd25141817b100248"
           }
         }
       }
@@ -50,28 +54,32 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "fc12bc8b4dd8d9720f20cb5be286573ae3816ee1",
+      "code_commit": "cb70f9de57320691cd08d6295ee3198943bda4c3",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2027-01-01T03:19:04Z",
+      "last_verified": "2027-01-01T17:15:52Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "73ea7274e76d719305b4f8223ec1531fe3579ea0",
-        "references/": "45fb0b56a892b37f940daa539eb178f1e58d4af5",
+        "scripts/": "753580126799f81216266e37f3e2cbc69026273f",
+        "references/": "c84be4c10e13dd1f80452cdcd25141817b100248",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
       },
       "attested": {
-        "reason": "PR 127: a commit message line that looks like a log record is read as text in scripts/ledger/inflight.sh, with its test; beside it only the notice id change and the v3.22.1 stamps recorded before; none of these docs says how the id is computed",
-        "at": "2027-01-01T03:19:04Z",
+        "reason": "only the version stamp moved",
+        "at": "2027-01-01T17:15:52Z",
         "content_hash": "sha256:73ebaaafe6c8fa5c62ce9019b3e8beb825e5a319859af6a97251f10c8e892799",
         "refs": {
           "scripts/": {
-            "from": "8027ff610fece1a9c81a6419afdc3d469655b539",
-            "to": "73ea7274e76d719305b4f8223ec1531fe3579ea0"
+            "from": "73ea7274e76d719305b4f8223ec1531fe3579ea0",
+            "to": "753580126799f81216266e37f3e2cbc69026273f"
+          },
+          "references/": {
+            "from": "45fb0b56a892b37f940daa539eb178f1e58d4af5",
+            "to": "c84be4c10e13dd1f80452cdcd25141817b100248"
           }
         }
       }
@@ -138,25 +146,29 @@
         "scripts/",
         "references/"
       ],
-      "code_commit": "fc12bc8b4dd8d9720f20cb5be286573ae3816ee1",
+      "code_commit": "cb70f9de57320691cd08d6295ee3198943bda4c3",
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2027-01-01T03:19:04Z",
+      "last_verified": "2027-01-01T17:15:53Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "73ea7274e76d719305b4f8223ec1531fe3579ea0",
-        "references/": "45fb0b56a892b37f940daa539eb178f1e58d4af5"
+        "scripts/": "753580126799f81216266e37f3e2cbc69026273f",
+        "references/": "c84be4c10e13dd1f80452cdcd25141817b100248"
       },
       "attested": {
-        "reason": "PR 127: a commit message line that looks like a log record is read as text in scripts/ledger/inflight.sh, with its test; beside it only the notice id change and the v3.22.1 stamps recorded before; none of these docs says how the id is computed",
-        "at": "2027-01-01T03:19:04Z",
+        "reason": "only the version stamp moved",
+        "at": "2027-01-01T17:15:53Z",
         "content_hash": "sha256:150334708a23b1a1498ce500c881e1a048b1260fe7a979e788eeffdee428726d",
         "refs": {
           "scripts/": {
-            "from": "8027ff610fece1a9c81a6419afdc3d469655b539",
-            "to": "73ea7274e76d719305b4f8223ec1531fe3579ea0"
+            "from": "73ea7274e76d719305b4f8223ec1531fe3579ea0",
+            "to": "753580126799f81216266e37f3e2cbc69026273f"
+          },
+          "references/": {
+            "from": "45fb0b56a892b37f940daa539eb178f1e58d4af5",
+            "to": "c84be4c10e13dd1f80452cdcd25141817b100248"
           }
         }
       }
@@ -830,22 +842,22 @@
       ],
       "code_oids": {
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093",
-        "scripts/search/": "7e9d0772016c58a6cc4b767d243468c307fa5e7e"
+        "scripts/search/": "b2989d0ab5f3c9320cb71c3a2856e601f6aeabbe"
       },
-      "code_commit": "82f9d65ed2c50681b96bf5af4a9a5aaf6d6409c9",
+      "code_commit": "2ccf3843b6d0daef747f7d3f7d18e7ec64b908b3",
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-22T23:31:26Z",
+      "last_verified": "2027-01-01T17:15:53Z",
       "implementation": [],
       "attested": {
-        "reason": "only the v3.22.1 release stamps changed, in scripts/search/launch.sh and the two rule files; the merge driver fix before them changes no flow, command or component these docs describe",
-        "at": "2026-12-22T23:31:26Z",
+        "reason": "only the version stamp moved",
+        "at": "2027-01-01T17:15:53Z",
         "content_hash": "sha256:ce9e996fa3fbb4a255c773e2b9fc25ddfcab61742594f84d8395b3ad53433e25",
         "refs": {
           "scripts/search/": {
-            "from": "5f7e3a5a597d54b16a58726462704fbcb4ad71f8",
-            "to": "7e9d0772016c58a6cc4b767d243468c307fa5e7e"
+            "from": "7e9d0772016c58a6cc4b767d243468c307fa5e7e",
+            "to": "b2989d0ab5f3c9320cb71c3a2856e601f6aeabbe"
           }
         }
       }
