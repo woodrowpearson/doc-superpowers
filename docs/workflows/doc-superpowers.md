@@ -1160,7 +1160,7 @@ stateDiagram-v2
     [*] --> Unacked: overlap moved elsewhere
     Unacked --> Acked: Ledger-Ack trailer
     Unacked --> [*]: reconciled
-    Acked --> Unacked: other side moves
+    Acked --> Unacked: overlap changes
   }
 ```
 

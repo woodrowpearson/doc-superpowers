@@ -2951,12 +2951,16 @@ ledger notices|cmd_ledger_notices|repo|branch= gate fetch hook format=
   its claimed items claimed elsewhere). One line each: "<urgency> <id>
   <other>[@<host>] <PR #n|no PR> <kind>:<values> — <what changed> →
   <action>" (reconcile-before-next-chunk, rebase-after-merge, heads-up);
-  <id> is 12 hex of sha256(other, overlap, other's tip) — other hashed as
-  "<name>" for a branch on keys.remote, else "<name>@<host>", so every host
-  computes one id; for the base, the tip is a digest of the overlap's
-  state (the overlap contract files' blobs, the commits whose
-  Contract-Change names an overlap contract) — so a notice fires again
-  only when the other side's work (the base's: its overlap) moves. A
+  <id> is 12 hex of sha256(other, overlap, the overlap's state) — other
+  hashed as "<name>" for a branch on keys.remote, else "<name>@<host>", so
+  every host computes one id. The state, for another branch: the urgency,
+  its own change to the overlap's files (for a key: the item file, the
+  plans linking it, the files both branches change, and which files it
+  touches) and its Contract-Change lines, never the doc-index; for the
+  base: the overlap contract files' blobs and the commits whose
+  Contract-Change names an overlap contract. So a notice fires again only
+  when its overlap changes: not for an ack, a merge of the base or a
+  regenerated doc-index on the other branch. A
   branch the branch already contains raises nothing; the branch itself,
   ahead on another host, is one info ("<name>@<host> is ahead of this
   branch"). A "Ledger-Ack: <id> — <clause>" trailer in the branch's
