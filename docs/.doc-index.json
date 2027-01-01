@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2026-12-31T23:45:55Z",
+  "generated_at": "2027-01-01T03:19:04Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
@@ -14,32 +14,28 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "2116fe5223b39aef241f2428d149d1a1f5705132",
+      "code_commit": "fc12bc8b4dd8d9720f20cb5be286573ae3816ee1",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-31T23:45:55Z",
+      "last_verified": "2027-01-01T03:19:04Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "8027ff610fece1a9c81a6419afdc3d469655b539",
+        "scripts/": "73ea7274e76d719305b4f8223ec1531fe3579ea0",
         "references/": "45fb0b56a892b37f940daa539eb178f1e58d4af5",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
       },
       "attested": {
-        "reason": "merge of main v3.22.1 into PR 127: beside the notice id change the branch already recorded, scripts/ and references/ gain only the v3.22.1 stamps (launch.sh, the two rule files); none of these docs states a version stamp or how the id is computed",
-        "at": "2026-12-31T23:45:55Z",
+        "reason": "PR 127: a commit message line that looks like a log record is read as text in scripts/ledger/inflight.sh, with its test; beside it only the notice id change and the v3.22.1 stamps recorded before; none of these docs says how the id is computed",
+        "at": "2027-01-01T03:19:04Z",
         "content_hash": "sha256:b8bf616e7dcf3f14a1a0df4489f11e118af7c9387e6824c782aa4aa1d20d5d14",
         "refs": {
           "scripts/": {
-            "from": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
-            "to": "8027ff610fece1a9c81a6419afdc3d469655b539"
-          },
-          "references/": {
-            "from": "4058886c13d9876d4eeb693d2232047616045784",
-            "to": "45fb0b56a892b37f940daa539eb178f1e58d4af5"
+            "from": "8027ff610fece1a9c81a6419afdc3d469655b539",
+            "to": "73ea7274e76d719305b4f8223ec1531fe3579ea0"
           }
         }
       }
@@ -54,32 +50,28 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": "2116fe5223b39aef241f2428d149d1a1f5705132",
+      "code_commit": "fc12bc8b4dd8d9720f20cb5be286573ae3816ee1",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-31T23:45:55Z",
+      "last_verified": "2027-01-01T03:19:04Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "8027ff610fece1a9c81a6419afdc3d469655b539",
+        "scripts/": "73ea7274e76d719305b4f8223ec1531fe3579ea0",
         "references/": "45fb0b56a892b37f940daa539eb178f1e58d4af5",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
       },
       "attested": {
-        "reason": "merge of main v3.22.1 into PR 127: beside the notice id change the branch already recorded, scripts/ and references/ gain only the v3.22.1 stamps (launch.sh, the two rule files); none of these docs states a version stamp or how the id is computed",
-        "at": "2026-12-31T23:45:55Z",
+        "reason": "PR 127: a commit message line that looks like a log record is read as text in scripts/ledger/inflight.sh, with its test; beside it only the notice id change and the v3.22.1 stamps recorded before; none of these docs says how the id is computed",
+        "at": "2027-01-01T03:19:04Z",
         "content_hash": "sha256:73ebaaafe6c8fa5c62ce9019b3e8beb825e5a319859af6a97251f10c8e892799",
         "refs": {
           "scripts/": {
-            "from": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
-            "to": "8027ff610fece1a9c81a6419afdc3d469655b539"
-          },
-          "references/": {
-            "from": "4058886c13d9876d4eeb693d2232047616045784",
-            "to": "45fb0b56a892b37f940daa539eb178f1e58d4af5"
+            "from": "8027ff610fece1a9c81a6419afdc3d469655b539",
+            "to": "73ea7274e76d719305b4f8223ec1531fe3579ea0"
           }
         }
       }
@@ -146,29 +138,25 @@
         "scripts/",
         "references/"
       ],
-      "code_commit": "2116fe5223b39aef241f2428d149d1a1f5705132",
+      "code_commit": "fc12bc8b4dd8d9720f20cb5be286573ae3816ee1",
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-31T23:45:55Z",
+      "last_verified": "2027-01-01T03:19:04Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "8027ff610fece1a9c81a6419afdc3d469655b539",
+        "scripts/": "73ea7274e76d719305b4f8223ec1531fe3579ea0",
         "references/": "45fb0b56a892b37f940daa539eb178f1e58d4af5"
       },
       "attested": {
-        "reason": "merge of main v3.22.1 into PR 127: beside the notice id change the branch already recorded, scripts/ and references/ gain only the v3.22.1 stamps (launch.sh, the two rule files); none of these docs states a version stamp or how the id is computed",
-        "at": "2026-12-31T23:45:55Z",
+        "reason": "PR 127: a commit message line that looks like a log record is read as text in scripts/ledger/inflight.sh, with its test; beside it only the notice id change and the v3.22.1 stamps recorded before; none of these docs says how the id is computed",
+        "at": "2027-01-01T03:19:04Z",
         "content_hash": "sha256:150334708a23b1a1498ce500c881e1a048b1260fe7a979e788eeffdee428726d",
         "refs": {
           "scripts/": {
-            "from": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
-            "to": "8027ff610fece1a9c81a6419afdc3d469655b539"
-          },
-          "references/": {
-            "from": "4058886c13d9876d4eeb693d2232047616045784",
-            "to": "45fb0b56a892b37f940daa539eb178f1e58d4af5"
+            "from": "8027ff610fece1a9c81a6419afdc3d469655b539",
+            "to": "73ea7274e76d719305b4f8223ec1531fe3579ea0"
           }
         }
       }

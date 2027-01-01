@@ -8230,6 +8230,42 @@ test_lg_notice_id_batches_and_merge_modes() {
   teardown
 }
 
+test_lg_notice_id_message_looks_like_a_record() {
+  echo "test: devex-219 — a commit message line that begins with byte 1, or that copies the form of the log's own record lines, is text: the same ids, exit 0; a git diff-tree that answers for another commit than asked is exit 2, naming the branch"
+  lg_ntc_fixture
+  local m shim id1 id2 x y
+  m=$(git rev-parse main)
+  git commit -q --allow-empty -m "mine" -m "Ledger-Claims: app-1"
+  lg_ntc_branch x $'x\n\n\001a list mark pasted from elsewhere' src/order/total.js x
+  x=$(git rev-parse x)
+  id1=$(lg_ntc_id x@hosta contracts:field:order.total "$(lg_ntc_own x stop D:src/order/total.js)")
+  lg notices --format json
+  assert_eq "0|" "$LG_RC|$LG_ERR" "a line that begins with byte 1: exit 0"
+  assert_json_field "$LG_OUT" '[.notices[].id] | join(",")' "$id1" "…and x's id"
+  lg_ntc_branch y "y"$'\n\n\0011\te\t'"$x $m"$'\n\0012\te\t'"$x $m" src/order/total.js y
+  y=$(git rev-parse y)
+  id2=$(lg_ntc_id y@hosta contracts:field:order.total "$(lg_ntc_own y stop D:src/order/total.js)")
+  rm -rf "$(git rev-parse --git-common-dir)/doc-superpowers/ledger"
+  lg notices --format json
+  assert_eq "0|" "$LG_RC|$LG_ERR" "a message that copies two record lines, a real commit in each: exit 0"
+  assert_json_field "$LG_OUT" '[.notices[].id] | join(",")' "$id1,$id2" "…and each branch's id is its own"
+  shim=$(harness_mktemp_d lg-gitshim)
+  cat > "$shim/git" <<'SHIM'
+#!/bin/sh
+PATH=${PATH#*:}
+case " $* " in
+  *" diff-tree --stdin --always "*) sed "s/^$LG_T_ASKED /$LG_T_ANSWERED /" | git "$@"; exit ;;
+esac
+exec git "$@"
+SHIM
+  chmod +x "$shim/git"
+  rm -rf "$(git rev-parse --git-common-dir)/doc-superpowers/ledger"
+  LG_T_ASKED=$y LG_T_ANSWERED=$m PATH="$shim:$PATH" lg notices
+  assert_eq "2" "$LG_RC" "git diff-tree answers for another commit: exit 2"
+  assert_contains "$LG_ERR" "cannot read the branches' own changes: the branch at $y" "…naming the branch"
+  teardown
+}
+
 test_lg_notice_shallow_clone_says_so() {
   echo "test: devex-219 — a shallow clone that cuts the other branch's own commits off: a note names --unshallow, nothing cut is cached, and the full history then gives the id every host has"
   lg_ntc_fixture
@@ -15950,6 +15986,7 @@ run_tests() {
   test_lg_notice_id_independent_of_host_setup
   test_lg_notice_id_never_read_from_a_raced_cache
   test_lg_notice_id_batches_and_merge_modes
+  test_lg_notice_id_message_looks_like_a_record
   test_lg_notice_shallow_clone_says_so
   test_lg_notice_id_shared_across_hosts
   test_lg_notice_branch_not_current_note

@@ -1735,8 +1735,10 @@ _lg_ifl_range_facts() {
 
 # A branch's own change to a file, for its notices' state (see the section
 # header): the diff reader (awk), stdin one `git diff-tree --stdin --always
-# -p` (NUL as \001) over -v seq's lines "<x>\t<n|e>" — per header git prints,
-# in order: branch <x>'s net diff (n) or one of its own commits (e); -v want:
+# -p` (NUL as \001) over -v seq's lines "<x>\t<n|e>\t<commit>" — per header
+# git prints, in order: branch <x>'s net diff (n: <commit> its tip) or one of
+# its own commits (e); a header that names another commit, one too many or too
+# few: exit 3, the branch on stderr; -v want:
 # "<x>\t<path>", the paths to read (\n and \t as \001 and \002). Prints the
 # net diffs' lines "<x>\t<path>\t<line>" (sorted and split into files by
 # the caller); writes each commit's diff of a wanted path into <dir>/e<n>
@@ -1770,14 +1772,19 @@ function out(l) {
   if (kind == "n") { if (l !~ /^[ @]/) print x "\t" p "\t" l; return }
   print l > f
 }
+function rec(   l) {
+  if ((getline l < seq) <= 0) return 0
+  split(l, a, "\t"); x = a[1]; kind = a[2]; if (kind == "n") tip = a[3]
+  return 1
+}
 BEGIN {
   while ((getline l < want) > 0) W[l] = 1
   printf "" > map
 }
 /^[0-9a-f]+$/ && length($0) >= 40 {
   if (f != "") { close(f); f = "" }
-  if ((getline l < seq) <= 0) { bad = 1; exit 3 }
-  split(l, a, "\t"); x = a[1]; kind = a[2]; hunk = 0; on = 0
+  if (!rec() || a[3] "" != $0 "") { bad = 1; exit }
+  hunk = 0; on = 0
   next
 }
 /^diff --git / {
@@ -1790,7 +1797,7 @@ BEGIN {
 !hunk && /^(index |--- |\+\+\+ )/ { next }
 /^@@/ { hunk = 1; out("@@"); next }
 { out($0 == "" ? " " : $0) }
-END { if (bad || (getline l < seq) > 0) exit 3 }'
+END { if (bad || rec()) { print "the branch at " tip > "/dev/stderr"; exit 3 } }'
 
 # _lg_ifl_sha_dir <dir> <out>: "<file name>\t<sha256 hex>" per file in <dir>.
 _lg_ifl_sha_dir() {
@@ -1892,23 +1899,24 @@ _lg_ifl_own_read() {
   # The diffs to read, as "<commit> <parent>" lines: each branch's net diff
   # ("<tip> <mb>"), then its own commits — each with its parent, because git
   # keeps the parents a line gave a commit for the rest of its run.
-  # The log's record lines: "\001<x>\tn\t<tip> <mb>", "\001<x>\te\t<commit>
-  # <parents>"; a merge is no commit of the branch's own.
+  # The log's record lines: "\000<x>\tn\t<tip> <mb>", "\000<x>\te\t<commit>
+  # <parents>"; a merge is no commit of the branch's own. NUL, which awk reads
+  # as \001: the one byte no commit message holds (a \001 in one becomes \002).
   while IFS="$(printf '\t')" read -r x o mb; do
-    printf '\001%s\tn\t%s %s\n' "$x" "$o" "$mb"
-    git -c log.showSignature=false log --no-color --encoding=UTF-8 --format="%x01$x%x09e%x09%H %P%n%B" "$mb..$o" -- 2> "$s.err" \
+    printf '\000%s\tn\t%s %s\n' "$x" "$o" "$mb"
+    git -c log.showSignature=false log --no-color --encoding=UTF-8 --format="%x00$x%x09e%x09%H %P%n%B" "$mb..$o" -- 2> "$s.err" \
       || _lg_die "git log failed (the branch at $o): $(head -n 1 "$s.err")"
   done < "$cold" > "$s.log"
-  LC_ALL=C awk -v tr="$_SCRATCH/lg-ifl-tr" -v rev="$s.rev" -v sq="$s.seq" -v cc="$s.cc" -v shallow="$shallow" -v cut="$cut" "$_LG_AWK_TRAILER"'
+  LC_ALL=C tr '\000\001' '\001\002' < "$s.log" | LC_ALL=C awk -v tr="$_SCRATCH/lg-ifl-tr" -v rev="$s.rev" -v sq="$s.seq" -v cc="$s.cc" -v shallow="$shallow" -v cut="$cut" "$_LG_AWK_TRAILER"'
     BEGIN { while ((getline l < shallow) > 0) SH[l] = 1; tr_load(tr); printf "" > rev; printf "" > sq; printf "" > cc }
     substr($0, 1, 1) == "\001" {
       split(substr($0, 2), a, "\t"); x = a[1]
       m = split(a[3], b, " ")
       if (a[2] == "e" && (b[1] in SH) && !(x in CUT)) { CUT[x] = 1; print x >> cut }
-      if (m <= 2) { print b[1] (b[2] == "" ? "" : " " b[2]) > rev; print x "\t" a[2] > sq }
+      if (m <= 2) { print b[1] (b[2] == "" ? "" : " " b[2]) > rev; print x "\t" a[2] "\t" b[1] > sq }
       next
     }
-    { tr_match($0); for (i = 1; i <= TRM; i++) if (TRMK[i] == "contract_change") print x "\t" TRMV[i] > cc }' "$s.log" \
+    { tr_match($0); for (i = 1; i <= TRM; i++) if (TRMK[i] == "contract_change") print x "\t" TRMV[i] > cc }' \
     || _lg_die "cannot read the branches' own commits"
   # The pathspecs: every wanted path once; more than 500, none (the reader
   # drops what nobody asked for).
@@ -1929,8 +1937,8 @@ _lg_ifl_own_read() {
       --text --no-ext-diff --no-textconv --no-renames --no-color --ignore-submodules=none --submodule=short \
       --src-prefix=a/ --dst-prefix=b/ -- "$@" < "$s.rev" > "$s.diff" 2> "$s.err" \
       || _lg_die "git diff-tree failed (the branches' own changes): $(head -n 1 "$s.err")"
-    tr '\000' '\001' < "$s.diff" | LC_ALL=C awk -v seq="$s.seq" -v want="$want" -v dir="$s.d" -v map="$s.map" "$_LG_AWK_IFL_OWN" > "$s.net" \
-      || _lg_die "cannot read the branches' own changes"
+    tr '\000' '\001' < "$s.diff" | LC_ALL=C awk -v seq="$s.seq" -v want="$want" -v dir="$s.d" -v map="$s.map" "$_LG_AWK_IFL_OWN" > "$s.net" 2> "$s.err" \
+      || _lg_die "cannot read the branches' own changes: $(head -n 1 "$s.err")"
   fi
   # Each net diff sorted, one file per (branch, path): "<x>\t<path>\t" is
   # no prefix of another, so its lines are together.
