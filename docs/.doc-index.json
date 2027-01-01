@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "generated_by": "doc-superpowers",
-  "generated_at": "2026-12-23T17:35:35Z",
+  "generated_at": "2026-12-31T23:45:55Z",
   "build_commit": "97134e0157964068ac3bb9a54f7bda24381095c2",
   "docs": {
     "docs/architecture/system-overview.md": {
@@ -14,32 +14,32 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": null,
+      "code_commit": "2116fe5223b39aef241f2428d149d1a1f5705132",
       "doc_type": "architecture",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-23T16:41:03Z",
+      "last_verified": "2026-12-31T23:45:55Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
-        "references/": "4058886c13d9876d4eeb693d2232047616045784",
+        "scripts/": "8027ff610fece1a9c81a6419afdc3d469655b539",
+        "references/": "45fb0b56a892b37f940daa539eb178f1e58d4af5",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
       },
       "attested": {
-        "reason": "PR 127 changes how a ledger notice id for another branch is computed (scripts/ledger/inflight.sh), its help text and its reference; this doc names the notices verb and its files, not the id",
-        "at": "2026-12-23T16:41:03Z",
+        "reason": "merge of main v3.22.1 into PR 127: beside the notice id change the branch already recorded, scripts/ and references/ gain only the v3.22.1 stamps (launch.sh, the two rule files); none of these docs states a version stamp or how the id is computed",
+        "at": "2026-12-31T23:45:55Z",
         "content_hash": "sha256:b8bf616e7dcf3f14a1a0df4489f11e118af7c9387e6824c782aa4aa1d20d5d14",
         "refs": {
           "scripts/": {
-            "from": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
-            "to": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0"
+            "from": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
+            "to": "8027ff610fece1a9c81a6419afdc3d469655b539"
           },
           "references/": {
-            "from": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
-            "to": "4058886c13d9876d4eeb693d2232047616045784"
+            "from": "4058886c13d9876d4eeb693d2232047616045784",
+            "to": "45fb0b56a892b37f940daa539eb178f1e58d4af5"
           }
         }
       }
@@ -54,32 +54,32 @@
         ".github/workflows/tests.yml",
         "search/"
       ],
-      "code_commit": null,
+      "code_commit": "2116fe5223b39aef241f2428d149d1a1f5705132",
       "doc_type": "codebase-guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-23T16:41:03Z",
+      "last_verified": "2026-12-31T23:45:55Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
-        "references/": "4058886c13d9876d4eeb693d2232047616045784",
+        "scripts/": "8027ff610fece1a9c81a6419afdc3d469655b539",
+        "references/": "45fb0b56a892b37f940daa539eb178f1e58d4af5",
         "evals/": "3ada45cb97949f9cc3bbbcfd1805d0df653a725d",
         ".github/workflows/tests.yml": "e052ad3e7fa45a71df1c5e9a22681e271c9d0d56",
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093"
       },
       "attested": {
-        "reason": "PR 127 changes how a ledger notice id for another branch is computed (scripts/ledger/inflight.sh), its help text and its reference; this doc names the notices verb and its files, not the id",
-        "at": "2026-12-23T16:41:03Z",
+        "reason": "merge of main v3.22.1 into PR 127: beside the notice id change the branch already recorded, scripts/ and references/ gain only the v3.22.1 stamps (launch.sh, the two rule files); none of these docs states a version stamp or how the id is computed",
+        "at": "2026-12-31T23:45:55Z",
         "content_hash": "sha256:73ebaaafe6c8fa5c62ce9019b3e8beb825e5a319859af6a97251f10c8e892799",
         "refs": {
           "scripts/": {
-            "from": "30912286d8fbd0df0631b95c41f3faeaad433d3b",
-            "to": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0"
+            "from": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
+            "to": "8027ff610fece1a9c81a6419afdc3d469655b539"
           },
           "references/": {
-            "from": "c34adcbeb79b1f277748cea16649db3f3f3a274a",
-            "to": "4058886c13d9876d4eeb693d2232047616045784"
+            "from": "4058886c13d9876d4eeb693d2232047616045784",
+            "to": "45fb0b56a892b37f940daa539eb178f1e58d4af5"
           }
         }
       }
@@ -146,16 +146,31 @@
         "scripts/",
         "references/"
       ],
-      "code_commit": null,
+      "code_commit": "2116fe5223b39aef241f2428d149d1a1f5705132",
       "doc_type": "workflows",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-23T17:35:35Z",
+      "last_verified": "2026-12-31T23:45:55Z",
       "implementation": [],
       "code_oids": {
         "skills/doc-superpowers/SKILL.md": "0a8dad601321d0ca31808444e109a79c05d20826",
-        "scripts/": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
-        "references/": "4058886c13d9876d4eeb693d2232047616045784"
+        "scripts/": "8027ff610fece1a9c81a6419afdc3d469655b539",
+        "references/": "45fb0b56a892b37f940daa539eb178f1e58d4af5"
+      },
+      "attested": {
+        "reason": "merge of main v3.22.1 into PR 127: beside the notice id change the branch already recorded, scripts/ and references/ gain only the v3.22.1 stamps (launch.sh, the two rule files); none of these docs states a version stamp or how the id is computed",
+        "at": "2026-12-31T23:45:55Z",
+        "content_hash": "sha256:150334708a23b1a1498ce500c881e1a048b1260fe7a979e788eeffdee428726d",
+        "refs": {
+          "scripts/": {
+            "from": "502bbf4bc58994649ee35fa2c0a61eb8eeed4da0",
+            "to": "8027ff610fece1a9c81a6419afdc3d469655b539"
+          },
+          "references/": {
+            "from": "4058886c13d9876d4eeb693d2232047616045784",
+            "to": "45fb0b56a892b37f940daa539eb178f1e58d4af5"
+          }
+        }
       }
     },
     "docs/plans/2026-03-26-audit-report.md": {
@@ -827,22 +842,22 @@
       ],
       "code_oids": {
         "search/": "8de3a4426a5fc52a008101f088bd0d9b8c206093",
-        "scripts/search/": "5f7e3a5a597d54b16a58726462704fbcb4ad71f8"
+        "scripts/search/": "7e9d0772016c58a6cc4b767d243468c307fa5e7e"
       },
       "code_commit": "82f9d65ed2c50681b96bf5af4a9a5aaf6d6409c9",
       "doc_type": "guide",
       "replaces": null,
       "superseded_by": null,
-      "last_verified": "2026-12-10T23:24:46Z",
+      "last_verified": "2026-12-22T23:31:26Z",
       "implementation": [],
       "attested": {
-        "reason": "only the v3.22.0 release stamps changed, in scripts/search/launch.sh and the two rule files",
-        "at": "2026-12-10T23:24:46Z",
+        "reason": "only the v3.22.1 release stamps changed, in scripts/search/launch.sh and the two rule files; the merge driver fix before them changes no flow, command or component these docs describe",
+        "at": "2026-12-22T23:31:26Z",
         "content_hash": "sha256:ce9e996fa3fbb4a255c773e2b9fc25ddfcab61742594f84d8395b3ad53433e25",
         "refs": {
           "scripts/search/": {
-            "from": "bb2cd3170ef7105b86edd1cd0f41ad7a2183f672",
-            "to": "5f7e3a5a597d54b16a58726462704fbcb4ad71f8"
+            "from": "5f7e3a5a597d54b16a58726462704fbcb4ad71f8",
+            "to": "7e9d0772016c58a6cc4b767d243468c307fa5e7e"
           }
         }
       }
