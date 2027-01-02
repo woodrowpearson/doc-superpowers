@@ -15,16 +15,24 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import doc_search.cloud.read as cloud_read
+import doc_search.repo as repo_module
 from doc_search.cloud import CloudUnavailable
 from doc_search.cloud.corpora import CodeCloudCorpus
 from doc_search.cloud.https import MAX_ROWS, HttpsCorpus
-from doc_search.cloud.read import CloudLeg, build_cloud_legs
+from doc_search.cloud.read import CloudLeg, StampTrees, build_cloud_legs
 from doc_search.config import Config, load_config
+from doc_search.corpus import Corpus
+from doc_search.docindex import DocIndex
+from doc_search.engines import IndexPool, WorktreeIndexes
+from doc_search.repo import RepoInfo
+from doc_search.searcher import Searcher
 from doc_search.tools import STATUS_CLOUD_BUDGET_S
+from doc_search.types import SearchRequest, SearchResponse
 
 SPEC_PATH, GUIDE_PATH = "docs/specs/SPEC-PAY-004.md", "docs/shipping.md"
 REFUND_PATH, SHIP_PATH = "src/refund.py", "src/ship.py"
@@ -614,3 +622,217 @@ def test_build_cloud_legs_asks_the_url(scene) -> None:
     settled(docs)
     settled(code)
     assert sorted(asked["corpus"] for asked in w.function.asked) == ["code", "docs"], "the stamps, before any search"
+
+
+# --- a shallow checkout: the stamp's commit is fetched ------------------------------------------------------
+
+
+@dataclass
+class Shallow(Scene):
+    """`root` is a `--depth=1` clone. Since `stamp` the guide changed, and since `middle` one code file: it has
+    neither commit."""
+
+    stamp: str
+    middle: str
+    fetches: list[str]
+    before_fetch: list[Callable[[], object]]
+
+    def trees(self) -> StampTrees:
+        return StampTrees(self.root, clock=self.clock)
+
+
+@pytest.fixture
+def shallow(
+    git_repo, shallow_clone, tmp_path: Path, function: Function, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., Shallow]:
+    def make(timeout_s: float = 10.0) -> Shallow:
+        source = git_repo("source")
+        for path, text in FILES.items():
+            source.write(path, text)
+        stamp = source.commit("stamp")
+        source.write(GUIDE_PATH, FILES[GUIDE_PATH] + "\nFree over a threshold.\n")
+        middle = source.commit("middle")
+        source.write(SHIP_PATH, FILES[SHIP_PATH] + "\n\nFREE = 0\n")
+        source.commit("newest")
+        _, clone = shallow_clone(source)
+        function.stamps = {"docs": stamp_of(stamp), "code": stamp_of(stamp)}
+        fetches, before = [], []
+        real = repo_module._fetch
+
+        def fetch(top, sha, *rest):
+            fetches.append(sha)
+            for step in before:
+                step()
+            real(top, sha, *rest)
+
+        monkeypatch.setattr(repo_module, "_fetch", fetch)
+        cfg = https_cfg(tmp_path, function.url, timeout_s)
+        return Shallow(clone, cfg, function, Clock(), stamp, middle, fetches, before)
+
+    return make
+
+
+def test_both_halves_fetch_the_commit_once(shallow) -> None:
+    w = shallow()
+    docs, code = build_cloud_legs(w.cfg, w.root)
+
+    assert w.ask(docs) == ([SPEC_PATH], None, None), "the guide changed since the stamp"
+    assert w.ask(code, CODE) == ([REFUND_PATH], None, None)
+    assert w.ask(docs)[0] == [SPEC_PATH]
+
+    assert w.fetches == [w.stamp]
+    assert w.function.count("stamp") == 2
+
+
+def test_every_kind_of_change_is_seen(shallow) -> None:
+    w = shallow()
+    w.repo.write(SPEC_PATH, "# Refunds\n")  # edited, not committed
+    w.repo.write("docs/draft.md", "# Draft\n")  # untracked
+    (w.root / REFUND_PATH).unlink()
+    leg = settled(w.leg(trees=w.trees()))
+
+    assert leg.changed_paths(w.root, leg.stamp()) == {GUIDE_PATH, SHIP_PATH, SPEC_PATH, "docs/draft.md", REFUND_PATH}
+
+
+def test_a_commit_that_cannot_be_fetched(shallow, tiny_model: str) -> None:
+    w = shallow()
+    w.repo.git("remote", "set-url", "origin", str(w.root / "nowhere.git"))
+    cfg = replace(w.cfg, docs=replace(w.cfg.docs, model=tiny_model), code=replace(w.cfg.code, model=tiny_model))
+    pool = IndexPool(cfg)
+    assert isinstance(pool.get(w.root, wait_s=30), WorktreeIndexes)
+    corpus = Corpus(w.root, cfg, DocIndex(w.root))
+    leg = w.leg(trees=w.trees())
+    info = RepoInfo(top=w.root, common_dir=w.root / ".git")
+    searcher = Searcher(cfg, info, pool, lambda top: corpus, cloud=leg)
+
+    for _ in range(2):
+        found = searcher.search(SearchRequest(query="refunds round", scope="docs"), w.root)
+        assert isinstance(found, SearchResponse)
+        assert SPEC_PATH in [hit.path for hit in found.hits], "the local legs answer"
+        assert found.header.notes == (f"cloud skipped: stamp {w.stamp[:7]} not fetched",)
+        assert found.header.local_only == (("docs", "no-stamp"),)
+    w.clock.now += 599
+    w.ask(leg)
+    assert len(w.fetches) == 1, "not tried again within ten minutes"
+    w.clock.now += 2
+    w.ask(leg)
+    assert len(w.fetches) == 2 and w.function.count("search") == 0
+
+
+def test_the_first_search_may_come_too_early(shallow) -> None:
+    # each step fits in the time limit, the three together do not
+    w = shallow()
+    w.before_fetch.append(lambda: time.sleep(0.9))
+    for kind in ("stamp", "search"):
+        w.function.script[kind] = [replace(w.function.right({"kind": kind, "corpus": "docs"}), after_s=0.9)]
+    leg = w.leg(trees=w.trees(), deadline_s=1.5)
+
+    assert w.ask(leg) == ([], "cloud failed: still getting ready after 1.5 s, ask again", "timeout")
+    settled(leg)
+    wait_at_most(leg, 10.0)
+    assert w.ask(leg) == ([SPEC_PATH], None, None)
+    assert w.fetches == [w.stamp] and w.function.count("stamp") == w.function.count("search") == 1
+
+
+def test_not_ready_is_no_timeout_to_count(shallow, held: threading.Event) -> None:
+    w = shallow()
+    w.before_fetch.append(lambda: held.wait(30))
+    leg = w.leg(trees=w.trees(), deadline_s=0.05)
+
+    asked = [w.ask(leg) for _ in range(3)]
+
+    assert asked == [([], "cloud failed: still getting ready after 0.05 s, ask again", "timeout")] * 3
+    held.set()
+    settled(leg)
+    wait_at_most(leg, 10.0)
+    assert w.ask(leg) == ([SPEC_PATH], None, None), "nothing was remembered"
+    assert w.fetches == [w.stamp]
+
+
+def test_a_new_stamp_is_fetched_before_its_rows_are_compared(shallow) -> None:
+    w = shallow()
+    leg = w.leg(trees=w.trees())
+    assert w.ask(leg)[0] == [SPEC_PATH]
+
+    w.function.stamps["docs"] = stamp_of(w.middle)
+    w.clock.now += 61
+
+    assert w.ask(leg)[0] == [SPEC_PATH, GUIDE_PATH], "no doc differs from the new stamp's commit"
+    assert w.fetches == [w.stamp, w.middle]
+
+
+def test_a_commit_the_checkout_has_is_not_fetched(scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = scene()  # a whole repository, and without an origin
+    w.repo.write(GUIDE_PATH, "# Shipping\n")
+    w.repo.commit("after the stamp")
+    fetched: list[object] = []
+    monkeypatch.setattr(cloud_read, "fetch_tree", lambda *args: fetched.append(args))
+    trees = StampTrees(w.root, clock=w.clock)
+
+    assert w.ask(w.leg(trees=trees)) == ([SPEC_PATH], None, None)
+    assert fetched == [] and not trees.store.exists()
+
+
+def test_a_held_store_is_not_remembered(shallow, monkeypatch: pytest.MonkeyPatch) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    w = shallow()
+    trees = w.trees()
+    trees.store.mkdir(parents=True)
+    monkeypatch.setattr(cloud_read, "FETCH_TIMEOUT_S", 0.1)
+    with (trees.store / "doc-search.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        leg = w.leg(trees=trees)
+        note = "cloud failed: another process is fetching the stamp's commit, ask again"
+        assert w.ask(leg) == ([], note, "timeout")
+        assert w.fetches == []
+    monkeypatch.setattr(cloud_read, "FETCH_TIMEOUT_S", 15.0)
+    assert w.ask(leg) == ([SPEC_PATH], None, None)
+
+
+def test_status_does_not_wait_for_the_commit(shallow, held: threading.Event) -> None:
+    w = shallow()
+    w.before_fetch.append(lambda: held.wait(30))
+    leg = w.leg(trees=w.trees())
+    wait_for(lambda: bool(w.fetches))
+
+    assert leg.status_lines(w.root)[1:] == [
+        f"cloud: corpus stamp {w.stamp[:7]} (built 2026-12-31T00:00:00Z, mode full, chunker semble-0.7)",
+        f"cloud: the index has commit {w.stamp}",
+    ]
+    threads = [thread for thread in threading.enumerate() if thread.name.startswith("doc-search-")]
+    assert threads and all(thread.daemon for thread in threads), "none keeps the process from ending"
+    held.set()
+    settled(leg)
+
+
+def test_without_the_url_a_search_fetches_nothing_and_starts_no_background_work(
+    scene, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = scene()
+    snapshot = SimpleNamespace(exists=True, to_dict=lambda: w.function.stamps["docs"])
+    document = SimpleNamespace(get=lambda **kwargs: snapshot)
+    client = SimpleNamespace(collection=lambda name: SimpleNamespace(document=lambda name: document))
+    embedder = SimpleNamespace(id="vertex:test/1", embed_query=lambda text, task="": [1.0])
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("background work without DOC_SEARCH_CLOUD_URL")
+
+    monkeypatch.setattr(cloud_read, "threading", SimpleNamespace(Lock=threading.Lock, Thread=boom))
+    monkeypatch.setattr(cloud_read, "StampTrees", boom)
+    monkeypatch.setattr(cloud_read, "HttpsCorpus", boom)
+    monkeypatch.setattr(cloud_read, "fetch_tree", boom)
+    cfg = load_config(tmp_path / "cfg", env={"GOOGLE_CLOUD_PROJECT": "p"})
+
+    direct = {
+        "docs": CloudLeg(cfg.cloud, embedder, client=client),
+        "code": CloudLeg(cfg.cloud, embedder, client=client, corpus=CodeCloudCorpus(cfg, w.root)),
+    }
+    docs, code = build_cloud_legs(cfg, w.root)
+
+    for name, leg in direct.items():
+        monkeypatch.setattr(leg, "_nearest", lambda *args, rows=ROWS[name]: rows)  # the query needs google's classes
+        assert w.ask(leg, DOCS | CODE) == ([row["path"] for row in ROWS[name]], None, None)
+    assert (direct["docs"].deadline_s, direct["code"].deadline_s) == (25.0, 15.0)
+    for degraded in (docs, code):
+        assert "cloud extra not installed" in degraded.reason, "the google half, as ever"
+    assert w.function.asked == []

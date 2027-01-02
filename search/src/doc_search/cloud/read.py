@@ -23,13 +23,16 @@ that the next searches skip the cloud at once instead of waiting for it to fail 
 `status_lines` reads the stamp document and git, never the collection.
 
 With `DOC_SEARCH_CLOUD_URL` both legs are *remote*: they ask an `HttpsCorpus` (cloud/https.py) for the stamp and
-the rows, and need no google library, project or credentials. The stamp is then read on a background thread, from
-the moment the leg is built; a search waits for it inside its own deadline, `status` only for a moment. And one
-timeout is not remembered (the function may just have been starting), two in a row are.
+the rows, and need no google library, project or credentials. They serve checkouts that are shallow, so a stamp's
+commit that is missing is fetched too, into a store of doc-search's own (`StampTrees`). Both happen on a background
+thread, from the moment the leg is built; a search waits for them inside its own deadline, `status` only for the
+stamp and only for a moment. And one timeout is not remembered (the function may just have been starting), two in a
+row are.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
@@ -41,7 +44,21 @@ from typing import TYPE_CHECKING, Any
 
 from ..config import CLOUD_URL_ENV, DEADLINE_GRACE_S, CloudCfg
 from ..corpus import Corpus
-from ..repo import GitError, confine, diff_names, git, is_ancestor, norm_rel, rev_parse
+from ..encode_cache import cache_root
+from ..repo import (
+    GitError,
+    StoreBusy,
+    confine,
+    diff_names,
+    fetch_tree,
+    git,
+    has_commit,
+    has_tree,
+    is_ancestor,
+    norm_rel,
+    rev_parse,
+    tree_diff_names,
+)
 from ..types import Hit, LocalOnlyReason
 from . import CloudUnavailable, LazyClient, answer_within, describe, has_class_named, import_module
 from .https import HttpsCorpus, Rejected
@@ -62,6 +79,8 @@ SCOPE_ENTRIES = 8  # the code leg's per-worktree scopes kept (one per worktree a
 MAX_FIRESTORE_LIMIT = 1000  # find_nearest's own cap
 MAX_READ_BYTES = 1 << 20  # corpus files are skipped above this size elsewhere too
 STATUS_WAIT_S = 1.2  # `status` waits this long for a remote stamp, per leg: both fit in the tool's 3 s
+FETCH_TIMEOUT_S = 15.0  # the longest the stamp's commit may take
+FETCH_MEMORY_S = 600.0  # a commit that could not be fetched is not tried again for this long
 MIN_SEARCH_S = 1.0  # with less than this left of its deadline, a remote leg does not send the search
 TIMEOUTS_REMEMBERED = 2  # a remote leg remembers a timeout only when it is this many in a row
 
@@ -159,6 +178,40 @@ class _NotReady(Exception):
     """The background work of a remote leg is not done yet. It goes on: nothing failed, nothing is remembered."""
 
 
+class StampTrees:
+    """The file lists of the stamps' commits, for a checkout that does not have them: one store per checkout, in
+    doc-search's cache folder, for both legs (often of one commit: then one fetch)."""
+
+    def __init__(self, top: Path, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._top = Path(top)
+        name = hashlib.sha256(str(self._top.resolve()).encode()).hexdigest()[:16]
+        self.store = cache_root() / "stamps" / f"{name}.git"
+        self._clock = clock
+        self._lock = threading.Lock()  # one fetch at a time
+        self._failed: dict[str, float] = {}
+
+    def ready(self, commit: str) -> bool:
+        """Whether the checkout or the store has `commit`, after fetching it if need be. StoreBusy while another process
+        fetches."""
+        if has_commit(self._top, commit) or has_tree(self.store, commit):
+            return True
+        with self._lock:
+            failed = self._failed.get(commit)
+            if failed is not None and self._clock() - failed < FETCH_MEMORY_S:
+                return False
+            if fetch_tree(self._top, commit, self.store, FETCH_TIMEOUT_S):
+                return True
+            logger.debug("doc-search: the stamp's commit %.7s could not be fetched", commit)
+            self._failed[commit] = self._clock()
+            return False
+
+    def changed(self, worktree: Path, commit: str) -> set[str] | None:
+        """`diff_names` against `commit`, the checkout's own or the store's; None when neither has it."""
+        if has_commit(worktree, commit):
+            return diff_names(worktree, commit)
+        return tree_diff_names(worktree, commit, self.store)
+
+
 class CloudLeg:
     """Ranked chunks from one cloud collection, and the `status` lines about it.
 
@@ -169,7 +222,8 @@ class CloudLeg:
     leg the worktree's `CloudCorpus` (its `in_scope` asked; without `corpus_for`, `corpus`'s own). `clock`
     times the caches and `deadline_s` is how long `hits` waits for the cloud (default: the leg's per-call
     timeout and 5 s more: `cloud.timeout_s` for docs, `cloud.code.timeout_s` for code). With `remote` the leg asks
-    that instead (see the module's docstring), `embedder` may be None, and the deadline is the timeout itself.
+    that instead (see the module's docstring), `embedder` may be None, and the deadline is the timeout itself;
+    `trees` is where its stamp's commit is fetched to (without it, the checkout must have the commit).
     """
 
     def __init__(
@@ -179,6 +233,7 @@ class CloudLeg:
         client: Any = None,
         *,
         remote: HttpsCorpus | None = None,
+        trees: StampTrees | None = None,
         corpus: CloudCorpus | None = None,
         corpus_for: Callable[[Path], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -193,6 +248,7 @@ class CloudLeg:
             import_module("google.cloud.firestore")
         self._cfg = cfg
         self._remote = remote
+        self._trees = trees
         self._embedder = embedder
         self._embedder_id = embedder.id if embedder is not None else embedder_id(cfg.vertex)
         self._db = LazyClient(self._make_db, clock=clock) if client is None else LazyClient(lambda: client)
@@ -292,6 +348,11 @@ class CloudLeg:
     def _prepare(self, run: _Preparing) -> None:
         try:
             run.stamp = self.stamp()
+            run.stamped.set()
+            if run.stamp is not None and self._trees is not None:
+                self._trees.ready(run.stamp.built_from_commit)  # a failure: `changed_paths` then has no answer
+        except StoreBusy:
+            run.error = _NotReady("another process is fetching the stamp's commit, ask again")
         except Exception as err:  # noqa: BLE001 - handed to whoever waits for the run
             logger.debug("doc-search: %s: preparing failed", self._prefix, exc_info=True)
             run.error = err
@@ -302,7 +363,8 @@ class CloudLeg:
             run.done.set()
 
     def _ready_stamp(self) -> CorpusStamp | None:
-        """A remote leg's stamp, waited for inside the leg's deadline; _NotReady when the run is not done by then."""
+        """A remote leg's stamp, once its commit was fetched too, waited for inside the leg's deadline; _NotReady when
+        the run is not done by then."""
         run = self._prepared()
         if not run.done.wait(min(self._deadline_s, threading.TIMEOUT_MAX)):
             raise self._too_early()
@@ -327,8 +389,8 @@ class CloudLeg:
     def changed_paths(self, worktree: Path, stamp: CorpusStamp) -> frozenset[str] | None:
         """Paths that differ from the stamp commit in `worktree`, untracked files included.
 
-        None when the stamp commit is not present locally. Remembered for a few seconds per
-        worktree and stamp.
+        None when the stamp commit is not present locally (a remote leg: nor in its store). Remembered for a few
+        seconds per worktree and stamp.
         """
         key = (worktree, stamp.built_from_commit)
         now = self._clock()
@@ -337,7 +399,8 @@ class CloudLeg:
             if memo and now - memo.at < CHANGED_TTL_S:
                 self._changed.move_to_end(key)
                 return memo.names
-        names = diff_names(worktree, stamp.built_from_commit)
+        commit = stamp.built_from_commit
+        names = diff_names(worktree, commit) if self._trees is None else self._trees.changed(worktree, commit)
         if names is None:
             return None
         found = frozenset(names | _untracked(worktree))
@@ -550,6 +613,8 @@ class CloudLeg:
 
     def _git_lines(self, worktree: Path, stamp: CorpusStamp) -> list[str]:
         p = self._prefix
+        if self._remote is not None:  # the checkout may be shallow: it can neither have the commit nor place it
+            return [self._relation_line(worktree, stamp.built_from_commit)]
         sha = rev_parse(worktree, stamp.built_from_commit)
         if sha is None:
             return [
@@ -572,6 +637,8 @@ class CloudLeg:
 
     def _relation_line(self, worktree: Path, stamp_sha: str) -> str:
         p = self._prefix
+        if self._remote is not None:
+            return f"{p}: the index has commit {stamp_sha}"
         base = resolve_base_ref(worktree, self._cfg.firestore.base_ref)
         if base is None:
             return f"{p}: base_ref unknown (no origin/HEAD; set cloud.firestore.base_ref)"
@@ -658,16 +725,18 @@ class DegradedLeg:
         return [f"{self.note_prefix}: unavailable: {self.reason}"]
 
 
-def build_cloud_leg(cfg: CloudCfg, *, corpus_for: Callable[[Path], Corpus] | None = None) -> CloudLeg | DegradedLeg:
+def build_cloud_leg(
+    cfg: CloudCfg, *, corpus_for: Callable[[Path], Corpus] | None = None, trees: StampTrees | None = None
+) -> CloudLeg | DegradedLeg:
     """The docs cloud leg for `cfg`, or a degraded one when it cannot be built (no extra, no project).
 
     Building does not touch the network and loads no credentials: those are resolved at the first search. With
-    `cfg.url` the leg is remote, and reads its stamp at once, on a thread of its own.
+    `cfg.url` the leg is remote, and reads its stamp at once, on a thread of its own (`trees`: see `CloudLeg`).
     """
     try:
         if cfg.url is not None:
             remote = HttpsCorpus(cfg.url, "docs", cfg.timeout_s)
-            return CloudLeg(cfg, None, remote=remote, corpus_for=corpus_for)
+            return CloudLeg(cfg, None, remote=remote, trees=trees, corpus_for=corpus_for)
         return CloudLeg(cfg, VertexEmbedder(cfg), corpus_for=corpus_for)
     except Exception as err:  # noqa: BLE001 - a leg that cannot be built must not stop the server
         return DegradedLeg(describe(err))
@@ -697,7 +766,7 @@ class _CodeScopes:
         return corpus
 
 
-def _build_code_leg(cfg: Config, top: Path) -> CloudLeg | DegradedLeg:
+def _build_code_leg(cfg: Config, top: Path, trees: StampTrees | None) -> CloudLeg | DegradedLeg:
     from .corpora import CodeCloudCorpus  # corpora reads this module's stamp: imported here, not at the top
 
     cloud, code = cfg.cloud, cfg.cloud.code if cfg.cloud else None
@@ -707,7 +776,8 @@ def _build_code_leg(cfg: Config, top: Path) -> CloudLeg | DegradedLeg:
         scopes = _CodeScopes(lambda tree: CodeCloudCorpus(cfg, tree))
         if cloud.url is not None:
             remote = HttpsCorpus(cloud.url, "code", code.timeout_s)
-            return CloudLeg(cloud, None, remote=remote, corpus=CodeCloudCorpus(cfg, top), corpus_for=scopes)
+            corpus = CodeCloudCorpus(cfg, top)
+            return CloudLeg(cloud, None, remote=remote, trees=trees, corpus=corpus, corpus_for=scopes)
         # the query embedding is held to the code leg's own per-call budget too
         embedder = VertexEmbedder(replace(cloud, timeout_s=code.timeout_s))
         return CloudLeg(cloud, embedder, corpus=CodeCloudCorpus(cfg, top), corpus_for=scopes)
@@ -727,6 +797,7 @@ def build_cloud_legs(
     cloud = cfg.cloud
     if cloud is None:
         return None, None
-    docs = build_cloud_leg(cloud, corpus_for=corpus_for) if cloud.docs else None
-    code = _build_code_leg(cfg, Path(top)) if cloud.code is not None else None
+    trees = StampTrees(top) if cloud.url is not None else None
+    docs = build_cloud_leg(cloud, corpus_for=corpus_for, trees=trees) if cloud.docs else None
+    code = _build_code_leg(cfg, Path(top), trees) if cloud.code is not None else None
     return docs, code

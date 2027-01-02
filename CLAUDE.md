@@ -49,7 +49,7 @@ doc-superpowers/
 │   │                     #   releases.py (the `### Security` marker parser), release_cache.py (the release notes check reads from disk: env file, cache + sidecar, marketplace clone, the plugin's own),
 │   │                     #   engines.py (semble index pairs), corpus.py, docindex.py, repo.py, tools.py, render.py, evaluate.py,
 │   │                     #   transformer.py (the opt-in local docs embedder: registry, ONNX encoder), encode_cache.py (per-host vector cache, host lock),
-│   │                     #   progress.py (transformer build progress and ETA), chunker.py, buildlock.py (cross-process build lock), cloud/ (read.py, write.py, vertex.py, corpora.py),
+│   │                     #   progress.py (transformer build progress and ETA), chunker.py, buildlock.py (cross-process build lock), cloud/ (read.py, https.py, write.py, vertex.py, corpora.py),
 │   │                     #   entry.py (the console script), _orjson.py (the standard-library stand-in for orjson, which the lock leaves out), shared.py (serve's proxy, stdlib only), daemon.py (the shared server per repository), memrelief.py (freed heap back to the OS)
 │   └── tests/            # pytest suite (no network: a test-built model, a fake transformer, fake Firestore/Vertex; DOC_SEARCH_LIVE=1 for live)
 ├── scripts/
