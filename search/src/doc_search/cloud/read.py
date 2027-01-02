@@ -21,6 +21,11 @@ a credential refresh is not covered by the call timeouts), and a failure is reme
 that the next searches skip the cloud at once instead of waiting for it to fail again.
 
 `status_lines` reads the stamp document and git, never the collection.
+
+With `DOC_SEARCH_CLOUD_URL` both legs are *remote*: they ask an `HttpsCorpus` (cloud/https.py) for the stamp and
+the rows, and need no google library, project or credentials. The stamp is then read on a background thread, from
+the moment the leg is built; a search waits for it inside its own deadline, `status` only for a moment. And one
+timeout is not remembered (the function may just have been starting), two in a row are.
 """
 
 from __future__ import annotations
@@ -30,16 +35,17 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..config import DEADLINE_GRACE_S, CloudCfg
+from ..config import CLOUD_URL_ENV, DEADLINE_GRACE_S, CloudCfg
 from ..corpus import Corpus
 from ..repo import GitError, confine, diff_names, git, is_ancestor, norm_rel, rev_parse
 from ..types import Hit, LocalOnlyReason
-from . import CloudUnavailable, LazyClient, describe, has_class_named, import_module
-from .vertex import QUERY_TASK, VertexEmbedder, rejected
+from . import CloudUnavailable, LazyClient, answer_within, describe, has_class_named, import_module
+from .https import HttpsCorpus, Rejected
+from .vertex import QUERY_TASK, VertexEmbedder, embedder_id, rejected
 
 if TYPE_CHECKING:
     from ..config import Config
@@ -55,6 +61,9 @@ CHANGED_ENTRIES = 8
 SCOPE_ENTRIES = 8  # the code leg's per-worktree scopes kept (one per worktree and HEAD)
 MAX_FIRESTORE_LIMIT = 1000  # find_nearest's own cap
 MAX_READ_BYTES = 1 << 20  # corpus files are skipped above this size elsewhere too
+STATUS_WAIT_S = 1.2  # `status` waits this long for a remote stamp, per leg: both fit in the tool's 3 s
+MIN_SEARCH_S = 1.0  # with less than this left of its deadline, a remote leg does not send the search
+TIMEOUTS_REMEMBERED = 2  # a remote leg remembers a timeout only when it is this many in a row
 
 _Answer = tuple[list[Hit], str | None, LocalOnlyReason | None]  # hits, header note, why the cloud gave nothing
 
@@ -135,6 +144,21 @@ class _Changed:
     names: frozenset[str]
 
 
+@dataclass
+class _Preparing:
+    """One background run of a remote leg: what it has found so far. `done` is always set in the end."""
+
+    started: float = field(default_factory=time.monotonic)
+    stamped: threading.Event = field(default_factory=threading.Event)  # the stamp was read, or could not be
+    done: threading.Event = field(default_factory=threading.Event)
+    stamp: CorpusStamp | None = None
+    error: Exception | None = None
+
+
+class _NotReady(Exception):
+    """The background work of a remote leg is not done yet. It goes on: nothing failed, nothing is remembered."""
+
+
 class CloudLeg:
     """Ranked chunks from one cloud collection, and the `status` lines about it.
 
@@ -144,29 +168,33 @@ class CloudLeg:
     paths: for the docs leg it gives the worktree's `Corpus` (the server's, its `files()` counted); for the code
     leg the worktree's `CloudCorpus` (its `in_scope` asked; without `corpus_for`, `corpus`'s own). `clock`
     times the caches and `deadline_s` is how long `hits` waits for the cloud (default: the leg's per-call
-    timeout and 5 s more: `cloud.timeout_s` for docs, `cloud.code.timeout_s` for code).
+    timeout and 5 s more: `cloud.timeout_s` for docs, `cloud.code.timeout_s` for code). With `remote` the leg asks
+    that instead (see the module's docstring), `embedder` may be None, and the deadline is the timeout itself.
     """
 
     def __init__(
         self,
         cfg: CloudCfg,
-        embedder: VertexEmbedder,
+        embedder: VertexEmbedder | None,
         client: Any = None,
         *,
+        remote: HttpsCorpus | None = None,
         corpus: CloudCorpus | None = None,
         corpus_for: Callable[[Path], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
         deadline_s: float | None = None,
     ) -> None:
-        if not cfg.firestore.project:
+        if remote is None and not cfg.firestore.project:
             raise CloudUnavailable("no project (set cloud.firestore.project or GOOGLE_CLOUD_PROJECT)")
         code = corpus is not None and corpus.name == "code"
         if code and cfg.code is None:
             raise CloudUnavailable("cloud code is not configured (set cloud.code)")
-        if client is None:
+        if remote is None and client is None:
             import_module("google.cloud.firestore")
         self._cfg = cfg
+        self._remote = remote
         self._embedder = embedder
+        self._embedder_id = embedder.id if embedder is not None else embedder_id(cfg.vertex)
         self._db = LazyClient(self._make_db, clock=clock) if client is None else LazyClient(lambda: client)
         self._corpus = corpus
         self._corpus_for = corpus_for
@@ -178,16 +206,20 @@ class CloudLeg:
         self._prefix = corpus.note_prefix if corpus is not None else "cloud"
         self._legs = ("cloud-code",) if code else ("cloud",)
         self._timeout_s = cfg.code.timeout_s if code and cfg.code is not None else cfg.timeout_s
-        default_deadline = self._timeout_s + DEADLINE_GRACE_S if code else cfg.deadline_s
+        default_deadline = self._timeout_s + (DEADLINE_GRACE_S if remote is None else 0.0)
         self._clock = clock
         self._deadline_s = default_deadline if deadline_s is None else deadline_s
         self._lock = threading.Lock()
         self._stamp: CorpusStamp | None = None
         self._stamp_at: float | None = None
-        self._stamp_failure: tuple[float, str] | None = None  # (when, why) of the last failed read
+        self._stamp_failure: tuple[float, type[Exception], str] | None = None  # the last failed read: when, kind, why
         self._down: tuple[float, str, LocalOnlyReason] | None = None  # (when, note, reason) of the last failed search
         self._prefilter_off = False  # the collection has no docType-prefixed vector index
         self._changed: OrderedDict[tuple[Path, str], _Changed] = OrderedDict()
+        self._timeouts = 0  # a remote leg's timeouts in a row
+        self._preparing: _Preparing | None = None
+        if remote is not None:
+            self._prepared()  # now, not at the first search: a cold function takes seconds
 
     @property
     def deadline_s(self) -> float:
@@ -203,25 +235,94 @@ class CloudLeg:
     def stamp(self) -> CorpusStamp | None:
         """The stamp document's content, read at most every 60 s. None when there is no usable stamp.
 
-        A failed read is remembered for FAILURE_MEMORY_S and raised again, as CloudUnavailable, until then.
+        A failed read is remembered for FAILURE_MEMORY_S and raised again, as CloudUnavailable, until then. (A
+        remote leg: `_remembers`; a timeout stays a TimeoutError.)
         """
         now = self._clock()
         with self._lock:
             if self._stamp_at is not None and now - self._stamp_at < STAMP_TTL_S:
                 return self._stamp
             if self._stamp_failure is not None and now - self._stamp_failure[0] < FAILURE_MEMORY_S:
-                raise CloudUnavailable(self._stamp_failure[1])
+                _, kind, why = self._stamp_failure
+                raise kind(why)
         try:
-            document = self._db.get().collection(self._cfg.firestore.meta_collection).document(self._stamp_doc)
-            snapshot = document.get(timeout=self._timeout_s, retry=None)
+            data = self._read_stamp() if self._remote is None else self._remote.stamp()
         except Exception as err:
-            with self._lock:
-                self._stamp_failure = (self._clock(), describe(err))
+            if self._remote is None or self._remembers(err):
+                late = self._remote is not None and _timed_out(err)
+                failure = (TimeoutError, str(err)) if late else (CloudUnavailable, describe(err))
+                with self._lock:
+                    self._stamp_failure = (self._clock(), *failure)
             raise
-        stamp = _parse_stamp(snapshot.to_dict() if snapshot.exists else None)
+        stamp = _parse_stamp(data)
         with self._lock:
             self._stamp, self._stamp_at, self._stamp_failure = stamp, now, None
+            self._timeouts = 0
         return stamp
+
+    def _read_stamp(self) -> dict[str, Any] | None:
+        document = self._db.get().collection(self._cfg.firestore.meta_collection).document(self._stamp_doc)
+        snapshot = document.get(timeout=self._timeout_s, retry=None)
+        return snapshot.to_dict() if snapshot.exists else None
+
+    def _remembers(self, err: Exception) -> bool:
+        """Whether the cloud is left alone for FAILURE_MEMORY_S after `err`. Call it once for each failure: a remote
+        leg counts its timeouts here."""
+        if self._remote is None:
+            return not rejected(err)
+        late = _timed_out(err)
+        with self._lock:
+            self._timeouts = self._timeouts + 1 if late else 0
+            if late:
+                return self._timeouts >= TIMEOUTS_REMEMBERED
+        return not isinstance(err, Rejected)
+
+    # -- a remote leg's background work -----------------------------------------------------------
+
+    def _prepared(self) -> _Preparing:
+        """The background run under way, else a new one. With a fresh stamp a run is over at once."""
+        with self._lock:
+            if self._preparing is None:
+                run = _Preparing()
+                name = f"doc-search-{self._legs[0]}-prepare"
+                threading.Thread(target=self._prepare, args=(run,), name=name, daemon=True).start()
+                self._preparing = run
+            return self._preparing
+
+    def _prepare(self, run: _Preparing) -> None:
+        try:
+            run.stamp = self.stamp()
+        except Exception as err:  # noqa: BLE001 - handed to whoever waits for the run
+            logger.debug("doc-search: %s: preparing failed", self._prefix, exc_info=True)
+            run.error = err
+        finally:
+            with self._lock:
+                self._preparing = None
+            run.stamped.set()
+            run.done.set()
+
+    def _ready_stamp(self) -> CorpusStamp | None:
+        """A remote leg's stamp, waited for inside the leg's deadline; _NotReady when the run is not done by then."""
+        run = self._prepared()
+        if not run.done.wait(min(self._deadline_s, threading.TIMEOUT_MAX)):
+            raise self._too_early()
+        if run.error is not None:
+            raise run.error
+        return run.stamp
+
+    def _too_early(self) -> _NotReady:
+        return _NotReady(f"still getting ready after {self._deadline_s:g} s, ask again")
+
+    def _status_stamp(self) -> CorpusStamp | None:
+        """The stamp for `status`, which waits at most STATUS_WAIT_S for a remote one."""
+        if self._remote is None:
+            return self.stamp()
+        run = self._prepared()
+        if not run.stamped.wait(max(0.0, run.started + STATUS_WAIT_S - time.monotonic())):
+            raise _NotReady
+        if run.stamp is None and run.error is not None:
+            raise run.error
+        return run.stamp
 
     def changed_paths(self, worktree: Path, stamp: CorpusStamp) -> frozenset[str] | None:
         """Paths that differ from the stamp commit in `worktree`, untracked files included.
@@ -266,7 +367,7 @@ class CloudLeg:
 
         The wait is bounded by `deadline_s`. After a failure (a timeout, a 5xx, no credentials, ...; not a
         400 about this one request) the cloud is not asked again for FAILURE_MEMORY_S: the same note comes
-        back at once.
+        back at once. A remote leg remembers a timeout only when it is the second in a row.
         """
         hits, note, _ = self.hits_with_reason(query, allowed, worktree, limit, doc_types)
         return hits, note
@@ -287,54 +388,69 @@ class CloudLeg:
             down = self._down
         if down is not None and self._clock() - down[0] < FAILURE_MEMORY_S:
             return [], down[1], down[2]
+        asked = (query, allowed, Path(worktree), limit, tuple(doc_types))
+        if self._remote is not None:
+            return self._remote_answer(*asked)
         try:
-            return self._within_deadline(lambda: self._hits(query, allowed, Path(worktree), limit, tuple(doc_types)))
+            return self._within_deadline(lambda: self._hits(self.stamp(), *asked), self._deadline_s)
         except Exception as err:  # noqa: BLE001 - the remote leg degrades to a note, it never takes the search down
-            logger.debug("doc-search: %s leg failed", self._prefix, exc_info=True)
-            note = f"{self._prefix} failed: {describe(err)}"
-            reason: LocalOnlyReason = "timeout" if _timed_out(err) else "failed"
-            if not rejected(err):
-                with self._lock:
-                    self._down = (self._clock(), note, reason)
-            return [], note, reason
+            return self._failed(err, remember=self._remembers(err))
 
-    def _within_deadline(self, work: Callable[[], _Answer]) -> _Answer:
-        """`work()` on a daemon thread, waited for at most `deadline_s`; TimeoutError when it is still running.
+    def _remote_answer(
+        self, query: str, allowed: set[str], worktree: Path, limit: int, doc_types: tuple[str, ...]
+    ) -> _Answer:
+        """A remote leg's answer: the background run's stamp, then the search in what is left of the deadline."""
+        started = time.monotonic()
+        try:
+            stamp = self._ready_stamp()
+            left = self._deadline_s - (time.monotonic() - started)
+            if left < MIN_SEARCH_S:  # the answer would come too late, and still cost one of the day's searches
+                raise self._too_early()
+        except _NotReady as err:
+            return [], f"{self._prefix} failed: {err}", "timeout"
+        except Exception as err:  # noqa: BLE001 - what to remember was settled where the stamp was read
+            return self._failed(err, remember=False)
+        try:
+            answer = self._within_deadline(lambda: self._hits(stamp, query, allowed, worktree, limit, doc_types), left)
+        except Exception as err:  # noqa: BLE001 - as above
+            return self._failed(err, remember=self._remembers(err))
+        if answer[2] is None:
+            with self._lock:
+                self._timeouts = 0
+        return answer
+
+    def _failed(self, err: Exception, *, remember: bool) -> _Answer:
+        logger.debug("doc-search: %s leg failed", self._prefix, exc_info=err)
+        note = f"{self._prefix} failed: {describe(err)}"
+        reason: LocalOnlyReason = "timeout" if _timed_out(err) else "failed"
+        if remember:
+            with self._lock:
+                self._down = (self._clock(), note, reason)
+        return [], note, reason
+
+    def _within_deadline(self, work: Callable[[], _Answer], wait_s: float) -> _Answer:
+        """`work()` on a daemon thread, waited for at most `wait_s`; TimeoutError when it is still running.
 
         A call stuck in a library (a credential refresh has no timeout of ours) is left behind, not killed.
         """
-        outcome: dict[str, Any] = {}
-
-        def run() -> None:
-            try:
-                outcome["value"] = work()
-            except Exception as err:  # noqa: BLE001 - handed to the caller's thread
-                outcome["error"] = err
-
-        worker = threading.Thread(target=run, name=f"doc-search-{self._legs[0]}", daemon=True)
-        worker.start()
-        worker.join(min(self._deadline_s, threading.TIMEOUT_MAX))  # a huge `cloud.timeout_s` is valid, an overflow is not
-        if worker.is_alive():
-            raise TimeoutError(f"no answer within {self._deadline_s:g} s")
-        if "error" in outcome:
-            raise outcome["error"]
-        return outcome["value"]
+        return answer_within(work, wait_s, f"doc-search-{self._legs[0]}", limit_s=self._deadline_s)
 
     def _hits(
-        self, query: str, allowed: set[str], worktree: Path, limit: int, doc_types: tuple[str, ...]
+        self,
+        stamp: CorpusStamp | None,
+        query: str,
+        allowed: set[str],
+        worktree: Path,
+        limit: int,
+        doc_types: tuple[str, ...],
     ) -> _Answer:
-        stamp = self.stamp()
         if stamp is None:
             where = f"{self._cfg.firestore.meta_collection}/{self._stamp_doc}"
             return [], f"{self._prefix} skipped: no corpus stamp ({where})", "no-stamp"
         changed = self.changed_paths(worktree, stamp)
         if changed is None:
             return [], f"{self._prefix} skipped: stamp {stamp.short} not fetched", "no-stamp"
-        if self._query_task == QUERY_TASK:
-            vector = self._embedder.embed_query(query)  # the embedder's default task
-        else:
-            vector = self._embedder.embed_query(query, task=self._query_task)
-        rows = self._nearest(vector, min(max(1, limit), MAX_FIRESTORE_LIMIT), () if self._code else doc_types)
+        rows = self._rows(query, limit, () if self._code else doc_types)
         read: dict[str, str | None] = {}
         out: list[Hit] = []
         for row in rows:
@@ -353,6 +469,15 @@ class CloudLeg:
                 start, end = _locate(worktree, path, text, read)
             out.append(Hit(self._kind, path, start, end, text, legs=self._legs))
         return out, None, None
+
+    def _rows(self, query: str, limit: int, doc_types: tuple[str, ...]) -> list[dict[str, Any]]:
+        if self._remote is not None:
+            return self._remote.nearest(query, limit, doc_types[0].lower() if len(doc_types) == 1 else None)
+        if self._query_task == QUERY_TASK:
+            vector = self._embedder.embed_query(query)  # the embedder's default task
+        else:
+            vector = self._embedder.embed_query(query, task=self._query_task)
+        return self._nearest(vector, min(max(1, limit), MAX_FIRESTORE_LIMIT), doc_types)
 
     def _nearest(self, vector: Any, limit: int, doc_types: tuple[str, ...]) -> list[dict[str, Any]]:
         collection = self._db.get().collection(self._collection)
@@ -395,11 +520,14 @@ class CloudLeg:
         """
         worktree = Path(worktree)
         fs, p = self._cfg.firestore, self._prefix
-        lines = [
-            f"{p}: Firestore {fs.project}/{fs.database} collection {self._collection}, embedder {self._embedder.id}"
-        ]
+        where = f"Firestore {fs.project}/{fs.database} collection {self._collection}"
+        if self._remote is not None:
+            where = f"over HTTPS ({CLOUD_URL_ENV})"
+        lines = [f"{p}: {where}, embedder {self._embedder_id}"]
         try:
-            stamp = self.stamp()
+            stamp = self._status_stamp()
+        except _NotReady:
+            return lines + [f"{p}: getting ready (the corpus stamp is still being read)"]
         except Exception as err:  # noqa: BLE001 - status reports a failure, it does not raise one
             return lines + [f"{p}: corpus stamp unreadable ({describe(err)})"]
         if stamp is None:
@@ -410,9 +538,9 @@ class CloudLeg:
         if stamp.chunker_id:
             parts.append(f"chunker {stamp.chunker_id}")
         lines.append(f"{p}: corpus stamp {stamp.short}" + (f" ({', '.join(parts)})" if parts else ""))
-        if stamp.embedder_id and stamp.embedder_id != self._embedder.id:
+        if stamp.embedder_id and stamp.embedder_id != self._embedder_id:
             lines.append(
-                f"{p}: stamp embedder {stamp.embedder_id} is not this server's {self._embedder.id}: "
+                f"{p}: stamp embedder {stamp.embedder_id} is not this server's {self._embedder_id}: "
                 "query vectors may not match the collection's"
             )
         try:
@@ -533,9 +661,13 @@ class DegradedLeg:
 def build_cloud_leg(cfg: CloudCfg, *, corpus_for: Callable[[Path], Corpus] | None = None) -> CloudLeg | DegradedLeg:
     """The docs cloud leg for `cfg`, or a degraded one when it cannot be built (no extra, no project).
 
-    Building does not touch the network and loads no credentials: those are resolved at the first search.
+    Building does not touch the network and loads no credentials: those are resolved at the first search. With
+    `cfg.url` the leg is remote, and reads its stamp at once, on a thread of its own.
     """
     try:
+        if cfg.url is not None:
+            remote = HttpsCorpus(cfg.url, "docs", cfg.timeout_s)
+            return CloudLeg(cfg, None, remote=remote, corpus_for=corpus_for)
         return CloudLeg(cfg, VertexEmbedder(cfg), corpus_for=corpus_for)
     except Exception as err:  # noqa: BLE001 - a leg that cannot be built must not stop the server
         return DegradedLeg(describe(err))
@@ -572,9 +704,12 @@ def _build_code_leg(cfg: Config, top: Path) -> CloudLeg | DegradedLeg:
     try:
         if cloud is None or code is None:
             raise CloudUnavailable("cloud code is not configured (set cloud.code)")
+        scopes = _CodeScopes(lambda tree: CodeCloudCorpus(cfg, tree))
+        if cloud.url is not None:
+            remote = HttpsCorpus(cloud.url, "code", code.timeout_s)
+            return CloudLeg(cloud, None, remote=remote, corpus=CodeCloudCorpus(cfg, top), corpus_for=scopes)
         # the query embedding is held to the code leg's own per-call budget too
         embedder = VertexEmbedder(replace(cloud, timeout_s=code.timeout_s))
-        scopes = _CodeScopes(lambda tree: CodeCloudCorpus(cfg, tree))
         return CloudLeg(cloud, embedder, corpus=CodeCloudCorpus(cfg, top), corpus_for=scopes)
     except Exception as err:  # noqa: BLE001 - a leg that cannot be built must not stop the server
         return DegradedLeg(describe(err), note_prefix="cloud code")
@@ -585,9 +720,9 @@ def build_cloud_legs(
 ) -> tuple[CloudLeg | DegradedLeg | None, CloudLeg | DegradedLeg | None]:
     """The (docs, code) cloud legs the config turns on; None for a corpus it leaves off (or no `cloud` at all).
 
-    `corpus_for` is the server's docs `Corpus` per worktree, for the docs leg's status. Building touches no
-    network and loads no credentials; a leg that cannot be built is a `DegradedLeg` (the code one's notes read
-    `cloud code failed: …`).
+    `corpus_for` is the server's docs `Corpus` per worktree, for the docs leg's status. Building waits for no
+    network (remote legs read their stamps in the background) and loads no credentials; a leg that cannot be built
+    is a `DegradedLeg` (the code one's notes read `cloud code failed: …`).
     """
     cloud = cfg.cloud
     if cloud is None:

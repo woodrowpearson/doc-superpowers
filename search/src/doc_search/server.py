@@ -183,8 +183,9 @@ class Runtime:
         self.default, self.default_note = _default_worktree(self.repo, client_cwd)
         cap, idle = limits(shared)
         self.pool = pool if pool is not None else IndexPool(self.cfg, max_worktrees=cap, fallback=fallback)
-        # The same cloud leg serves `search` and `status`. It is built without touching the network; one that
-        # cannot be built (no cloud extra, no project) is a leg that says so, never a crash.
+        # The same cloud leg serves `search` and `status`. Building it waits for no network, but one that asks
+        # DOC_SEARCH_CLOUD_URL starts to read its stamp in the background. One that cannot be built (no cloud
+        # extra, no project) is a leg that says so, never a crash.
         cloud, code_cloud = build_cloud_legs(self.cfg, self.repo.top, corpus_for=self.corpus_for)
         self.cloud, self.code_cloud = cloud, code_cloud
         self.searcher = Searcher(

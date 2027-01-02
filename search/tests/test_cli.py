@@ -708,6 +708,7 @@ def test_index_does_not_see_the_cloud_url(git_repo, tiny_model: str, monkeypatch
     seed(made, tiny_model, cloud={**CLOUD, "timeout_s": 7, "code": {"timeout_s": 3}})
     monkeypatch.chdir(made.root)
     monkeypatch.setenv("DOC_SEARCH_CLOUD_URL", "http://127.0.0.1:9/")
+    monkeypatch.setattr("doc_search.cloud.read.HttpsCorpus", lambda *args: pytest.fail("a leg for the address"))
     written = []
 
     def indexer(cfg, top, corpus=None):
