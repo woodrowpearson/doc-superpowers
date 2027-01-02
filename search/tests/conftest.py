@@ -289,6 +289,24 @@ def git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., G
     return make
 
 
+@pytest.fixture
+def shallow_clone(tmp_path: Path) -> Callable[[GitRepo], tuple[GitRepo, GitRepo]]:
+    """Factory: `shallow_clone(repo)` is (`repo`'s new bare `origin`, a `--depth=1` clone of it): a cloud session's
+    checkout, without any commit but the newest."""
+
+    def make(repo: GitRepo) -> tuple[GitRepo, GitRepo]:
+        bare, top = tmp_path.resolve() / "origin.git", tmp_path.resolve() / "clone"
+        repo.git("clone", "-q", "--bare", str(repo.root), str(bare))
+        origin = GitRepo(bare, repo.env)
+        origin.git("config", "uploadpack.allowFilter", "true")
+        origin.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        repo.git("remote", "add", "origin", str(bare))
+        repo.git("clone", "-q", "--depth=1", f"file://{bare}", str(top))
+        return origin, GitRepo(top, repo.env)
+
+    return make
+
+
 # --- the command line's repository (test_cli.py, test_check.py) ---------------------------------------------
 
 SPEC_PATH = "docs/specs/SPEC-PAY-004.md"

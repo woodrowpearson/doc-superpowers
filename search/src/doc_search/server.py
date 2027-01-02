@@ -28,7 +28,7 @@ from pydantic import Field
 
 from . import __version__
 from .cloud.read import CloudLeg, DegradedLeg, build_cloud_legs
-from .config import INERT_LINE, Config, ConfigError, load_config
+from .config import CLOUD_URL_ENV, INERT_LINE, Config, ConfigError, load_config
 from .corpus import Corpus
 from .docindex import DocIndex
 from .engines import IndexPool
@@ -128,6 +128,8 @@ class Runtime:
     starts the launch worktree's builds at once; the CLI turns it off and asks for them itself.
     `fallback` goes to the pool this builds: with a transformer docs model, semble's static docs
     index serves while the transformer one builds; the CLI turns it off and builds in the foreground.
+    `cloud_url` off reads the config as if `DOC_SEARCH_CLOUD_URL` were unset: it is for searching, and `index`
+    keeps its own time limits.
     """
 
     def __init__(
@@ -140,6 +142,7 @@ class Runtime:
         fallback: bool = True,
         client_cwd: str | None = None,
         shared: bool = False,
+        cloud_url: bool = True,
     ) -> None:
         self.repo: RepoInfo | None = None
         self.default: Path | None = None  # the worktree a call without `worktree` gets
@@ -163,7 +166,8 @@ class Runtime:
             top = cwd
             self.fixed = f"doc-search: {flat(err)}"
         try:
-            self.cfg = load_config(top)
+            env = os.environ if cloud_url else {k: v for k, v in os.environ.items() if k != CLOUD_URL_ENV}
+            self.cfg = load_config(top, env)
             if self.cfg is not None and self.repo is not None:
                 # load_config does not compile the globs; the corpus does. Build the launch worktree's
                 # now, so a bad pattern is an invalid-config line for every tool, not a crash in one.
@@ -179,8 +183,9 @@ class Runtime:
         self.default, self.default_note = _default_worktree(self.repo, client_cwd)
         cap, idle = limits(shared)
         self.pool = pool if pool is not None else IndexPool(self.cfg, max_worktrees=cap, fallback=fallback)
-        # The same cloud leg serves `search` and `status`. It is built without touching the network; one that
-        # cannot be built (no cloud extra, no project) is a leg that says so, never a crash.
+        # The same cloud leg serves `search` and `status`. Building it waits for no network, but one that asks
+        # DOC_SEARCH_CLOUD_URL starts to read its stamp in the background. One that cannot be built (no cloud
+        # extra, no project) is a leg that says so, never a crash.
         cloud, code_cloud = build_cloud_legs(self.cfg, self.repo.top, corpus_for=self.corpus_for)
         self.cloud, self.code_cloud = cloud, code_cloud
         self.searcher = Searcher(

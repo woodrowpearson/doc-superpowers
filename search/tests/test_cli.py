@@ -702,6 +702,28 @@ def test_cloud_index_passes_the_flags_through(repo, run, stub: StubIndexer) -> N
     ]
 
 
+def test_index_does_not_see_the_cloud_url(git_repo, tiny_model: str, monkeypatch: pytest.MonkeyPatch, run) -> None:
+    # the address is for searching: the writer goes to Google, in the config's own time limits
+    made = git_repo()
+    seed(made, tiny_model, cloud={**CLOUD, "timeout_s": 7, "code": {"timeout_s": 3}})
+    monkeypatch.chdir(made.root)
+    monkeypatch.setenv("DOC_SEARCH_CLOUD_URL", "http://127.0.0.1:9/")
+    monkeypatch.setattr("doc_search.cloud.read.HttpsCorpus", lambda *args: pytest.fail("a leg for the address"))
+    written = []
+
+    def indexer(cfg, top, corpus=None):
+        written.append(cfg.cloud)
+        return StubIndexer()
+
+    monkeypatch.setattr(cli, "make_indexer", indexer)
+
+    assert run("index", "--cloud").code == 0
+
+    assert len(written) == 2, "docs and code"
+    for cloud in written:
+        assert (cloud.url, cloud.timeout_s, cloud.code.timeout_s) == (None, 7, 3)
+
+
 def test_cloud_index_flags_need_cloud_and_exclude_each_other(repo, run, stub: StubIndexer) -> None:
     for argv in (
         ("index", "--full"),

@@ -61,6 +61,30 @@ def describe(err: BaseException) -> str:
     return text if len(text) <= REASON_CHARS else text[: REASON_CHARS - 1] + "…"
 
 
+def answer_within(work: Callable[[], Any], wait_s: float, name: str, *, limit_s: float | None = None) -> Any:
+    """`work()` on a daemon thread called `name`, waited for at most `wait_s`; TimeoutError when it still runs.
+
+    The error names `limit_s`, the limit the caller promised, when the wait is only what was left of it. A call
+    stuck in a library is left behind, not killed.
+    """
+    outcome: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            outcome["value"] = work()
+        except Exception as err:  # noqa: BLE001 - handed to the caller's thread
+            outcome["error"] = err
+
+    worker = threading.Thread(target=run, name=name, daemon=True)
+    worker.start()
+    worker.join(max(0.0, min(wait_s, threading.TIMEOUT_MAX)))  # a huge `cloud.timeout_s` is valid, an overflow is not
+    if worker.is_alive():
+        raise TimeoutError(f"no answer within {wait_s if limit_s is None else limit_s:g} s")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
 class LazyClient:
     """A client built on first use, once, by `make`.
 

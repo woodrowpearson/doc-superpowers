@@ -14,10 +14,11 @@ import math
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
+from urllib.parse import urlsplit
 
 from pathspec import PathSpec
 
@@ -38,6 +39,12 @@ MAX_THREADS = 256  # `docs.threads`'s ceiling
 # search is cut off DEADLINE_GRACE_S after that: a credential refresh has no timeout of ours.
 DEFAULT_TIMEOUT_S = 20.0
 DEADLINE_GRACE_S = 5.0
+
+# `DOC_SEARCH_CLOUD_URL`: both cloud legs ask this address (cloud/https.py) instead of Google. 28 s for a whole
+# answer, no grace on top: claude.ai's proxy cuts a request at about 30.
+CLOUD_URL_ENV = "DOC_SEARCH_CLOUD_URL"
+HTTPS_TIMEOUT_S = 28.0
+LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})  # the only hosts plain `http` may name (tests)
 
 DEFAULTS: dict[str, Any] = {
     "docs": {
@@ -169,11 +176,12 @@ class CloudCfg:
     timeout_s: float = DEFAULT_TIMEOUT_S  # per call to Vertex or Firestore; none is retried by the library
     docs: bool = True  # the docs leg; `cloud.docs: false` leaves only the code leg
     code: CloudCodeCfg | None = None  # the code leg, off unless `cloud.code` is an object
+    url: str | None = None  # `DOC_SEARCH_CLOUD_URL`: the legs ask it, not Google
 
     @property
     def deadline_s(self) -> float:
         """How long a search waits for the whole cloud leg: one call's timeout, and a grace for what has none."""
-        return self.timeout_s + DEADLINE_GRACE_S
+        return self.timeout_s if self.url is not None else self.timeout_s + DEADLINE_GRACE_S
 
 
 @dataclass(frozen=True)
@@ -203,7 +211,7 @@ def load_config(top: Path, env: Mapping[str, str] = os.environ) -> Config | None
     Config otherwise. Raises ConfigError when the file is unreadable or invalid.
 
     `DOC_SEARCH_CLOUD=0` turns the cloud leg off. No environment variable turns it on:
-    only the config file can ask for it.
+    only the config file can ask for it. `DOC_SEARCH_CLOUD_URL` only says whom a cloud leg that is on asks.
     """
     path = Path(top) / CONFIG_REL
     try:
@@ -232,6 +240,8 @@ def load_config(top: Path, env: Mapping[str, str] = os.environ) -> Config | None
             raise ConfigError("cloud.code needs code.enabled: true (the cloud code leg fuses with the local code leg)")
     if env.get("DOC_SEARCH_CLOUD", "").strip() == "0":
         cloud = None
+    if cloud is not None:
+        cloud = _over_https(cloud, env.get(CLOUD_URL_ENV, "").strip())
     required = merged["required"]
     if not isinstance(required, bool):
         raise ConfigError("required must be true or false")
@@ -461,6 +471,27 @@ def _cloud(value: Any, env_project: str | None) -> CloudCfg | None:
         docs=docs,
         code=_cloud_code(merged["code"], firestore_cfg),
     )
+
+
+def _over_https(cloud: CloudCfg, url: str) -> CloudCfg:
+    """`cloud` with both legs on `url`; unchanged when it is empty. The error never repeats the value: a password
+    may have been pasted into it."""
+    if not url:
+        return cloud
+    try:
+        parts = urlsplit(url)
+        host, _ = parts.hostname, parts.port  # both raise on a malformed one
+        good = re.fullmatch(r"[!-~]+", url) is not None and host and "@" not in parts.netloc
+        good = good and (parts.scheme == "https" or (parts.scheme == "http" and host in LOOPBACK))
+    except ValueError:
+        good = False
+    if not good:
+        raise ConfigError(
+            f"{CLOUD_URL_ENV} must be an https:// address (http:// only on this machine), "
+            "without a user, a password or a space"
+        )
+    code = replace(cloud.code, timeout_s=HTTPS_TIMEOUT_S) if cloud.code is not None else None
+    return replace(cloud, url=url, timeout_s=HTTPS_TIMEOUT_S, code=code)
 
 
 def _cloud_code(value: Any, firestore: FirestoreCfg) -> CloudCodeCfg | None:

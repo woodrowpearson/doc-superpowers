@@ -8,10 +8,19 @@ and without optional index locks so a read never contends with the user's own gi
 from __future__ import annotations
 
 import os
+import re
+import shlex
+import signal
 import subprocess
+import time
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import unquote, urlsplit
+
+from .buildlock import _try_until, fcntl
 
 GIT_TIMEOUT_SECONDS = 120
 
@@ -21,6 +30,10 @@ _DISCOVERY_VARS = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_
 
 class GitError(RuntimeError):
     """A git command failed, timed out or could not be started."""
+
+
+class StoreBusy(GitError):
+    """Another process holds the store's lock: the commit is not here yet, which is no failure to remember."""
 
 
 class NotARepo(Exception):
@@ -33,15 +46,22 @@ class _Done(NamedTuple):
     err: str
 
 
-def _exec(top: Path, args: tuple[str, ...]) -> subprocess.CompletedProcess[bytes]:
+def _env(extra: Mapping[str, str] | None) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if key not in _DISCOVERY_VARS}
+    env.update(extra or {})
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def _exec(
+    top: Path, args: tuple[str, ...], extra: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess[bytes]:
     try:
         return subprocess.run(
             ["git", *args],
             cwd=top,
-            env=env,
+            env=_env(extra),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=GIT_TIMEOUT_SECONDS,
@@ -259,3 +279,193 @@ def diff_names(top: Path, commit: str) -> set[str] | None:
         return None
     out = git(top, "diff", "--name-only", "--no-renames", "-z", sha, "--")
     return {path for path in out.split("\0") if path}
+
+
+# -- a commit this checkout does not have ------------------------------------------------------------------------
+#
+# A shallow clone lacks the commit a cloud corpus was built from, and fetching it there would write
+# `.git/shallow`, after which the clone cannot merge its own base branch. So its file list (no file contents) goes
+# into a *store*: a bare repository of doc-search's own.
+
+_FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
+_STORE_LOCK = "doc-search.lock"
+_STORE_REMOTE = "stamp"  # a name only: its address is in the environment of one git call, never in the store
+_IN_STORE = ("--git-dir=.",)  # explicit, so `safe.bareRepository=explicit` takes it too
+_STALL_S = 15  # an HTTP fetch that gets less than a byte a second for this long ends itself
+_NO_LAZY_FETCH = {"GIT_NO_LAZY_FETCH": "1"}  # else a partial clone fetches what it is only asked about
+
+# What git asks for origin's user and password. They come from the environment, so no command line shows them.
+_ORIGIN_LOGIN = (
+    """!f() { test "$1" = get && printf 'username=%s\\npassword=%s\\n' """
+    """"$DOC_SEARCH_ORIGIN_USER" "$DOC_SEARCH_ORIGIN_PASSWORD"; }; f"""
+)
+
+
+def has_commit(top: Path, sha: str) -> bool:
+    """Whether the checkout `top` itself has the commit `sha` (40 hexadecimal characters), without fetching it."""
+    if not _FULL_SHA.fullmatch(sha):
+        return False
+    return _exec(Path(top), ("cat-file", "-e", f"{sha}^{{commit}}"), _NO_LAZY_FETCH).returncode == 0
+
+
+def has_tree(store: Path, sha: str) -> bool:
+    """Whether `store` holds the whole file list of the commit `sha`."""
+    return bool(_FULL_SHA.fullmatch(sha)) and _stored_tree(Path(store), sha) is not None
+
+
+def fetch_tree(top: Path, sha: str, store: Path, timeout_s: float = 15.0) -> bool:
+    """Fetch the commit `sha` of `top`'s `origin` into `store`, without file contents; True when it is there.
+
+    `top`'s own `.git` is never written. False on any failure, and for a `sha` that is not 40 hexadecimal
+    characters. One process at a time uses a store: StoreBusy when another still holds it after `timeout_s`.
+    The address of `origin` may hold a password, so it is on no command line, in no file and in no error.
+    """
+    store = Path(store)
+    if not _FULL_SHA.fullmatch(sha):
+        return False
+    try:
+        with _store_lock(store, timeout_s) as fds:
+            if _stored_tree(store, sha) is None:
+                _fetch(Path(top), sha, store, timeout_s, fds)
+            return _stored_tree(store, sha) is not None
+    except StoreBusy:
+        raise
+    except (GitError, OSError, ValueError, LookupError):
+        return False
+
+
+def tree_diff_names(top: Path, sha: str, store: Path) -> set[str] | None:
+    """`diff_names` for a commit that only `store` has: paths that differ between the working tree and `sha`.
+
+    None when the store does not have it.
+    """
+    there = _stored_tree(Path(store), sha) if _FULL_SHA.fullmatch(sha) else None
+    if there is None:
+        return None
+    here = _tree_entries(git(top, "ls-tree", "-r", "-z", "--full-tree", "HEAD"))
+    edited = git(top, "diff", "--name-only", "--no-renames", "-z", "HEAD", "--")
+    return {entry.partition("\t")[2] for entry in there ^ here} | {path for path in edited.split("\0") if path}
+
+
+def _tree_entries(listing: str) -> set[str]:
+    return {entry for entry in listing.split("\0") if entry}  # "<mode> <type> <sha>\t<path>"
+
+
+def _stored_tree(store: Path, sha: str) -> set[str] | None:
+    if not (store / "HEAD").is_file():
+        return None
+    done = _exec(store, (*_IN_STORE, "ls-tree", "-r", "-z", "--full-tree", sha), _NO_LAZY_FETCH)
+    return _tree_entries(done.stdout.decode("utf-8", "replace")) if done.returncode == 0 else None
+
+
+@contextmanager
+def _store_lock(store: Path, wait_s: float) -> Iterator[tuple[int, ...]]:
+    """Hold `store` alone. Yields the lock's descriptor for the git child to inherit: when this process ends first
+    (a one-shot command), the lock stays until that git is done."""
+    store.mkdir(mode=0o700, parents=True, exist_ok=True)
+    store.chmod(0o700)
+    if fcntl is None:
+        yield ()
+        return
+    fd = os.open(store / _STORE_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if not _try_until(fd, time.monotonic() + wait_s):
+            raise StoreBusy("another process is fetching into the store")
+        try:
+            yield (fd,)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _fetch(top: Path, sha: str, store: Path, timeout_s: float, fds: tuple[int, ...]) -> None:
+    extra = {**_origin(top), **_no_prompts(top)}
+    if not (store / "HEAD").is_file():
+        git(store, "init", "--quiet", "--bare", "--template=", ".")
+    # what a fetch killed at its time limit left: the first two stop every later one, the packs would only pile up
+    for left in (store / "shallow.lock", store / "config.lock", *store.glob("objects/pack/tmp_*")):
+        left.unlink(missing_ok=True)
+    settings = ("maintenance.auto=false", "gc.auto=0")  # nothing refers to the commit: gc would drop it
+    settings += ("http.lowSpeedLimit=1", f"http.lowSpeedTime={_STALL_S}")
+    args = ("fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--filter=blob:none")
+    given = [part for setting in settings for part in ("-c", setting)]
+    command = ["git", *_IN_STORE, *given, *args, _STORE_REMOTE, sha]
+    # A session of its own, so that what git starts can be ended with it, and no terminal to ask on. What git says
+    # is dropped: it may hold the address.
+    nowhere = subprocess.DEVNULL
+    child = subprocess.Popen(
+        command,
+        cwd=store,
+        env=_env(extra),
+        stdin=nowhere,
+        stdout=nowhere,
+        stderr=nowhere,
+        pass_fds=fds,
+        start_new_session=True,
+    )
+    try:
+        child.wait(timeout_s)
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        if child.poll() is None:
+            _end_group(child)
+
+
+def _end_group(child: subprocess.Popen[bytes]) -> None:
+    """End `child`, which leads a process group, and everything it started."""
+    with suppress(OSError):  # gone by itself meanwhile
+        if hasattr(os, "killpg"):
+            os.killpg(child.pid, signal.SIGKILL)
+        else:  # Windows
+            child.kill()
+    child.wait()
+
+
+def _no_prompts(top: Path) -> dict[str, str]:
+    """The environment in which neither git nor ssh asks a person. ssh stays the user's own command."""
+    ssh = os.environ.get("GIT_SSH_COMMAND") or _run(top, ("config", "--get", "core.sshCommand")).out.strip()
+    ssh = ssh or shlex.quote(os.environ.get("GIT_SSH") or "ssh")
+    return {
+        "GIT_ASKPASS": "",
+        "SSH_ASKPASS_REQUIRE": "never",
+        "GCM_INTERACTIVE": "never",
+        "GIT_SSH_COMMAND": f"{ssh} -o BatchMode=yes",
+    }
+
+
+def _origin(top: Path) -> dict[str, str]:
+    """The environment that tells a git running in the store where `top`'s `origin` is and how to reach it: its
+    address, and the checkout's own `http.*` and `credential.*` settings."""
+    url = git(top, "remote", "get-url", "origin").removesuffix("\n")
+    settings = _checkout_settings(top)
+    # the caller's own come after the checkout's, as git ranks them
+    for i in range(int(os.environ.get("GIT_CONFIG_COUNT") or 0)):
+        settings.append((os.environ[f"GIT_CONFIG_KEY_{i}"], os.environ[f"GIT_CONFIG_VALUE_{i}"]))
+    env: dict[str, str] = {}
+    parts = urlsplit(url)
+    login, _, host = parts.netloc.rpartition("@")
+    if parts.scheme in ("http", "https") and ":" in login:
+        # git puts the address on its helper's command line, so the password travels apart
+        url = url.replace(f"{login}@", "", 1)
+        user, _, password = login.partition(":")
+        env["DOC_SEARCH_ORIGIN_USER"], env["DOC_SEARCH_ORIGIN_PASSWORD"] = unquote(user), unquote(password)
+        settings.append(("credential.helper", ""))  # drops the user's: one of them might save the password
+        settings.append((f"credential.{parts.scheme}://{host}.helper", _ORIGIN_LOGIN))  # no proxy, no other host
+    settings.append((f"remote.{_STORE_REMOTE}.url", url))
+    for i, (key, value) in enumerate(settings):
+        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = key, value
+    return {**env, "GIT_CONFIG_COUNT": str(len(settings))}
+
+
+def _checkout_settings(top: Path) -> list[tuple[str, str]]:
+    """`top`'s own `http.*` and `credential.*` settings. The user's and the system's reach every git anyway."""
+    done = _run(top, ("config", "--show-scope", "-z", "--get-regexp", r"^(http|credential)\."))
+    fields = done.out.split("\0")
+    found: list[tuple[str, str]] = []
+    for scope, setting in zip(fields[::2], fields[1::2]):
+        if scope in ("local", "worktree"):
+            key, newline, value = setting.partition("\n")
+            found.append((key, value if newline else "true"))  # a key with no value is a true
+    return found
