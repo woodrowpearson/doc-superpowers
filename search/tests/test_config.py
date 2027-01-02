@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from doc_search.config import (
+    HTTPS_TIMEOUT_S,
     INERT_LINE,
     CloudCfg,
     CloudCodeCfg,
@@ -228,6 +229,58 @@ def test_google_cloud_project_fallback(tmp_path: Path) -> None:
     cfg = load(tmp_path, {"cloud": {}}, {})
     assert cfg.cloud is not None
     assert cfg.cloud.vertex.project is None
+
+
+URL = "DOC_SEARCH_CLOUD_URL"
+
+
+def test_cloud_url_sends_both_legs_over_https(tmp_path: Path) -> None:
+    cloud = load(tmp_path, {"cloud": {"timeout_s": 7, "code": {"timeout_s": 3}}}, {URL: "https://x.run.app/"}).cloud
+    assert cloud is not None and cloud.code is not None
+    assert cloud.url == "https://x.run.app/"
+    assert cloud.timeout_s == cloud.code.timeout_s == cloud.deadline_s == HTTPS_TIMEOUT_S == 28.0
+
+
+def test_cloud_url_does_not_turn_the_cloud_on(tmp_path: Path) -> None:
+    assert load(tmp_path, {}, {URL: "https://x.run.app/"}).cloud is None, "the file alone turns the cloud on"
+    assert load(tmp_path, {"cloud": {}}, {URL: "https://x.run.app/", "DOC_SEARCH_CLOUD": "0"}).cloud is None
+
+
+@pytest.mark.parametrize("env", [{}, {URL: ""}, {URL: "  "}])
+def test_without_a_cloud_url_nothing_changes(tmp_path: Path, env: dict[str, str]) -> None:
+    cloud = load(tmp_path, {"cloud": {"code": {}}}, env).cloud
+    assert cloud is not None and cloud.code is not None
+    assert cloud.url is None
+    assert (cloud.timeout_s, cloud.deadline_s, cloud.code.timeout_s) == (20.0, 25.0, 10.0)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:9/", "http://localhost:9/", "http://[::1]:9/"])
+def test_cloud_url_may_be_plain_http_on_this_machine(tmp_path: Path, url: str) -> None:
+    cloud = load(tmp_path, {"cloud": {}}, {URL: url}).cloud
+    assert cloud is not None and cloud.url == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://x.run.app/",
+        "http://127.0.0.1.x.run.app/",
+        "ftp://x",
+        "https://u:p@x/",
+        "https://x.run.app/ a",
+        "https://x.run.app/\na",
+        "https://x\u00e9.run.app/",
+        "https:///search",
+        "https://x:port/",
+        "https://[x/",
+        "x.run.app",
+    ],
+)
+def test_a_bad_cloud_url_is_an_error_that_does_not_repeat_it(tmp_path: Path, url: str) -> None:
+    write_config(tmp_path, {"cloud": {}})
+    with pytest.raises(ConfigError) as err:
+        load_config(tmp_path, {URL: url})
+    assert str(err.value).startswith("DOC_SEARCH_CLOUD_URL must be") and url not in str(err.value)
 
 
 def test_config_is_frozen(tmp_path: Path) -> None:

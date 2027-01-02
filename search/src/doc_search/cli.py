@@ -204,7 +204,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 # -- the repository ------------------------------------------------------------------------------------------
 
 
-def _runtime(*, as_json: bool = False) -> Any:
+def _runtime(*, as_json: bool = False, cloud_url: bool = True) -> Any:
     """The shared runtime of the repository around the working directory, or an exit code when the verb is answered.
 
     Inert prints the inert line (a JSON object with `--format json`) and is 0; an invalid config is 2.
@@ -216,7 +216,7 @@ def _runtime(*, as_json: bool = False) -> Any:
     except NotARepo as err:
         return _could_not_run(f"doc-search: {err}", as_json)
     # the command line builds what the config names, in the foreground: no static docs fallback
-    rt = Runtime(repo.top, None, FOREGROUND_WAIT_S, warm=False, fallback=False)
+    rt = Runtime(repo.top, None, FOREGROUND_WAIT_S, warm=False, fallback=False, cloud_url=cloud_url)
     if rt.fixed is None:
         return rt
     if rt.fixed == INERT_LINE:
@@ -339,7 +339,7 @@ def _init(args: argparse.Namespace) -> int:
 
 
 def _index(args: argparse.Namespace) -> int:
-    rt = _runtime()
+    rt = _runtime(cloud_url=False)
     if isinstance(rt, int):
         return rt
     return _index_cloud(rt, args) if args.cloud else _index_local(rt)
